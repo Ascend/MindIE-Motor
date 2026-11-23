@@ -28,6 +28,9 @@ case "$ROLE" in
     "coordinator_controller")
         source "$SCRIPT_DIR/coordinator_controller.sh"
         ;;
+    "ccae_reporter")
+        source "$SCRIPT_DIR/ccae_reporter.sh"
+        ;;
     "kv_store")
         source "$SCRIPT_DIR/kv_cache_store.sh"
         ;;
@@ -42,7 +45,7 @@ case "$ROLE" in
         ;;
     *)
         echo "Error: Unknown ROLE=$ROLE"
-        echo "Valid roles: SINGLE_CONTAINER, encode, prefill, decode, union, controller, coordinator, coordinator_controller, kv_store, kv_conductor, mf_store, render"
+        echo "Valid roles: SINGLE_CONTAINER, encode, prefill, decode, union, controller, coordinator, coordinator_controller, ccae_reporter, kv_store, kv_conductor, mf_store, render"
         exit 1
         ;;
 esac
