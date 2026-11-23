@@ -31,6 +31,7 @@ from lib.runtime_env import kv_store_enabled
 from lib.bind_mount import bind_mount_destination as bind_mount_destination  # pylint: disable=useless-import-alias
 from lib.bind_mount import bind_mount_is_new as bind_mount_is_new  # pylint: disable=useless-import-alias
 from lib.generator.render import is_render_enabled, render_listen_port
+from lib.ccae import ccae_reporter_enabled
 from lib.prepare_utils import prepare_rendered_local_configmap
 from lib.runtime_env import resolve_model_name as resolve_model_name  # pylint: disable=useless-import-alias
 from lib.yuanrong_config import validate_yuanrong_config
@@ -355,9 +356,9 @@ _COORD_MGMT_PORT = "coordinator_api_mgmt_port"
 _COORD_OBS_PORT = "coordinator_obs_port"
 DEFAULT_COORD_INFER_PORT = 1025
 DEFAULT_COORD_MGMT_PORT = 1026
-DEFAULT_COORD_OBS_PORT = 1027
-DEFAULT_CONTROLLER_API_PORT = 1026
-DEFAULT_CONTROLLER_OBS_PORT = 1027
+DEFAULT_COORD_OBS_PORT = C.DEFAULT_COORDINATOR_OBS_PORT
+DEFAULT_CONTROLLER_API_PORT = C.DEFAULT_CONTROLLER_API_PORT
+DEFAULT_CONTROLLER_OBS_PORT = C.DEFAULT_CONTROLLER_OBS_PORT
 # Docker shares the host network. Coordinator already uses 1026/1027, so an unset
 # Controller moves to these fixed ports. Every container reads the same values.
 DOCKER_CONTROLLER_API_PORT = 2026
@@ -386,6 +387,9 @@ class DockerDeployParams:
     render_enabled: bool = False
     render_port: int = 8100
     probe_ips: dict[str, list[str]] = field(default_factory=dict)
+    # CCAE Reporter publishes these Controller ports to the reporter container.
+    controller_api_port: int = DEFAULT_CONTROLLER_API_PORT
+    controller_obs_port: int = DEFAULT_CONTROLLER_OBS_PORT
 
 
 def _known_hardware_types() -> list[str]:
@@ -606,6 +610,7 @@ def derive_params(user_config: dict, *, probe_ips: dict[str, list[str]]) -> Dock
     conductor_port = kv_conductor_http_port(user_config) or DEFAULT_KV_CONDUCTOR_PORT
     render_on = is_render_enabled(user_config)
     render_port = render_listen_port(user_config) if render_on else 8100
+    controller_api_port, controller_obs_port = docker_controller_ports(user_config)
 
     return DockerDeployParams(
         image=image,
@@ -626,6 +631,8 @@ def derive_params(user_config: dict, *, probe_ips: dict[str, list[str]]) -> Dock
         render_enabled=render_on,
         render_port=render_port,
         probe_ips=probe_ips,
+        controller_api_port=controller_api_port,
+        controller_obs_port=controller_obs_port,
     )
 
 
@@ -657,6 +664,7 @@ DOCKER_MULTI_ROLES = (
     "coordinator",
     "controller",
     "coordinator_controller",
+    "ccae_reporter",
     "prefill",
     "decode",
     "union",
@@ -668,7 +676,8 @@ ENGINE_ROLES = ("prefill", "decode", "union")
 CONTROL_ROLES = ("coordinator", "controller", "coordinator_controller")
 ROLE_COORDINATOR_CONTROLLER = "coordinator_controller"
 ROLE_RENDER = "render"
-_SINGLETON_ROLES = ("kv_store", ROLE_KV_CONDUCTOR, ROLE_RENDER)
+ROLE_CCAE_REPORTER = C.ROLE_CCAE_REPORTER
+_SINGLETON_ROLES = ("kv_store", ROLE_KV_CONDUCTOR, ROLE_RENDER, ROLE_CCAE_REPORTER)
 _ENGINE_SECTION = {
     "prefill": C.MOTOR_ENGINE_PREFILL_CONFIG,
     "decode": C.MOTOR_ENGINE_DECODE_CONFIG,
@@ -985,6 +994,35 @@ def resolve_runtime_identity(
             pod_ip=(pod_ip or "").strip(),
             coordinator_ip="",
             controller_ip="",
+            kv_store_ip="",
+            host_network=True,
+            attach_npu=False,
+            nic_name=(nic_name or "").strip(),
+        )
+
+    if role == ROLE_CCAE_REPORTER:
+        # Independent service: no NPU and no HCCL, it only dials Controller and
+        # Coordinator, which may live on another server.
+        if not ccae_reporter_enabled(user_config):
+            raise ValueError(
+                f"--role {role} requires north_config.name == {C.CCAE_REPORTER_NORTH_NAME!r} "
+                "in user_config.json; the CCAE Reporter container is not deployed by default."
+            )
+        if (job_name or "").strip():
+            raise ValueError(f"--instance-name is not used for --role {role}.")
+        if (kv_store_ip or "").strip():
+            raise ValueError(f"--kv-store-ip is not used for --role {role}.")
+        pod_ip_text = (pod_ip or "").strip()
+        if pod_ip_text:
+            _canon_ipv4(pod_ip_text, "--pod-ip")
+            if pod_ip_text.startswith("127."):
+                raise ValueError(f"--pod-ip {pod_ip_text!r} is loopback.")
+        return DockerRuntimeIdentity(
+            role=role,
+            job_name="",
+            pod_ip=pod_ip_text,
+            coordinator_ip=_require_ip(coordinator_ip, "--coordinator-ip"),
+            controller_ip=_require_ip(controller_ip, "--controller-ip"),
             kv_store_ip="",
             host_network=True,
             attach_npu=False,
@@ -1685,6 +1723,37 @@ def render_start_motor_sh(
     if role == ROLE_RENDER:
         if deployer_dir:
             lines.append(f'export MOTOR_DEPLOYER_DIR="{os.path.abspath(deployer_dir)}"')
+        lines.extend(
+            [
+                "",
+                'mkdir -p "$CONFIG_PATH"',
+                'source "$CONFIGMAP_PATH/boot.sh"',
+                "",
+            ]
+        )
+        return "\n".join(lines)
+
+    if role == ROLE_CCAE_REPORTER:
+        # Reporter is a pure client: no HCCL / NIC / NPU setup, only the
+        # Controller and Coordinator endpoints from the runtime contract.
+        if identity is not None:
+            lines.extend(
+                [
+                    f'export {C.ENV_CONTROLLER_SERVICE_HOST}="{identity.controller_ip}"',
+                    f'export {C.ENV_CONTROLLER_API_PORT}="{params.controller_api_port}"',
+                    f'export {C.ENV_CONTROLLER_OBS_PORT}="{params.controller_obs_port}"',
+                    f'export {C.ENV_COORDINATOR_SERVICE_HOST}="{identity.coordinator_ip}"',
+                    f'export {C.ENV_COORDINATOR_OBS_PORT}="{params.obs_container_port}"',
+                    f'export {C.ENV_CCAE_REPORTER_LOG_UPLOAD}="{C.CCAE_REPORTER_LOG_UPLOAD_DISABLED}"',
+                ]
+            )
+            if identity.pod_ip:
+                lines.extend(
+                    [
+                        f'export POD_IP="{identity.pod_ip}"',
+                        f'export HOST_IP="{identity.pod_ip}"',
+                    ]
+                )
         lines.extend(
             [
                 "",

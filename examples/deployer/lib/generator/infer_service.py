@@ -62,6 +62,7 @@ from lib.container_ipc import apply_k8s_host_ipc
 from lib.generator.kv_conductor import gen_kv_conductor_identity_env, normalize_kv_conductor_config
 from lib.generator.render import configure_render_sidecar
 from lib.container_snapshot import configure_container_snapshot
+from lib.ccae import ccae_reporter_enabled
 
 
 def get_infer_role(infer_service_set, role_name):
@@ -411,6 +412,115 @@ def _configure_kv_conductor_role(infer_doc, user_config):
     k8s_utils.apply_additional_labels_annotations(role, kv_conductor_config)
 
 
+def _ccae_reporter_port(user_config, section_key, key, default):
+    section = user_config.get(section_key)
+    api = section.get("api_config") if isinstance(section, dict) else None
+    if not isinstance(api, dict):
+        return default
+    value = api.get(key)
+    if value is None or value == "" or isinstance(value, bool):
+        return default
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        return default
+    return port if 0 < port <= 65535 else default
+
+
+def _configure_ccae_reporter_role(infer_doc, user_config):
+    """Run the Reporter as an InferServiceSet role, following the CR lifecycle."""
+    role = get_infer_role(infer_doc, "ccae-reporter")
+    if not role:
+        return
+    if not ccae_reporter_enabled(user_config):
+        role[C.REPLICAS] = 0
+        return
+
+    role[C.REPLICAS] = 1
+    workload_spec = role.setdefault(C.SPEC, {})
+    workload_spec[C.REPLICAS] = 1
+    containers = workload_spec.get(C.TEMPLATE, {}).get(C.SPEC, {}).get(C.CONTAINERS, [])
+    if not containers:
+        return
+    container = containers[0]
+
+    controller_port = _ccae_reporter_port(
+        user_config, C.MOTOR_CONTROLLER_CONFIG, "controller_api_port", C.DEFAULT_CONTROLLER_API_PORT
+    )
+    controller_obs_port = _ccae_reporter_port(
+        user_config, C.MOTOR_CONTROLLER_CONFIG, "observability_api_port", C.DEFAULT_CONTROLLER_OBS_PORT
+    )
+    coordinator_obs_port = _ccae_reporter_port(
+        user_config, C.MOTOR_COORDINATOR_CONFIG, "coordinator_obs_port", C.DEFAULT_COORDINATOR_OBS_PORT
+    )
+
+    services = role.get(C.SERVICES) or []
+
+    def _role_app_label(role_name):
+        target = get_infer_role(infer_doc, role_name)
+        if not target:
+            return None
+        labels = (
+            target.get(C.SPEC, {})
+            .get(C.TEMPLATE, {})
+            .get(C.METADATA, {})
+            .get("labels", {})
+        )
+        return labels.get(C.APP)
+
+    controller_label = _role_app_label(C.CONTROLLER)
+    coordinator_label = _role_app_label(C.COORDINATOR)
+    for service in services:
+        if not isinstance(service, dict):
+            continue
+        name = (service.get(C.NAME) or "").lower()
+        selector = service.setdefault(C.SPEC, {}).setdefault("selector", {})
+        if "controller" in name and controller_label:
+            selector[C.APP] = controller_label
+        elif "coordinator" in name and coordinator_label:
+            selector[C.APP] = coordinator_label
+        ports = service.get(C.SPEC, {}).get(C.PORTS, [])
+        if not ports:
+            continue
+        for port_entry in ports:
+            if not isinstance(port_entry, dict):
+                continue
+            port_name = (port_entry.get(C.NAME) or "").lower()
+            if "controller" in name and port_name != "observability":
+                port_entry[C.TARGET_PORT] = controller_port
+            elif "controller" in name:
+                port_entry[C.TARGET_PORT] = controller_obs_port
+            else:
+                port_entry[C.TARGET_PORT] = coordinator_obs_port
+
+    infer_name = infer_doc.get(C.METADATA, {}).get(C.NAME, "mindie-server")
+    namespace = infer_doc.get(C.METADATA, {}).get(C.NAMESPACE, "")
+    role_name = role.get(C.NAME, "ccae-reporter")
+    controller_fqdn = ""
+    coordinator_fqdn = ""
+    for service in services:
+        if not isinstance(service, dict):
+            continue
+        name = service.get(C.NAME, "")
+        fqdn = f"{name}-{infer_name}-0-{role_name}.{namespace}.svc.cluster.local"
+        if "controller" in name:
+            controller_fqdn = fqdn
+        elif "coordinator" in name:
+            coordinator_fqdn = fqdn
+
+    set_container_env(
+        container,
+        [
+            {C.NAME: C.ENV_CONTROLLER_SERVICE_HOST, C.VALUE: controller_fqdn},
+            {C.NAME: C.ENV_CONTROLLER_API_PORT, C.VALUE: str(C.DEFAULT_CONTROLLER_API_PORT)},
+            {C.NAME: C.ENV_CONTROLLER_OBS_PORT, C.VALUE: str(C.DEFAULT_CONTROLLER_OBS_PORT)},
+            {C.NAME: C.ENV_COORDINATOR_SERVICE_HOST, C.VALUE: coordinator_fqdn},
+            {C.NAME: C.ENV_COORDINATOR_OBS_PORT, C.VALUE: str(C.DEFAULT_COORDINATOR_OBS_PORT)},
+            {C.NAME: C.ENV_CCAE_REPORTER_LOG_UPLOAD, C.VALUE: C.CCAE_REPORTER_LOG_UPLOAD_DISABLED},
+        ],
+    )
+
+
 def _set_scaling_policy_scope(infer_doc: dict, namespace: str) -> None:
     """Scope opted-in HPA metrics to the generated single InferService instance.
 
@@ -545,6 +655,7 @@ def generate_yaml_infer_service_set(input_yaml, output_file, user_config):
     for role in infer_doc[C.SPEC][C.TEMPLATE][C.ROLES]:
         if role[C.NAME] in (C.ROLE_ENCODE, C.ROLE_PREFILL, C.ROLE_DECODE, C.ROLE_UNION):
             k8s_utils.configure_pod_log_identity(role[C.SPEC][C.TEMPLATE][C.SPEC])
+    _configure_ccae_reporter_role(infer_doc, user_config)
     configure_container_snapshot(infer_doc, user_config)
     _append_extra_container_env(infer_doc, deploy_config)
     for name, requested in deploy_config.get("fault_scheduling", {}).items():

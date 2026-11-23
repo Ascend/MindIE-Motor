@@ -87,7 +87,7 @@ def test_set_env_docker_injects_union_env_for_single_container_hybrid(tmp_path):
 
     assert "function set_union_env()" in single_container_shell
     assert 'export UNION_ONLY_KEY="union"' in single_container_shell
-    assert 'export engine_type="vllm"' in common_shell
+    assert 'export ENGINE_TYPE="vllm"' in common_shell
     assert 'export MF_STORE_TEST_KEY="mf-store"' in mf_store_shell
 
 
@@ -97,7 +97,7 @@ def test_set_env_docker_uses_union_engine_type_when_prefill_absent(tmp_path):
     set_env_docker(str(tmp_path))
 
     common_shell = (tmp_path / "common.sh").read_text(encoding="utf-8")
-    assert 'export engine_type="vllm"' in common_shell
+    assert 'export ENGINE_TYPE="vllm"' in common_shell
 
 
 @pytest.mark.parametrize("key", ["served_model_name", "served-model-name"])

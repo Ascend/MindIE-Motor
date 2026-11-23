@@ -22,6 +22,7 @@ import lib.constant as C
 from lib.service_identity import output_root, validate_namespace_for_deploy
 from lib.service_identity import validate as validate_service_identity
 from lib.tui.step import start_monitor
+from lib.ccae import ccae_reporter_enabled
 from lib.utils import logger, read_json, set_env_to_shell, get_deploy_paths
 from lib.log_mount import common_log_root, apply_document_log_mounts
 from lib.update_config_whitelist import apply_whitelist_update
@@ -40,6 +41,7 @@ from lib.generator.k8s_utils import (
     set_user_config_path,
     resolve_nodeports_for_yaml_files,
 )
+from lib.generator.ccae_reporter import generate_yaml_ccae_reporter
 from lib.generator.controller import generate_yaml_controller
 from lib.generator.coordinator import generate_yaml_coordinator
 from lib.generator.engine import (
@@ -243,11 +245,21 @@ def _apply_log_mounts_to_files(files, log_root, user_config=None):
         write_yaml(docs, path, False)
 
 
+def generate_yaml_ccae_reporter_if_enabled(paths, user_config):
+    """The Reporter workload exists only when north_config.name selects it."""
+    if not ccae_reporter_enabled(user_config):
+        return
+    generate_yaml_ccae_reporter(
+        paths["ccae_reporter_input_yaml"], paths["ccae_reporter_output_yaml"], user_config
+    )
+
+
 def deploy_services_multi_yaml(paths, user_config, dry_run=False, log_root=None):
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
     init_service_domain_name(paths, deploy_config, user_config)
     generate_yaml_controller(paths["controller_input_yaml"], paths["controller_output_yaml"], user_config)
     generate_yaml_coordinator(paths["coordinator_input_yaml"], paths["coordinator_output_yaml"], user_config)
+    generate_yaml_ccae_reporter_if_enabled(paths, user_config)
     # normalize_kv_cache_store_config must be called before generate_yaml_engine
     # so g_mmc_local_service_mode is set when build_engine_env_items() reads it
     kv_store_config = None

@@ -121,6 +121,7 @@ ENGINE_SHELL_PATH = os.path.join(STARTUP_ROOT_PATH, "roles/engine.sh")
 KV_CACHE_STORE_SHELL_PATH = os.path.join(STARTUP_ROOT_PATH, "roles/kv_cache_store.sh")
 MF_STORE_SHELL_PATH = os.path.join(STARTUP_ROOT_PATH, "roles/mf_store.sh")
 SINGLE_CONTAINER_SHELL_PATH = os.path.join(STARTUP_ROOT_PATH, "roles/all_combine_in_single_container.sh")
+CCAE_REPORTER_SHELL_PATH = os.path.join(STARTUP_ROOT_PATH, "roles/ccae_reporter.sh")
 MOTOR_COMMON_ENV = "motor_common_env"
 WEIGHT_MOUNT = "weight-mount"
 KV_CACHE_STORE_CONFIG = "kv_cache_store_config"
@@ -249,6 +250,17 @@ ROLE_UNION = "union"
 ROLE_KV_STORE = "kv-store"
 KV_STORE_APP_LABEL = "mindie-motor-kv-store"
 ROLE_KV_CONDUCTOR = "kv-conductor"
+ROLE_CCAE_REPORTER = "ccae_reporter"
+CCAE_REPORTER_APP_LABEL = "mindie-motor-ccae-reporter"
+CCAE_REPORTER_DEPLOYMENT_NAME = "mindie-motor-ccae-reporter"
+# Reporter-owned ClusterIP Services aggregate the control-plane ports behind one
+# DNS name per component (the stock Service objects expose only one port each).
+CCAE_REPORTER_CONTROLLER_SERVICE = "mindie-motor-ccae-reporter-controller"
+CCAE_REPORTER_COORDINATOR_SERVICE = "mindie-motor-ccae-reporter-coordinator"
+# CCAE Reporter connects to Controller / Coordinator APIs through these ports.
+DEFAULT_CONTROLLER_API_PORT = 1026
+DEFAULT_CONTROLLER_OBS_PORT = 1027
+DEFAULT_COORDINATOR_OBS_PORT = 1027
 NODE_TYPE_E = "e"
 NODE_TYPE_P = "p"
 NODE_TYPE_D = "d"
@@ -320,6 +332,20 @@ ENV_ENGINE_TYPE = "ENGINE_TYPE"
 ENV_SERVICE_ID = "SERVICE_ID"
 ENV_NORTH_PLATFORM = "NORTH_PLATFORM"
 ENV_MODEL_NAME = "MODEL_NAME"
+
+# CCAE Reporter runtime contract: the deployer injects the Controller /
+# Coordinator endpoints, the reporter role script fixes identity and log upload.
+ENV_CONTROLLER_SERVICE_HOST = "CONTROLLER_SERVICE_HOST"
+ENV_CONTROLLER_API_PORT = "CONTROLLER_API_PORT"
+ENV_CONTROLLER_OBS_PORT = "CONTROLLER_OBS_PORT"
+ENV_COORDINATOR_SERVICE_HOST = "COORDINATOR_SERVICE_HOST"
+ENV_COORDINATOR_OBS_PORT = "COORDINATOR_OBS_PORT"
+ENV_CCAE_REPORTER_IDENTITY = "CCAE_REPORTER_IDENTITY"
+ENV_CCAE_REPORTER_LOG_UPLOAD = "CCAE_REPORTER_LOG_UPLOAD"
+CCAE_REPORTER_IDENTITY_BOTH = "Both"
+CCAE_REPORTER_LOG_UPLOAD_DISABLED = "0"
+NORTH_CONFIG = "north_config"
+CCAE_REPORTER_NORTH_NAME = ROLE_CCAE_REPORTER
 
 VOLUMES = "volumes"
 VOLUME_MOUNTS = "volumeMounts"
