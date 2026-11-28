@@ -2,6 +2,7 @@
 import getpass
 import ipaddress
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -51,6 +52,7 @@ class CheckParams:
     namespace: str
     coordinator_ip: str = ""
     management_api_key: str = ""
+    service_name: str = ""
 
 
 def is_docker_only(params: CheckParams) -> bool:
@@ -60,7 +62,7 @@ def is_docker_only(params: CheckParams) -> bool:
 def resolve_coordinator_ip(params: CheckParams) -> str:
     if params.coordinator_ip:
         return params.coordinator_ip
-    return fetch_ip_with_namespace_and_name(params.namespace, "coordinator")
+    return fetch_ip_with_namespace_and_name(params.namespace, "coordinator", params.service_name)
 
 
 def resolve_model_name(engine_section, default="Unknown"):
@@ -130,10 +132,28 @@ def build_deploy_cmd(boot_args, *extra_args):
     return cmd
 
 
-def kubectl_get_pods_info():
-    return subprocess.run(
-        [shutil.which("kubectl"), "get", "pods", "-A", "-owide"], capture_output=True, text=True, check=True
-    ).stdout
+def kubectl_get_pods(namespace: str) -> list[dict]:
+    """Return the pods in one namespace as structured kubectl output."""
+    kubectl = shutil.which("kubectl")
+    if not kubectl:
+        raise RuntimeError("kubectl not found")
+    result = subprocess.run(
+        [kubectl, "get", "pods", "-n", namespace, "-o", "json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise RuntimeError(f"Cannot list pods in {namespace}: {detail}")
+    try:
+        payload = json.loads(result.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Cannot parse pod list in {namespace}") from exc
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+        raise RuntimeError(f"Cannot parse pod list in {namespace}")
+    return items
 
 
 def load_cert():
@@ -171,21 +191,43 @@ def load_cert():
     return context
 
 
-def fetch_ip_with_namespace_and_name(namespace: str, name: str) -> str:
-    pods_info = kubectl_get_pods_info()
-    pod_info_lines = pods_info.split("\n")
-    ip_idx = pod_info_lines[0].find("IP")
-    namespace_idx = pod_info_lines[0].find("NAMESPACE")
-    ready_idx = pod_info_lines[0].find("READY")
-    for line in pod_info_lines:
-        if not line or len(line) <= namespace_idx:
+def pod_belongs_to_service(pod_name: str, service_name: str) -> bool:
+    """Empty service_name keeps the historical namespace-wide match."""
+    if not service_name:
+        return True
+    return pod_name.startswith(f"{service_name}-")
+
+
+def _pod_name(pod: dict) -> str:
+    metadata = pod.get("metadata")
+    name = metadata.get("name") if isinstance(metadata, dict) else ""
+    return name if isinstance(name, str) else ""
+
+
+def _pod_is_ready(pod: dict) -> bool:
+    status = pod.get("status")
+    containers = status.get("containerStatuses") if isinstance(status, dict) else None
+    return bool(containers) and all(
+        isinstance(container, dict) and container.get("ready") is True for container in containers
+    )
+
+
+def _pod_is_deleting(pod: dict) -> bool:
+    metadata = pod.get("metadata")
+    return isinstance(metadata, dict) and bool(metadata.get("deletionTimestamp"))
+
+
+def fetch_ip_with_namespace_and_name(namespace: str, name: str, service_name: str = "") -> str:
+    for pod in kubectl_get_pods(namespace):
+        pod_name = _pod_name(pod)
+        if name not in pod_name or not pod_belongs_to_service(pod_name, service_name):
             continue
-        if line[namespace_idx:].split()[0].strip() == namespace and name in line:
-            # Check if READY status is 1/1
-            if 0 <= ready_idx < len(line):
-                ready_status = line[ready_idx:].split()[0].strip()
-                if ready_status in ("1/1", "2/2"):
-                    return line[ip_idx:].split()[0].strip()
+        if _pod_is_deleting(pod) or not _pod_is_ready(pod):
+            continue
+        status = pod.get("status")
+        pod_ip = status.get("podIP") if isinstance(status, dict) else ""
+        if isinstance(pod_ip, str) and pod_ip:
+            return pod_ip
     return ""
 
 
@@ -318,15 +360,68 @@ def infer_with_retry(http_pool_manager, params: CheckParams, max_retries: int, i
     return False
 
 
-def is_mindie_service_detected(namespace: str) -> bool:
-    pod_status_info_list = kubectl_get_pods_info().split('\n')
-    namespace_idx = pod_status_info_list[0].find("NAMESPACE")
-    for line in pod_status_info_list:
-        if not line or len(line) <= namespace_idx:
-            continue
-        if line[namespace_idx:].split()[0].strip() == namespace:
-            return True
-    return False
+def is_mindie_service_detected(namespace: str, service_name: str = "") -> bool:
+    return any(pod_belongs_to_service(_pod_name(pod), service_name) for pod in kubectl_get_pods(namespace))
+
+
+def list_service_names(namespace: str) -> set[str]:
+    """Service identities still present, from the ownership label."""
+    kubectl = shutil.which("kubectl")
+    if not kubectl:
+        raise RuntimeError("kubectl not found")
+    result = subprocess.run(
+        [
+            kubectl,
+            "get",
+            "pods",
+            "-n",
+            namespace,
+            "--no-headers",
+            "-o",
+            r"custom-columns=SVC:.metadata.labels.motor\.mindie\.io/service",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise RuntimeError(f"Cannot list service labels in {namespace}: {detail}")
+    names = set()
+    for column in result.stdout.split():
+        if column and column != "<none>":
+            names.add(column)
+    return names
+
+
+def choose_service_name(requested: str, present: set[str]) -> str:
+    """Pick the service this monitor owns.
+
+    One labeled service is selected automatically. Several require ``--service``,
+    because a namespace is no longer the service. No label keeps the old namespace-wide behavior.
+    """
+    requested = (requested or "").strip()
+    if requested:
+        return requested
+    if len(present) > 1:
+        names = ", ".join(sorted(present))
+        raise ValueError(f"namespace has more than one Motor service ({names}); pass --service")
+    if len(present) == 1:
+        return next(iter(present))
+    return ""
+
+
+def next_service_after_restart(before: set[str], removed: str, after: set[str]) -> str:
+    """Identity created by the redeploy, ignoring services that were left running."""
+    fresh = after - (before - {removed})
+    if not fresh:
+        return ""
+
+    def sort_key(name: str) -> int:
+        match = re.fullmatch(r"service([1-9][0-9]*)", name)
+        return int(match.group(1)) if match else -1
+
+    return max(fresh, key=sort_key)
 
 
 def get_metrics_values(http_pool_manager, params: CheckParams, *metric_names) -> tuple:
@@ -443,24 +538,43 @@ def wait_for_all_instances_unhealthy(
         time.sleep(min(poll_interval_seconds, remaining))
 
 
-def restart_service(namespace: str, boot_args):
-    # graceful exit
+def restart_service(namespace: str, boot_args, service_name: str = "") -> str:
+    """Restart one service. A named service is deleted alone; the redeploy's new identity is returned."""
     logging.info("Start to retain logs and restart service")
     subprocess.run([shutil.which("bash"), "show_log.sh"], check=False)
     if not os.path.exists(os.path.join(os.getcwd(), "delete.sh")):
         raise RuntimeError("delete.sh not found, couldn't exit gracefully!!!")
-    subprocess.run([shutil.which("bash"), "delete.sh", namespace], check=False)
+    before = list_service_names(namespace) if service_name else set()
+    delete_cmd = [shutil.which("bash"), "delete.sh", namespace]
+    if service_name:
+        delete_cmd.append(service_name)
+    delete_result = subprocess.run(delete_cmd, check=False)
+    if delete_result.returncode != 0:
+        raise RuntimeError(f"delete.sh failed for {namespace} {service_name} with exit code {delete_result.returncode}")
     while True:
-        if not is_mindie_service_detected(namespace):
+        if not is_mindie_service_detected(namespace, service_name):
             logging.info("Delete mindie subprocess successfully!")
             break
         logging.info("Waiting for mindie subprocess to terminate!!!")
         time.sleep(10)
 
-    # restart service
     subprocess.run(build_deploy_cmd(boot_args), check=False)
-    if is_mindie_service_detected(namespace):
-        logging.info("Restart service successfully!")
+    if not service_name:
+        if is_mindie_service_detected(namespace):
+            logging.info("Restart service successfully!")
+        return ""
+
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        try:
+            adopted = next_service_after_restart(before, service_name, list_service_names(namespace))
+            if adopted and is_mindie_service_detected(namespace, adopted):
+                logging.info("Restart service successfully as %s", adopted)
+                return adopted
+        except RuntimeError as exc:
+            logging.warning("Waiting for restarted service in %s: %s", namespace, exc)
+        time.sleep(10)
+    raise RuntimeError(f"Restart did not produce a service to monitor in {namespace}")
 
 
 def record_docker_fault_and_exit(params: CheckParams, observation: str) -> None:
@@ -480,6 +594,11 @@ def parse_ras_monitor_args(argv=None):
         "--coordinator-ip",
         default=None,
         help="Coordinator IP for Docker deployment; omit to discover via kubectl",
+    )
+    parser.add_argument(
+        "--service",
+        default="",
+        help="serviceN to monitor when the namespace has more than one Motor service",
     )
     ras_args, boot_args = parser.parse_known_args(argv)
     return ras_args, boot_args
@@ -543,19 +662,45 @@ def main():
     )
     docker_only = is_docker_only(params)
 
-    # Check if service is deployed
+    # The monitor may start before pods exist. Keep resolving until the target is visible,
+    # so an empty namespace is not locked in as "watch every pod".
     if not docker_only:
+        requested = (ras_args.service or "").strip()
         while True:
-            if is_mindie_service_detected(params.namespace):
+            if requested:
+                params.service_name = requested
+            else:
+                try:
+                    params.service_name = choose_service_name("", list_service_names(params.namespace))
+                except (ValueError, RuntimeError) as exc:
+                    logging.error("%s", exc)
+                    sys.exit(1)
+            if is_mindie_service_detected(params.namespace, params.service_name):
                 break
-            logging.info(f"Waiting for service {params.namespace} to be deployed...")
+            watched = params.service_name or params.namespace
+            if requested:
+                try:
+                    present = list_service_names(params.namespace)
+                except RuntimeError as exc:
+                    logging.info(
+                        f"Waiting for service {watched} to be deployed... (present services unavailable: {exc})"
+                    )
+                else:
+                    present_text = ", ".join(sorted(present)) or "none"
+                    logging.info(f"Waiting for service {watched} to be deployed... (present: {present_text})")
+            else:
+                logging.info(f"Waiting for service {watched} to be deployed...")
             time.sleep(10)
-        logging.info(f"Service {params.namespace} is deployed!!!")
+        if params.service_name:
+            logging.info("Monitoring service %s in namespace %s", params.service_name, params.namespace)
+        logging.info(f"Service {params.service_name or params.namespace} is deployed!!!")
         test_deploy = subprocess.run(build_deploy_cmd(boot_args, "--dry-run"), check=False)
         if test_deploy.returncode:
             logging.error(f"Deploy config failed! Please check boot_args: {boot_args}")
             sys.exit(1)
         where = f"namespace: {params.namespace}"
+        if params.service_name:
+            where = f"{where}, service: {params.service_name}"
     else:
         where = f"coordinator_ip: {params.coordinator_ip}"
     logging.info(
@@ -649,7 +794,7 @@ def main():
 
         if docker_only:
             record_docker_fault_and_exit(params, observation)
-        restart_service(params.namespace, boot_args)
+        params.service_name = restart_service(params.namespace, boot_args, params.service_name)
 
 
 if __name__ == '__main__':

@@ -129,3 +129,138 @@ def test_build_deploy_cmd_does_not_duplicate_user_provided_flags():
 
     assert cmd.count("--nostep") == 1
     assert cmd.count("--skip-check") == 1
+
+
+def _pod(name, pod_ip, ready=True, deleting=False):
+    metadata = {"name": name}
+    if deleting:
+        metadata["deletionTimestamp"] = "2026-11-28T00:00:00Z"
+    return {
+        "metadata": metadata,
+        "status": {"podIP": pod_ip, "containerStatuses": [{"ready": ready}]},
+    }
+
+
+_PODS = [
+    _pod("service1-vllm-0-coordinator-0-aaa", "10.0.0.1"),
+    _pod("service2-vllm-0-coordinator-0-bbb", "10.0.0.2"),
+    _pod("service10-vllm-0-coordinator-0-ccc", "10.0.0.3"),
+    _pod("service3-vllm-0-coordinator-0-ddd", "10.0.0.4", ready=False),
+    _pod("service5-vllm-0-coordinator-0-eee", "10.0.0.5", deleting=True),
+]
+
+
+def test_choose_service_name_uses_the_only_service_and_rejects_several():
+    assert ras_monitor.choose_service_name("", set()) == ""
+    assert ras_monitor.choose_service_name("", {"service2"}) == "service2"
+    assert ras_monitor.choose_service_name("service1", {"service1", "service2"}) == "service1"
+    try:
+        ras_monitor.choose_service_name("", {"service1", "service2"})
+    except ValueError as exc:
+        assert "pass --service" in str(exc)
+    else:
+        raise AssertionError("several services must be named explicitly")
+
+
+def test_coordinator_ip_is_limited_to_the_named_service():
+    with patch.object(ras_monitor, "kubectl_get_pods", return_value=_PODS):
+        assert ras_monitor.fetch_ip_with_namespace_and_name("mindie-motor", "coordinator", "service1") == "10.0.0.1"
+        assert ras_monitor.fetch_ip_with_namespace_and_name("mindie-motor", "coordinator", "service10") == "10.0.0.3"
+        assert ras_monitor.fetch_ip_with_namespace_and_name("mindie-motor", "coordinator", "service3") == ""
+        assert ras_monitor.fetch_ip_with_namespace_and_name("mindie-motor", "coordinator", "service5") == ""
+        assert ras_monitor.is_mindie_service_detected("mindie-motor", "service2") is True
+        assert ras_monitor.is_mindie_service_detected("mindie-motor", "service4") is False
+        assert ras_monitor.pod_belongs_to_service("service10-vllm-0-coordinator-0-ccc", "service1") is False
+
+
+def test_kubectl_get_pods_rejects_unstructured_output():
+    invalid = MagicMock(returncode=0, stdout="NAMESPACE NAME READY", stderr="")
+    with (
+        patch.object(ras_monitor.shutil, "which", return_value="kubectl"),
+        patch.object(ras_monitor.subprocess, "run", return_value=invalid),
+    ):
+        try:
+            ras_monitor.kubectl_get_pods("mindie-motor")
+        except RuntimeError as exc:
+            assert "Cannot parse pod list" in str(exc)
+        else:
+            raise AssertionError("unstructured kubectl output must not be parsed as an empty pod list")
+
+
+def test_list_service_names_rejects_kubectl_failure():
+    failed = MagicMock(returncode=1, stdout="", stderr="forbidden")
+    with (
+        patch.object(ras_monitor.shutil, "which", return_value="kubectl"),
+        patch.object(ras_monitor.subprocess, "run", return_value=failed),
+    ):
+        try:
+            ras_monitor.list_service_names("mindie-motor")
+        except RuntimeError as exc:
+            assert "forbidden" in str(exc)
+        else:
+            raise AssertionError("kubectl failure must not look like an unlabeled namespace")
+
+
+def test_restart_adopts_the_new_service_and_leaves_the_sibling():
+    assert ras_monitor.next_service_after_restart({"service1", "service2"}, "service2", {"service1", "service3"}) == (
+        "service3"
+    )
+    assert ras_monitor.next_service_after_restart({"service1"}, "service1", {"service1"}) == "service1"
+
+
+def test_restart_fails_when_delete_command_fails():
+    with (
+        patch.object(ras_monitor.os.path, "exists", return_value=True),
+        patch.object(ras_monitor, "list_service_names", return_value={"service1", "service2"}),
+        patch.object(ras_monitor.shutil, "which", return_value="bash"),
+        patch.object(
+            ras_monitor.subprocess, "run", side_effect=[MagicMock(returncode=0), MagicMock(returncode=1)]
+        ) as run,
+    ):
+        try:
+            ras_monitor.restart_service("mindie-motor", [], "service2")
+        except RuntimeError as exc:
+            assert "delete.sh failed" in str(exc)
+        else:
+            raise AssertionError("a failed delete must stop the restart")
+
+    assert run.call_count == 2
+
+
+def test_restart_retries_service_listing_before_adopting_new_service():
+    with (
+        patch.object(ras_monitor.os.path, "exists", return_value=True),
+        patch.object(
+            ras_monitor,
+            "list_service_names",
+            side_effect=[{"service1", "service2"}, RuntimeError("temporary"), {"service1", "service3"}],
+        ),
+        patch.object(ras_monitor.shutil, "which", return_value="bash"),
+        patch.object(ras_monitor.subprocess, "run", return_value=MagicMock(returncode=0)),
+        patch.object(ras_monitor, "build_deploy_cmd", return_value=["deploy"]),
+        patch.object(ras_monitor, "is_mindie_service_detected", side_effect=[False, True]),
+        patch.object(ras_monitor.time, "monotonic", side_effect=[0, 0, 10]),
+        patch.object(ras_monitor.time, "sleep"),
+    ):
+        assert ras_monitor.restart_service("mindie-motor", [], "service2") == "service3"
+
+
+def test_restart_times_out_instead_of_returning_deleted_service():
+    with (
+        patch.object(ras_monitor.os.path, "exists", return_value=True),
+        patch.object(
+            ras_monitor, "list_service_names", side_effect=[{"service1", "service2"}, {"service1"}, {"service1"}]
+        ),
+        patch.object(ras_monitor.shutil, "which", return_value="bash"),
+        patch.object(ras_monitor.subprocess, "run", return_value=MagicMock(returncode=0)),
+        patch.object(ras_monitor, "build_deploy_cmd", return_value=["deploy"]),
+        patch.object(ras_monitor, "is_mindie_service_detected", return_value=False),
+        patch.object(ras_monitor.time, "monotonic", side_effect=[0, 0, 180]),
+        patch.object(ras_monitor.time, "sleep"),
+    ):
+        try:
+            ras_monitor.restart_service("mindie-motor", [], "service2")
+        except RuntimeError as exc:
+            assert "did not produce a service" in str(exc)
+        else:
+            raise AssertionError("an adoption timeout must not return the deleted service")
