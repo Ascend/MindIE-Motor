@@ -17,8 +17,7 @@
   "motor_coordinator_config": {},
   "kv_cache_store_config": {
     "backend": "memcache",
-    "local_service_mode": "inprocess",
-    "local_config_path": "/usr/local/Ascend/pyMotor/conf/mmc-local-inprocess.conf"
+    "local_service_mode": "inprocess"
   },
   "motor_engine_prefill_config": {
     "engine_type": "vllm",
