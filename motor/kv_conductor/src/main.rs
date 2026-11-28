@@ -8,12 +8,13 @@
 // MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 // See the Mulan PSL v2 for more details.
 
-//! KV Conductor — Standalone KV cache indexer service for MindIE-PyMotor.
+//! KV Conductor — Standalone KV cache indexer service for MindIE-Motor.
 //!
 //! Starts an HTTP server that maintains radix-tree-based KV cache indexes
 //! per (model, tenant) pair, answering overlap queries to guide cache-aware
 //! request routing decisions.
 
+use std::io::IsTerminal;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
@@ -26,7 +27,7 @@ use kv_conductor::indexer::CacheMaintenanceConfig;
 use kv_conductor::registry::WorkerRegistry;
 use kv_conductor::server::{create_router, AppState};
 
-/// KV Conductor — Radix-tree-based KV cache indexer for MindIE-PyMotor.
+/// KV Conductor — Radix-tree-based KV cache indexer for MindIE-Motor.
 #[derive(Parser, Debug)]
 #[command(name = "kv-conductor")]
 #[command(version = env!("CARGO_PKG_VERSION"))]
@@ -60,10 +61,26 @@ struct Cli {
     offload_ttl_secs: u64,
 }
 
+/// Whether tracing may emit ANSI color escape sequences.
+///
+/// Container stdout is collected by `show_log.sh` / `log_monitor.py`, so escape
+/// bytes (e.g. `\x1b[32m`) end up verbatim in the collected file and make it
+/// look non-text/unreadable. Colors are therefore limited to an interactive
+/// terminal, and can still be disabled with `NO_COLOR`. Everywhere else the
+/// output must stay plain UTF-8 text.
+fn log_ansi_enabled(stdout_is_terminal: bool, no_color: bool) -> bool {
+    stdout_is_terminal && !no_color
+}
+
 #[tokio::main]
 async fn main() {
-    // Initialize tracing
+    // Initialize tracing with plain UTF-8 output unless stdout is a real terminal.
+    let ansi = log_ansi_enabled(
+        std::io::stdout().is_terminal(),
+        std::env::var_os("NO_COLOR").is_some(),
+    );
     tracing_subscriber::fmt()
+        .with_ansi(ansi)
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
@@ -161,5 +178,15 @@ mod tests {
         let v1 = Cli::try_parse_from(["kv-conductor", "--identity-mode", "v1"]).unwrap();
         assert_eq!(v1.identity_mode, IdentityMode::V1);
         assert!(Cli::try_parse_from(["kv-conductor", "--identity-mode", "v2"]).is_err());
+    }
+
+    #[test]
+    fn log_ansi_only_on_interactive_terminal_without_no_color() {
+        // Piped/redirected stdout (kubectl logs, log files) must stay plain text.
+        assert!(!log_ansi_enabled(false, false));
+        assert!(!log_ansi_enabled(false, true));
+        // NO_COLOR always wins, even on a terminal.
+        assert!(!log_ansi_enabled(true, true));
+        assert!(log_ansi_enabled(true, false));
     }
 }

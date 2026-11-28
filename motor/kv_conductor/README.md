@@ -47,7 +47,7 @@ bash build.sh
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `RUST_LOG` | `info` | 日志级别 |
+| `RUST_LOG` | `info` | 日志级别。stdout 非终端时只输出纯 UTF-8 文本（不带 ANSI 颜色），便于 `show_log.sh` 采集 |
 
 ### 3. 安装 wheel
 

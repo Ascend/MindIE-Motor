@@ -51,6 +51,7 @@
 
 | 日期 | 模块 | 案例 | 文件 | 关键词 |
 |------|------|------|------|--------|
+| 2026-11-28 | kv_conductor | ANSI 转义字节混入 conductor 日志导致采集文件不可读 | [log-ansi-escape-encoding.md](kv_conductor/log-ansi-escape-encoding.md) | tracing-subscriber, ANSI, UTF-8, show_log, 日志乱码 |
 | 2026-11-25 | deployer | TUI 内部署触发 NodePort 冲突时按键无响应、界面卡死 | [tui-nodeport-prompt-raw-mode.md](deployer/tui-nodeport-prompt-raw-mode.md) | TUI, NodePort, input(), raw mode, setraw, 卡死 |
 | 2026-11-21 | node_manager | Ascend 950 Docker 容器的逻辑卡和物理归属不一致 | [a5-docker-logical-device-ids.md](node_manager/a5-docker-logical-device-ids.md) | Ascend 950, Docker, ACL 107001, ASCEND_RT_VISIBLE_DEVICES, device_offset |
 | 2026-11-20 | controller | 重调度后 rank 正确但 master_dp_ip 指向 rank 1 | [dp-master-rank-order.md](controller/dp-master-rank-order.md) | DP master, master_dp_ip, node_rank, reschedule |

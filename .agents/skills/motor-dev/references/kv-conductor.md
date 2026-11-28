@@ -74,7 +74,7 @@ Crate root: `motor/kv_conductor/` (paths below are relative to it).
 
 | File | Role |
 |---|---|
-| `src/main.rs` | CLI: host/port, maintenance interval and TTLs; tracing (UTC+8), axum serve |
+| `src/main.rs` | CLI: host/port, maintenance interval and TTLs; tracing init (UTC+8, ANSI only on a TTY), axum serve |
 | `src/lib.rs` | Module declarations + re-exports |
 | `src/server.rs` | HTTP routes, `AppState { registry }`, middleware, JSON/msgpack content negotiation on query endpoints |
 | `src/registry.rs` | WorkerRegistry: register/unregister/query dispatch, ZMQ lifecycle, re-registration, replay gating |
@@ -626,6 +626,13 @@ Inline test modules co-located with their code:
 
 HTTP API tests over a real axum server on a random local port (`start_test_server()` helper binds `127.0.0.1:0`), exercising `/register`, `/unregister`, `/query`, `/query_by_hash` (msgpack), `/events`, `/health`, `/workers`. Note: `test_query_after_kv_events`'s event injection is a silent 422 in the original test (`_resp` is not asserted) — `register_and_seed()` in the msgpack tests fixes this by carrying `instance_id`; treat that helper as the canonical injection pattern. The msgpack tests assert Content-Type negotiation (`application/msgpack` request → msgpack response, errors included) and structural equality between msgpack and JSON query responses.
 
+### Log Output Test (`tests/log_output_test.rs`)
+
+Spawns the real binary (`CARGO_BIN_EXE_kv-conductor`) with piped stdout, reads the
+startup line and asserts it is valid UTF-8 with no `ESC` bytes. This is the
+regression guard for the logging rule below — it fails as soon as ANSI colors
+are re-enabled for non-terminal stdout.
+
 ### Performance Profiling
 
 Three phases in the query hot path:
@@ -639,6 +646,34 @@ Three phases in the query hot path:
 ---
 
 ## Development Guide
+
+### Logging Rules (stdout must stay plain UTF-8)
+
+Conductor stdout is collected verbatim by `show_log.sh` / `log_monitor.py`
+(`kubectl logs -f`), so **every byte written to stdout/stderr must be readable
+UTF-8 text**. Non-text bytes make the collected log file look non-UTF-8 /
+unreadable and break downstream log analysis.
+
+- **ANSI colors only on an interactive terminal.** `src/main.rs` initializes
+  tracing with
+  `log_ansi_enabled(stdout().is_terminal(), NO_COLOR set)` →
+  `.with_ansi(...)`. Never hard-code `.with_ansi(true)`: tracing-subscriber's
+  default is `true` even when stdout is a pipe/file, which is exactly how
+  `\x1b[2m` / `\x1b[32m` escape bytes end up in collected logs. If a future
+  change redirects tracing to another writer, the TTY check must follow that
+  writer.
+- **Every new log record must be UTF-8.** `tracing` only accepts `&str`, so
+  render binary inputs (ZMQ msgpack payloads, block hashes, identities) as hex
+  (`{:02x}`), numeric debug (`{:?}` on integers), or
+  `String::from_utf8_lossy`. Never write raw bytes to stdout/stderr and never
+  use `String::from_utf8_unchecked`.
+- **New sinks/appenders must write UTF-8** (no locale-dependent encoding) and
+  keep `with_ansi(false)` whenever the sink is a container/fleet collector.
+- **Regression guards** (keep passing, extend when adding sinks):
+  - `tests/log_output_test.rs::stdout_is_plain_utf8_when_not_a_terminal` —
+    spawns the binary with piped stdout and fails on any `ESC` byte.
+  - `src/main.rs::tests::log_ansi_only_on_interactive_terminal_without_no_color`
+    — truth table for the TTY / `NO_COLOR` decision.
 
 ### Adding a New Storage Backend
 
