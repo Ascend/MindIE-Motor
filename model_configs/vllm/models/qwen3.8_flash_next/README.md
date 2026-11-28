@@ -22,7 +22,7 @@ A3 使用教程中的 128K/1K 多前缀部署拓扑。A5 的工具调用解析�
 ## Motor 部署适配
 
 1. 下载表中权重，填写 `motor_deploy_config.image_name`、`weight_mount_path` 和 P/D 引擎的 `model`。P/D 必须加载相同权重。
-2. P/D 使用 `MultiConnector`，组合 `MooncakeConnectorV2` 传输和 `AscendStoreConnector` 缓存，`use_layerwise=false`。`kv_cache_store_config` 显式启用 `memcache`，按 Motor 的硬件部署约定：A2/A5 设置 `local_service_mode=inprocess`，A3 设置 `local_service_mode=standalone`，由 NodeManager 拉起独立 LocalService。A3 的 `local_config_path` 仍指向 `mmc-local-inprocess.conf`，独立 LocalService 子进程会切换到同目录的 `mmc-local-standalone.conf`。
+2. P/D 使用 `MultiConnector`，组合 `MooncakeConnectorV2` 传输和 `AscendStoreConnector` 缓存，`use_layerwise=false`。`kv_cache_store_config` 显式启用 `memcache`，按 Motor 的硬件部署约定：A2/A5 设置 `local_service_mode=inprocess`，A3 设置 `local_service_mode=standalone`，由 NodeManager 拉起独立 LocalService。A3 的 worker 使用 `mmc-local-inprocess.conf`，独立 LocalService 子进程使用同目录的 `mmc-local-standalone.conf`。
 3. MetaService 由 Motor 拉起，使用 Motor 的 RPC/ConfigStore 端口 50088/50089，LocalService 配置中的 `mindie-motor-kvs-master` 由部署启动脚本替换为实际服务地址。无需再启动教程中的手工 MetaService 或 Proxy。MetaService 的淘汰策略由 Motor 的 MetaService 启动配置管理，教程的 `mmc-meta.conf` 不会自动生效。
 4. LocalService 使用 deployer 的 [inprocess 模板](../../../../examples/deployer/startup/roles/kv_store_backends/memcache/mmc-local-inprocess.conf) 和 [standalone 模板](../../../../examples/deployer/startup/roles/kv_store_backends/memcache/mmc-local-standalone.conf)。A2/A5 在 inprocess 模板中配置协议及实际 DRAM 容量；A3 的 inprocess 模板作为 worker 客户端，保持 `dram.size=0GB`，在 standalone 模板中设置 `protocol=device_sdma` 和实际 DRAM 容量。Motor 会将两份模板同步到容器内 `/usr/local/Ascend/Motor/conf/`。
 5. 本典配关闭 SSD，无需准备缓存块设备、块设备 PVC 或 `volumeDevices`。MemCache 部署方式参见 [Motor MemCache 指导](../../../../docs/zh/user_guide/features/inference_scheduling/kv_cache_store/memcache.md)。

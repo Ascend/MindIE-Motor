@@ -54,13 +54,14 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 2. 配置 kv_cache_store_config。
    kv_cache_store_config 中配置 "backend": "memcache"，可选配置 LocalService 部署模式及跨服务复用 kv_store。
 
-    A3 standalone 的 `local_config_path` 仍然指向 inprocess 文件。NodeManager 拉起独立 LocalService 时，会把子进程的配置切到同目录的 `mmc-local-standalone.conf`。
+    NodeManager 使用部署环境中的 `MMC_LOCAL_CONFIG_PATH` 定位客户端配置。未设置时，使用 `/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf`。A3 standalone 的独立 LocalService 子进程使用同目录的 `mmc-local-standalone.conf`。
+
+    升级时，如果原来通过 `user_config.json` 的 `local_config_path` 指向自定义位置，请改为在启动 NodeManager 时传入 `MMC_LOCAL_CONFIG_PATH`。标准部署脚本会在同步配置文件后将该变量设为 `$CONFIG_PATH/mmc-local-inprocess.conf`。
 
     ```json
     "kv_cache_store_config": {
       "backend": "memcache",
       "local_service_mode": "standalone",
-      "local_config_path": "/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf",
       "target_job_id": "service-a"
     }
     ```
@@ -71,14 +72,13 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
     |--------|------|----------|-----------|--------|------|
     | backend | 字符串 | "memcache" | 必填 | — | 指定后端类型为 memcache |
     | local_service_mode | 字符串 | "inprocess" / "standalone" | 选填 | <ul><li>Atlas 800I A2推理服务器/Ascend 950PR系列产品：inprocess；</li><li>Atlas 800I A3超节点服务器：standalone</li></ul> | LocalService 部署模式。A2/A5 运行时强制 inprocess |
-    | local_config_path | 字符串 | 容器内 conf 路径 | 选填 | `/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf` | worker 与 NodeManager 读取的客户端配置。standalone 也填这份 inprocess 文件，不要改成 `mmc-local-standalone.conf` |
     | target_job_id| 字符串 | 目标服务的 `motor_deploy_config.job_id` | 选填 | — | 复用其他推理服务的 kv_store。未配置、与自身 `job_id` 相同、或目标 kv_store 不可用时，在本 namespace 新建 kv_store。详见 [KV 池化 README — 多套服务共享 kv_store](README.md#step3) |
 
     >[!NOTE] 说明
     >DRAM、协议和 SSD 参数写在两份模板里，位于 `examples/deployer/startup/roles/kv_store_backends/memcache/`。部署时 `common.sh` 把它们同步到 `$CONFIG_PATH/`，引擎容器内对应 `/usr/local/Ascend/Motor/conf/`。
     >- `mmc-local-inprocess.conf`：vLLM worker 的客户端配置。A3 standalone 下保持 `dram.size = 0GB`、`storage.enabled = false`、`ubsio.disk.path` 为空。
     >- `mmc-local-standalone.conf`：独立 LocalService 的配置。只有这份文件打开 DRAM 和 SSD。
-    >`deploy.py --update_config` 的白名单不包含 `kv_cache_store_config`。修改 `local_service_mode` 或 `local_config_path` 后，需要重新部署引擎 Pod，只刷 ConfigMap 不会改到已经运行的进程。
+    >`deploy.py --update_config` 的白名单不包含 `kv_cache_store_config`。修改 `local_service_mode` 或部署环境中的 `MMC_LOCAL_CONFIG_PATH` 后，需要重新部署引擎 Pod，只刷 ConfigMap 不会改到已经运行的进程。
 
 3. 按机型配置 LocalService 通信协议。
 
@@ -168,7 +168,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
         ubsio.standalone.device_count = <endpoints × local_world_size，且为 0～16>
         ```
 
-        A3 standalone 同时保留两份文件。`user_config.json` 的 `local_config_path` 指向 inprocess 文件，worker 使用下面这份客户端配置：
+        A3 standalone 同时保留两份文件。worker 使用下面这份 `mmc-local-inprocess.conf` 客户端配置：
 
         ```text
         ock.mmc.local_service.protocol = device_sdma
@@ -194,9 +194,9 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 
         `dram.size = 2GB` 是模板量级。96K 前缀、多个 worker 同时 put 时，2GB DRAM 很容易占到 90% 以上并出现连续空间不足。要减少 put 失败，按并发写入量加大这份 standalone 文件里的 `dram.size`。加大 DRAM 不会绕过“新数据先写入 DRAM”这条路径。
 
-        `common.sh` 会把两份文件同步到 ConfigMap。引擎启动后，worker 读 `/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf`。standalone 子进程再改读同目录的 `mmc-local-standalone.conf`。模板和字段注释在 `examples/deployer/startup/roles/kv_store_backends/memcache/`。
-    5. `user_config.json` 中 `kv_cache_store_config.backend` 设为 `memcache`。A3 的 `local_service_mode` 设为 `standalone`，`local_config_path` 仍指向 `mmc-local-inprocess.conf`。P/D connector 与 [P/D传输Connector选型](README.md#table_Connector) 保持一致。
-    6. 执行 `examples/deployer/deploy.py` 做全量部署。部署前请参见[部署前安全预检](../../../deployment/k8s/README.md#deployment-security-precheck)并确认推理 NodePort 不与集群里已有服务冲突。修改模式、`local_config_path` 或上述两份 conf 后，不要只执行 `--update_config`。prompt 不少于 128 token 才会按 chunk 入池。
+        `common.sh` 会把两份文件从 ConfigMap 同步到 `$CONFIG_PATH`。引擎启动后，worker 读取 `mmc-local-inprocess.conf`，standalone 子进程读取同目录的 `mmc-local-standalone.conf`。模板和字段注释在 `examples/deployer/startup/roles/kv_store_backends/memcache/`。
+    5. `user_config.json` 中 `kv_cache_store_config.backend` 设为 `memcache`。A3 的 `local_service_mode` 设为 `standalone`。P/D connector 与 [P/D传输Connector选型](README.md#table_Connector) 保持一致。
+    6. 执行 `examples/deployer/deploy.py` 做全量部署。部署前请参见[部署前安全预检](../../../deployment/k8s/README.md#deployment-security-precheck)并确认推理 NodePort 不与集群里已有服务冲突。修改模式、部署环境中的 `MMC_LOCAL_CONFIG_PATH` 或上述两份 conf 后，不要只执行 `--update_config`。prompt 不少于 128 token 才会按 chunk 入池。
 
 ### 验证特性
 

@@ -539,6 +539,7 @@ class KVCacheStoreConfig:
     # --- MemCache ---
     local_service_mode: str = ""
     # "standalone" / "inprocess" — the only user-facing config key for memcache.
+    # Internal client config path. The deployer can override it via MMC_LOCAL_CONFIG_PATH.
     local_config_path: str = "/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf"
 
     # --- Mooncake ---
@@ -1008,7 +1009,7 @@ class NodeManagerConfig:
     def _parse_kv_cache_store_config(cls, config: "NodeManagerConfig", raw: dict | None):
         """Populate ``kv_cache_store_config`` from ``user_config.json``.
 
-        Env vars serve as fallback for values only the deployer provides.
+        The Memcache client config path comes from the deployer's environment or the built-in default.
         When the config section is missing, env vars alone can enable KV store.
         """
         if not isinstance(raw, dict):
@@ -1044,7 +1045,7 @@ class NodeManagerConfig:
             env_port = os.getenv("KV_CACHE_STORE_PORT", "")
             if env_port:
                 kcfg.port = int(env_port)
-        config_path = kv.get("local_config_path", "") or os.getenv("MMC_LOCAL_CONFIG_PATH", "")
+        config_path = os.getenv("MMC_LOCAL_CONFIG_PATH", "")
         if config_path:
             kcfg.local_config_path = config_path
 

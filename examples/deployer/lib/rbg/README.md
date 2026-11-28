@@ -502,8 +502,7 @@ A5 的完整配置位于 `model_configs/vllm/models/deepseek_v4.1_flash/A5/`，�
 
 最后两行的 `kv_connector_extra_config` 均位于 `kv_transfer_config` 下。
 AscendStoreConnector 内的 `lookup_rpc_port` 保持字符串 `"0"`，`use_layerwise` 保持 `false`；
-`kv_cache_store_config.local_config_path` 保持 `/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf`，
-并确认运行镜像中存在该配置。`enforce-eager` 和 `speculative-config.enforce_eager` 位于不同层级，
+确认运行镜像中存在默认客户端配置 `/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf`。`enforce-eager` 和 `speculative-config.enforce_eager` 位于不同层级，
 不要互相替换；A5 Decode 的重计算开关在 `additional-config.scheduler_config` 内，不能照抄 A3 的扁平写法。
 
 A5 的完整 `env.json` 还应保留以下公共环境和 P/D 环境。公共环境位于 `motor_common_env`，
