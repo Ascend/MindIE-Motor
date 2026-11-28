@@ -82,6 +82,14 @@
       <td>支持</td>
     </tr>
     <tr>
+      <td><a href="./inference_scheduling/kv_cache_store/kv_migration.md">KV 池化迁移能力</a></td>
+      <td>可用</td>
+      <td>支持</td>
+      <td>—</td>
+      <td>支持</td>
+      <td>—</td>
+    </tr>
+    <tr>
       <td><a href="./inference_scheduling/max_tokens_adaptation.md">max_tokens自适应</a></td>
       <td>可用</td>
       <td>支持</td>

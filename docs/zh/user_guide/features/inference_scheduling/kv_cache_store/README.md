@@ -29,6 +29,7 @@ MindIE Motor 使用 `MultiConnector` 组合 P/D 传输 Connector 与 Store Conne
 - **基于 MemCache 的共享 KV Pool**：P/D 均加载 `AscendStoreConnector`，并配置 `backend: "memcache"`，分别写入和读取共享 KV Cache。详细信息请参见 [MemCache 后端特性](./memcache.md)。
 - **基于 Yuanrong 的共享 KV Pool**：P/D 均加载 `AscendStoreConnector`，并配置 `backend: "yuanrong"`；NodeManager 在每个 P/D Pod 内启动 Yuanrong Worker。详细信息请参见 [Yuanrong 后端](./yuanrong.md)。
 - **UCM**：通过 `UCMConnector` 的 `store_pipeline` 组合 Cache、POSIX 等 UCM Store。当前分布式 P/D 方案在 Prefill 侧保存和加载跨请求前缀，Decode 不加载 UCM。详细信息请参见 [MindIE Motor 中部署 UCM](./ucm.md)。
+- **KV 池化迁移能力**：实例重配置或主动缩容前，把待退出实例的 standalone MemCache 数据迁移到其他活跃实例，避免缓存随实例销毁而失效。详细信息请参见 [KV 池化迁移能力](./kv_migration.md)。
 
 > [!NOTE] 说明
 >

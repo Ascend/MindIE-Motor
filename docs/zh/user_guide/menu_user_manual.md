@@ -34,6 +34,7 @@
     - [KV Cache 亲和性调度](./features/inference_scheduling/kvcache_affinity.md)
     - [Agent Hint 会话亲和与调度](./features/inference_scheduling/agent_hint.md)
     - [KV 池化能力部署](./features/inference_scheduling/kv_cache_store/README.md)
+    - [KV 池化迁移能力](./features/inference_scheduling/kv_cache_store/kv_migration.md)
     - [`max_tokens` 自适应](./features/inference_scheduling/max_tokens_adaptation.md)
   - 扩缩容与部署
     - [自动弹性扩缩容](./features/scaling_deployment/auto_scaling.md)
