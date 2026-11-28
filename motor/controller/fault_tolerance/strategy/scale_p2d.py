@@ -142,7 +142,7 @@ class ScaleP2DStrategy(StrategyBase):
             else:
                 if self.context.current_state != RecoveryState.SUCCESS:
                     self.context.current_state = RecoveryState.FAILED
-                logger.error(
+                logger.warning(
                     "ScaleP2D recovery failed. instance_id=%d, job_name=%s, "
                     "state=%s, last_error=%s, "
                     "check: 1. D instance is INACTIVE "
@@ -753,7 +753,7 @@ class ScaleP2DStrategy(StrategyBase):
                         self.context.last_error = (
                             f"Failed to stop P instance {p_instance.id} (pod_ip={node_mgr.pod_ip})"
                         )
-                        logger.error(
+                        logger.warning(
                             "Failed to stop P instance node. d_instance_id=%d, "
                             "p_instance_id=%d, p_job_name=%s, pod_ip=%s, "
                             "check: 1. NodeManager process is alive "
