@@ -25,8 +25,9 @@ use std::time::Instant;
 
 use axum::{
     body::Bytes,
-    extract::State,
+    extract::{Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -49,12 +50,68 @@ pub struct AppState {
     pub registry: Arc<WorkerRegistry>,
 }
 
-/// Create the axum Router with all endpoints.
+/// Control-plane authentication state attached to the router as a middleware layer.
+#[derive(Clone)]
+struct AuthState {
+    api_key: Option<Arc<str>>,
+}
+
+/// Compare two secrets without leaking their length-independent prefix through timing.
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+/// Reject control-plane requests that do not carry the configured bearer token.
+///
+/// `/health` and `/metrics` stay public so Kubernetes probes and Prometheus
+/// scraping keep working without credentials.
+async fn require_api_key(State(auth): State<AuthState>, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    if path == "/health" || path == "/metrics" {
+        return next.run(request).await;
+    }
+    let Some(expected) = auth.api_key.as_deref() else {
+        return next.run(request).await;
+    };
+    let provided = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default();
+    if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+        next.run(request).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "missing or invalid control-plane API key"})),
+        )
+            .into_response()
+    }
+}
+
+/// Create the axum Router with all endpoints (no control-plane authentication).
 pub fn create_router(state: AppState) -> Router {
+    create_router_with_auth(state, None)
+}
+
+/// Create the axum Router, requiring `Authorization: Bearer <api_key>` when a key is given.
+pub fn create_router_with_auth(state: AppState, api_key: Option<String>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
         .allow_headers(Any);
+
+    let auth = AuthState {
+        api_key: api_key.map(Arc::from),
+    };
 
     let mut router = Router::new()
         .route("/register", post(register_handler))
@@ -71,6 +128,7 @@ pub fn create_router(state: AppState) -> Router {
     router = router.layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES));
 
     router
+        .layer(middleware::from_fn_with_state(auth, require_api_key))
         .layer(TraceLayer::new_for_http())
         .layer(cors)
         .with_state(state)
@@ -487,4 +545,24 @@ async fn metrics_handler(State(state): State<AppState>) -> Response {
         body,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::constant_time_eq;
+
+    #[test]
+    fn matching_secrets_compare_equal() {
+        assert!(constant_time_eq(b"secret-key", b"secret-key"));
+    }
+
+    #[test]
+    fn different_secrets_do_not_match() {
+        assert!(!constant_time_eq(b"secret-key", b"secret-kez"));
+    }
+
+    #[test]
+    fn different_lengths_do_not_match() {
+        assert!(!constant_time_eq(b"secret-key", b"secret"));
+    }
 }

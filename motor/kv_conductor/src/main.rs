@@ -16,6 +16,7 @@
 
 use std::io::IsTerminal;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
@@ -25,7 +26,7 @@ use tracing_subscriber::EnvFilter;
 use kv_conductor::identity::{IdentityConfig, IdentityMode};
 use kv_conductor::indexer::CacheMaintenanceConfig;
 use kv_conductor::registry::WorkerRegistry;
-use kv_conductor::server::{create_router, AppState};
+use kv_conductor::server::{create_router_with_auth, AppState};
 
 /// KV Conductor — Radix-tree-based KV cache indexer for MindIE-Motor.
 #[derive(Parser, Debug)]
@@ -59,6 +60,16 @@ struct Cli {
     /// Maximum age of an unmatched offload entry in seconds.
     #[arg(long, default_value = "600")]
     offload_ttl_secs: u64,
+
+    /// File holding the control-plane API key. When set, every endpoint except
+    /// `/health` and `/metrics` requires `Authorization: Bearer <key>`.
+    #[arg(long)]
+    api_key_file: Option<PathBuf>,
+
+    /// Allow binding a non-loopback address without a control-plane API key.
+    /// Only for trusted single-host or lab deployments.
+    #[arg(long)]
+    allow_insecure_bind: bool,
 }
 
 /// Whether tracing may emit ANSI color escape sequences.
@@ -99,6 +110,9 @@ async fn main() {
     let host: IpAddr = cli.host.parse().expect("invalid host address");
     let addr = SocketAddr::new(host, cli.port);
 
+    let api_key = load_api_key(cli.api_key_file.as_deref());
+    ensure_secure_bind(host, api_key.is_some(), cli.allow_insecure_bind);
+
     let registry = Arc::new(WorkerRegistry::with_identity_config(
         CacheMaintenanceConfig {
             pending_ttl: std::time::Duration::from_secs(cli.pending_ttl_secs),
@@ -124,7 +138,7 @@ async fn main() {
         }
     });
     let state = AppState { registry };
-    let router = create_router(state);
+    let router = create_router_with_auth(state, api_key);
 
     tracing::info!("KV conductor starting on {}", addr);
 
@@ -138,6 +152,44 @@ async fn main() {
         .expect("server error");
 
     tracing::info!("KV conductor shut down");
+}
+
+/// Read the control-plane API key from `path`, if configured.
+fn load_api_key(path: Option<&std::path::Path>) -> Option<String> {
+    let path = path?;
+    let key = std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("failed to read API key file {}: {error}", path.display()));
+    let key = key.trim().to_string();
+    if key.is_empty() {
+        panic!("API key file {} is empty", path.display());
+    }
+    if key.contains('\n') || key.contains('\r') {
+        panic!(
+            "API key file {} must contain exactly one line",
+            path.display()
+        );
+    }
+    Some(key)
+}
+
+/// Refuse to expose the control plane on a non-loopback address without a key.
+fn ensure_secure_bind(host: IpAddr, auth_enabled: bool, allow_insecure_bind: bool) {
+    if auth_enabled || host.is_loopback() {
+        return;
+    }
+    if allow_insecure_bind {
+        tracing::warn!(
+            %host,
+            "control-plane API key authentication is disabled; the KV conductor control API is reachable from the network"
+        );
+        return;
+    }
+    eprintln!(
+        "error: KV conductor would listen on {host} without a control-plane API key. \
+         Pass --api-key-file <path> to enable authentication, bind a loopback address, \
+         or pass --allow-insecure-bind if this exposure is intentional."
+    );
+    std::process::exit(2);
 }
 
 async fn shutdown_signal() {
