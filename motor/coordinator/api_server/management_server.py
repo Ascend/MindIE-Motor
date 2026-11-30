@@ -694,6 +694,11 @@ class ManagementServer(BaseCoordinatorServer):
         try:
             # Segment 1: schema-only. No engine I/O, so this stays on the event loop.
             external_msg = ExternalInsEventMsg.model_validate(body)
+            # Engine-specific endpoint requirements are enforced BEFORE model-name probing:
+            # probe filtering drops unreachable instances, and a set-request whose invalid
+            # sglang prefill happens to be unreachable must still be rejected as a whole
+            # instead of silently replacing the registered pool with the filtered subset.
+            external_msg.validate_engine_specific_endpoints()
             aigw_model = self.coordinator_config.get_aigw_models() or {}
             # Segment 2: blocking /v1/models (requests, 2s/endpoint) runs in a worker thread.
             resolved_model_name, rejected_indexes = await asyncio.to_thread(

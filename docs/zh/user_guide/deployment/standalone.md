@@ -102,15 +102,36 @@ source /opt/motor-coord/venv/bin/activate
 
 ## 注册 P/D 实例
 
-各引擎已 `vllm serve` 且可达。一个 `--prefill` / `--decode` = 一个实例；同一实例的多个 DP endpoint 用逗号连接（单 DP 只写一个 `IP:PORT`）。首次部署用默认 `set` 覆盖全表；之后增删查见 [附录C：实例增删查](#附录-c实例增删查)。
+各引擎已 `vllm serve` / `python3 -m sglang.launch_server` 且可达。一个 `--prefill` / `--decode` = 一个原生实例；**每个原生实例登记一个业务 HTTP 端点**（单 DP 只写一个 `IP:PORT`）。当前独立部署只支持基础 PD 转发，多 DP 的 KV 亲和限制见下文。首次部署用默认 `set` 覆盖全表；之后增删查见 [附录C：实例增删查](#附录-c实例增删查)。
 
 ```bash
 python3 -m motor.coordinator.register \
-    --prefill "10.10.0.11:8000,10.10.0.11:8001" \
-    --prefill "10.10.0.13:8000,10.10.0.13:8001" \
-    --decode  "10.10.0.12:8000,10.10.0.12:8001" \
-    --decode  "10.10.0.15:8000,10.10.0.15:8001"
+    --prefill "10.10.0.11:8000" \
+    --prefill "10.10.0.13:8000" \
+    --decode  "10.10.0.12:8000" \
+    --decode  "10.10.0.15:8000"
 ```
+
+SGLang 引擎注册时需 `--engine-type sglang`，并为**每个** `--prefill` 组指定该引擎
+`--disaggregation-bootstrap-port`（PD bootstrap 会合端口）：
+
+```bash
+python3 -m motor.coordinator.register \
+    --engine-type sglang \
+    --prefill "10.10.0.11:8000" --bootstrap-port 9100 \
+    --prefill "10.10.0.13:8000" --bootstrap-port 9200 \
+    --decode  "10.10.0.12:8000"
+```
+
+原生 SGLang 引擎进程只暴露一个业务 HTTP 端口（`--port`），因此同 IP 上的两个独立
+Prefill 实例是**两个 `--prefill` 组**，必须使用不同的 bootstrap 端口——每个引擎进程
+都会各自绑定该监听端口，共用会导致引擎启动端口冲突。
+
+**多 DP 限制（当前版本）**：SGLang `--dp-size > 1` 时多个 DP 共用一个业务 HTTP 端口。
+独立部署当前不登记实例级 `dp_size`，Conductor 的 KV 事件订阅只覆盖 rank 0；因此多 DP
+仅支持基础 PD 转发，不启用 KV 亲和。不要为同一进程的多个 DP 填写多个 HTTP 端口
+（引擎没有监听）。同组多 endpoint（逗号连接）仅在引擎确实为每个 DP 暴露独立 HTTP
+端口时使用。需要多 DP KV 亲和时，请每个 DP 使用独立进程/端口，或等待后续版本支持。
 
 ```bash
 curl http://127.0.0.1:1026/instances   # 列出已登记实例
@@ -118,8 +139,33 @@ curl http://127.0.0.1:1026/readiness   # 调度是否就绪（需同时有可用
 ```
 
 - External Deployer也可以直接向`POST /instances/refresh`发送精简事件。
-- Coordinator standalone当前只支持单模型。省略`model_name`时，Coordinator会按`instances[]`顺序- 访问第一个可达vLLM endpoint的`/v1/models`；接口只返回一个模型ID 时自动采用该ID。多模型场景必须在请求顶层显式携带`model_name`。
+- Coordinator standalone当前只支持单模型。省略`model_name`时，Coordinator会按`instances[]`顺序访问第一个可达 endpoint 的`/v1/models`；接口只返回一个模型ID 时自动采用该ID。多模型场景必须在请求顶层显式携带`model_name`。
 - `dispatch_capabilities`和`engine_type`也可以省略并使用默认值，因此`instances[]`中的每个元素只需提供`id`、`role`和`endpoints[]`。
+
+**`set`（SGLang）— 引擎改用 `sglang` 并为 prefill 端点携带 `bootstrap_port`**：
+
+```json
+{
+  "event": "set",
+  "engine_type": "sglang",
+  "instances": [
+    {
+      "id": 1,
+      "role": "prefill",
+      "endpoints": [
+        {"id": 0, "address": "10.0.0.11:8000", "bootstrap_port": 9100}
+      ]
+    },
+    {
+      "id": 2,
+      "role": "decode",
+      "endpoints": [
+        {"id": 0, "address": "10.0.0.21:8000"}
+      ]
+    }
+  ]
+}
+```
 
 ### 请求模板
 
@@ -201,14 +247,15 @@ curl -X POST http://127.0.0.1:1026/instances/refresh \
 |------|------|------|------|
 | event | 顶层 | 是 | 事件类型：`set` 全量替换；`add` 增量加入；`del` 增量删除。 |
 | model_name | 顶层 | 否（多模型时必填） | 单模型时默认从第一个可达 endpoint 的 `/v1/models` 自动获取；接口返回多个模型时必须显式指定。若 Coordinator 配置了 `motor_coordinator_config.aigw.id`，须与其一致（大小写不敏感）。 |
-| dispatch_capabilities | 顶层 | 否 | 仅允许 `prefill_handoff_decode`（默认，handoff）与 `concurrent_engine_sync`（trigger/sync）；`decode_colocation` 等其余值会被拒绝。 |
-| engine_type | 顶层 | 否 | 默认 `vllm`；External Deployer 当前仅支持 `vllm`。 |
+| dispatch_capabilities | 顶层 | 否 | 仅允许 `prefill_handoff_decode`（默认，handoff）与 `concurrent_engine_sync`（trigger/sync）；`decode_colocation` 等其余值会被拒绝。`engine_type=sglang` 时内部统一为 `concurrent_engine_sync`，显式传入其他值会被拒绝。 |
+| engine_type | 顶层 | 否 | 默认 `vllm`；支持 `vllm` 与 `sglang`，所有实例必须同引擎。`sglang` 时 prefill 实例的每个 endpoint 必须携带 `bootstrap_port`。 |
 | instances | 顶层 | 是 | 本批次涉及的实例列表；`set` 时为完整拓扑，`add`/`del` 时为增量子集。 |
 | instances[].id | 实例 | 是 | 全局唯一实例 ID，整数 ≥ 1；同一请求内不可重复。 |
 | instances[].role | 实例 | 是 | 实例角色：`prefill` 或 `decode`。 |
-| instances[].endpoints | 实例 | 是 | 该实例可达的引擎 HTTP 端点，至少 1 个；多 DP 时在同一数组内列出多个 endpoint。 |
+| instances[].endpoints | 实例 | 是 | 该实例可达的引擎 HTTP 端点，至少 1 个；当前独立部署按每原生实例一个 HTTP 端点登记，多 DP 的 KV 亲和暂不支持。 |
 | endpoints[].id | 端点 | 是 | 实例内 DP 序号，整数 ≥ 0；同一实例内不可重复。 |
 | endpoints[].address | 端点 | 是 | 引擎 `host:port`；IPv6 使用 `[addr]:port`（如 `"[2001:db8::1]:8200"`）。 |
+| endpoints[].bootstrap_port | 端点 | 否 | SGLang PD bootstrap 会合端口（引擎 `disaggregation-bootstrap-port`），1-65535；`engine_type=sglang` 时 prefill 实例每个 endpoint 必填；`set/add` 时 decode 实例不得携带（携带会被拒绝），`del` 时允许携带以参与身份匹配；非 sglang 引擎在 `set/add` 时不得携带（`del` 时同样允许携带用于身份匹配）。按端点删除时该端口参与身份匹配：缺失返回 400，与注册值不一致返回 409。 |
 
 `set` 全量替换纳管拓扑，`add` 增量加入纳管，`del` 增量踢出纳管。这些事件只改变
 Coordinator 的内存实例池，不会启动、停止或销毁 P/D 进程。Coordinator 重启后，
@@ -339,6 +386,15 @@ python3 -m motor.coordinator.register del --prefill "10.10.0.17:8000,10.10.0.17:
 
 # 或先 list 再按 id
 python3 -m motor.coordinator.register del --id 1234
+```
+
+SGLang prefill 实例按端点删除时，须重复注册时的 `--bootstrap-port`（Coordinator 将其纳入
+删除身份校验：缺失返回 400，与注册值不一致返回 409）；CLI 会从 `GET /instances` 自动补齐
+已登记端口，因此通常省略该参数即可。按 `--id` 删除则无需携带：
+
+```bash
+python3 -m motor.coordinator.register del --engine-type sglang \
+    --prefill "10.10.0.17:8000" --bootstrap-port 9100
 ```
 
 ### 其它常用参数

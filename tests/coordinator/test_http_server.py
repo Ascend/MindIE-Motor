@@ -500,6 +500,7 @@ class TestCoordinatorServer:
             "role": "prefill",
             "job_name": "qwen-prefill-10.0.0.1-8000",
             "model_name": "Qwen3-8B",
+            "engine_type": "vllm",
             "status": "active",
             "pool": "unknown",
             "recovery_paused": False,
@@ -510,7 +511,15 @@ class TestCoordinatorServer:
                 "failure_count": 0,
                 "current_timeout": 0.0,
             },
-            "endpoints": [{"id": 0, "ip": "10.0.0.1", "business_port": "8000", "headless": False}],
+            "endpoints": [
+                {
+                    "id": 0,
+                    "ip": "10.0.0.1",
+                    "business_port": "8000",
+                    "headless": False,
+                    "bootstrap_port": None,
+                }
+            ],
         }
 
     def test_list_models_exception(self):

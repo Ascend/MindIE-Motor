@@ -178,6 +178,7 @@ python3 -m motor.coordinator.register list
       "role": "decode",
       "job_name": "Qwen3-8B-decode-10.10.0.12-8000",
       "model_name": "Qwen3-8B",
+      "engine_type": "sglang",
       "status": "active",
       "pool": "available",
       "healthy": true,
@@ -192,7 +193,8 @@ python3 -m motor.coordinator.register list
           "id": 0,
           "ip": "10.10.0.12",
           "business_port": "8000",
-          "headless": false
+          "headless": false,
+          "bootstrap_port": null
         }
       ]
     },
@@ -201,6 +203,7 @@ python3 -m motor.coordinator.register list
       "role": "prefill",
       "job_name": "Qwen3-8B-prefill-10.10.0.11-8000",
       "model_name": "Qwen3-8B",
+      "engine_type": "sglang",
       "status": "active",
       "pool": "available",
       "healthy": true,
@@ -215,7 +218,8 @@ python3 -m motor.coordinator.register list
           "id": 0,
           "ip": "10.10.0.11",
           "business_port": "8000",
-          "headless": false
+          "headless": false,
+          "bootstrap_port": 9100
         }
       ]
     }
@@ -241,9 +245,11 @@ python3 -m motor.coordinator.register list
 | instances[].circuit_breaker.trip_count | int | 累计 trip 次数。 |
 | instances[].circuit_breaker.failure_count | int | 当前连续失败次数。 |
 | instances[].circuit_breaker.current_timeout | float | 当前熔断超时秒数。 |
-| instances[].endpoints | array | 该实例下的业务 endpoint。 |
+| instances[].engine_type | string | 推理引擎类型 `vllm` / `sglang`；未设置时输出 `vllm`。删除 SGLang Prefill 时 CLI 用它回填请求的引擎类型。 |
+| instances[].endpoints | array | 该实例下的业务 endpoint；当前独立部署按每原生实例一个 HTTP 端点登记，多 DP KV 亲和暂不支持。 |
 | instances[].endpoints[].ip | string | 引擎主机 IP。 |
 | instances[].endpoints[].business_port | string | 引擎 HTTP 端口。 |
+| instances[].endpoints[].bootstrap_port | int \| null | SGLang Prefill 的 bootstrap 会合端口；非 SGLang Prefill 为 `null`。删除 SGLang Prefill 时 CLI 用它补齐按端点删除所需的身份字段。 |
 
 ## 实例刷新接口
 
@@ -348,14 +354,15 @@ Coordinator 独立部署复用同一 URL，支持 `event=set/add/del` 的精简�
 |---|---|---|---|
 | event | string | 是 | `set` 全量替换、`add` 加入纳管、`del` 踢出纳管。 |
 | model_name | string | 否（多模型时必填） | 单模型时可省略，Coordinator 从第一个可达引擎 `/v1/models` 自动发现；引擎返回多个模型时必须显式指定。若 Coordinator 配置了 `motor_coordinator_config.aigw.id`，须与其一致（忽略大小写）。 |
-| dispatch_capabilities | string | 否 | 仅允许 `prefill_handoff_decode`（默认，handoff）与 `concurrent_engine_sync`（trigger/sync）。`decode_colocation` 等其余值会被拒绝。 |
-| engine_type | string | 否 | 默认 `vllm`；当前独立精简协议仅支持 `vllm`。 |
+| dispatch_capabilities | string | 否 | 仅允许 `prefill_handoff_decode`（默认，handoff）与 `concurrent_engine_sync`（trigger/sync）。`decode_colocation` 等其余值会被拒绝。`engine_type=sglang` 时内部统一为 `concurrent_engine_sync`（显式传入其他值会被拒绝），与标准链路 SGLang 调度能力一致。 |
+| engine_type | string | 否 | 默认 `vllm`；支持 `vllm` 与 `sglang`，所有实例必须同引擎。 |
 | instances | array | 是 | 待全量或增量处理的实例。 |
 | instances[].id | integer | 是 | 全局唯一实例 ID，必须大于 0。 |
 | instances[].role | string | 是 | 仅支持 `prefill` 或 `decode`。 |
-| instances[].endpoints | array | 是 | 至少一个业务 Endpoint。 |
+| instances[].endpoints | array | 是 | 至少一个业务 Endpoint；当前独立部署按每原生实例一个 HTTP 端点登记，多 DP KV 亲和暂不支持。 |
 | instances[].endpoints[].id | integer | 是 | 实例内 DP 序号，整数 ≥ 0；同一实例内不可重复。 |
 | instances[].endpoints[].address | string | 是 | 引擎 `host:port`；IPv6 使用 `[addr]:port`。 |
+| instances[].endpoints[].bootstrap_port | integer | 否 | SGLang PD bootstrap 会合端口（引擎 `--disaggregation-bootstrap-port`），1-65535。仅 `engine_type=sglang` 的 prefill 端点可携带且必填；`set/add` 时 decode 端点携带会被拒绝（`del` 时允许携带，用于删除身份匹配）；`set/add` 时非 sglang 引擎携带也会被拒绝（`del` 时允许携带，用于删除身份匹配）。**按端点删除（del）时该端口参与删除身份匹配**：缺失返回 400，与注册时的值不一致返回 409。 |
 
 ```json
 {

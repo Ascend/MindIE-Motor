@@ -31,6 +31,7 @@ def _args(**kwargs) -> Namespace:
         "engine_type": "vllm",
         "no_health_check": True,
         "kv_events_port": [],
+        "bootstrap_port": [],
     }
     values.update(kwargs)
     return Namespace(**values)
@@ -93,6 +94,95 @@ def test_parse_args_does_not_require_kv_events_port_for_decode_group(port_field)
     )
 
     assert getattr(args, port_field) == [5557]
+
+
+def test_parse_args_accepts_one_bootstrap_port_per_instance_group():
+    args = register.parse_args(
+        [
+            "--engine-type",
+            "sglang",
+            "--prefill",
+            "10.0.0.1:8000",
+            "--prefill",
+            "10.0.0.1:8001",
+            "--bootstrap-port",
+            "9100",
+            "--bootstrap-port",
+            "9200",
+        ]
+    )
+
+    assert args.engine_type == "sglang"
+    assert args.bootstrap_port == [9100, 9200]
+
+
+def test_parse_args_rejects_bootstrap_port_count_mismatch():
+    with pytest.raises(SystemExit):
+        register.parse_args(
+            [
+                "--engine-type",
+                "sglang",
+                "--prefill",
+                "10.0.0.1:8000",
+                "--prefill",
+                "10.0.0.1:8001",
+                "--bootstrap-port",
+                "9100",
+            ]
+        )
+
+
+def test_parse_args_rejects_bootstrap_port_without_sglang():
+    with pytest.raises(SystemExit):
+        register.parse_args(["--prefill", "10.0.0.1:8000", "--bootstrap-port", "9100"])
+
+
+def test_parse_args_sglang_requires_bootstrap_port():
+    with pytest.raises(SystemExit):
+        register.parse_args(["--engine-type", "sglang", "--prefill", "10.0.0.1:8000"])
+
+
+def test_parse_args_sglang_requires_bootstrap_port_for_add_prefill():
+    with pytest.raises(SystemExit):
+        register.parse_args(["add", "--engine-type", "sglang", "--prefill", "10.0.0.1:8000"])
+
+
+def test_parse_args_sglang_decode_only_add_does_not_require_bootstrap_port():
+    args = register.parse_args(["add", "--engine-type", "sglang", "--decode", "10.0.0.3:8000"])
+
+    assert args.action == "add"
+    assert args.engine_type == "sglang"
+    assert args.prefill == []
+    assert args.bootstrap_port == []
+
+
+def test_parse_args_sglang_decode_only_set_does_not_require_bootstrap_port():
+    args = register.parse_args(["--engine-type", "sglang", "--decode", "10.0.0.3:8000"])
+
+    assert args.action == "set"
+    assert args.prefill == []
+    assert args.bootstrap_port == []
+
+
+def test_parse_args_sglang_del_without_bootstrap_port_is_accepted():
+    args = register.parse_args(["del", "--engine-type", "sglang", "--prefill", "10.0.0.1:8000"])
+
+    assert args.action == "del"
+    assert args.bootstrap_port == []
+
+
+def test_parse_args_sglang_del_with_bootstrap_port_is_accepted():
+    args = register.parse_args(
+        ["del", "--engine-type", "sglang", "--prefill", "10.0.0.1:8000", "--bootstrap-port", "9100"]
+    )
+
+    assert args.action == "del"
+    assert args.bootstrap_port == [9100]
+
+
+def test_parse_args_rejects_bootstrap_port_out_of_range():
+    with pytest.raises(SystemExit):
+        register.parse_args(["--engine-type", "sglang", "--prefill", "10.0.0.1:8000", "--bootstrap-port", "70000"])
 
 
 def test_parse_args_del_requires_target():
@@ -211,6 +301,51 @@ def test_build_instances_assigns_explicit_kv_events_ports_per_instance_and_dp(po
     assert [i["id"] for i in register.build_instances(args, "Qwen3-8B")] == [i["id"] for i in instances]
 
 
+def test_build_instances_assigns_shared_bootstrap_port_per_sglang_prefill_group():
+    args = _args(
+        engine_type="sglang",
+        prefill=["10.0.0.1:8000,10.0.0.1:8001", "10.0.0.1:9000"],
+        decode=["10.0.0.2:8000"],
+        bootstrap_port=[9100, 9200],
+    )
+
+    instances = register.build_instances(args, "Qwen3-8B")
+
+    first_endpoints = instances[0]["endpoints"]["10.0.0.1"]
+    second_endpoints = instances[1]["endpoints"]["10.0.0.1"]
+    assert instances[0]["engine_type"] == "sglang"
+    assert first_endpoints[0]["bootstrap_port"] == 9100
+    assert first_endpoints[1]["bootstrap_port"] == 9100
+    assert second_endpoints[0]["bootstrap_port"] == 9200
+    assert "bootstrap_port" not in instances[2]["endpoints"]["10.0.0.2"][0]
+
+
+def test_main_dry_run_sglang_with_bootstrap_port(capsys):
+    register.main(
+        [
+            "--engine-type",
+            "sglang",
+            "--prefill",
+            "10.0.0.1:8000",
+            "--decode",
+            "10.0.0.2:8000",
+            "--bootstrap-port",
+            "9100",
+            "--dry-run",
+            "--no-health-check",
+            "--model-name",
+            "Qwen3-8B",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["event"] == "set"
+    prefill_instance = next(instance for instance in payload["instances"] if instance["role"] == "prefill")
+    decode_instance = next(instance for instance in payload["instances"] if instance["role"] == "decode")
+    assert prefill_instance["engine_type"] == "sglang"
+    assert prefill_instance["endpoints"]["10.0.0.1"]["0"]["bootstrap_port"] == 9100
+    assert "bootstrap_port" not in decode_instance["endpoints"]["10.0.0.2"]["0"]
+
+
 def test_build_instances_refuses_partial_dp_group_when_probe_fails():
     args = _args(prefill=["10.0.0.1:8000,10.0.0.1:8001"], decode=[], no_health_check=False)
 
@@ -220,6 +355,338 @@ def test_build_instances_refuses_partial_dp_group_when_probe_fails():
     with patch.object(register, "probe_endpoint", side_effect=fake_probe):
         with pytest.raises(SystemExit, match="10.0.0.1:8001"):
             register.build_instances(args, "Qwen3-8B")
+
+
+def test_build_instances_del_by_endpoint_carries_registered_bootstrap_port():
+    args = _args(
+        action="del",
+        engine_type="sglang",
+        prefill=["10.0.0.1:8000,10.0.0.1:8001"],
+        decode=[],
+        bootstrap_port=[9100],
+    )
+
+    instances = register.build_instances(args, None)
+
+    endpoints = instances[0]["endpoints"]["10.0.0.1"]
+    assert instances[0]["engine_type"] == "sglang"
+    assert endpoints[0]["bootstrap_port"] == 9100
+    assert endpoints[1]["bootstrap_port"] == 9100
+
+
+def test_main_del_by_endpoint_for_sglang_submits_registered_identity(capsys):
+    def fake_http(method, url, body=None, timeout=10, headers=None):
+        if url.endswith("/liveness"):
+            return 200, '{"status":"ok"}'
+        if url.endswith("/instances"):
+            return 200, json.dumps(
+                {
+                    "count": 1,
+                    "instances": [
+                        {
+                            "id": 77,
+                            "role": "prefill",
+                            "job_name": "Qwen3-8B-prefill-10.0.0.1-8000",
+                            "model_name": "Qwen3-8B",
+                            "engine_type": "sglang",
+                            "endpoints": [
+                                {"id": 0, "ip": "10.0.0.1", "business_port": "8000", "bootstrap_port": 9100},
+                                {"id": 1, "ip": "10.0.0.1", "business_port": "8001", "bootstrap_port": 9100},
+                            ],
+                        }
+                    ],
+                }
+            )
+        if url.endswith("/instances/refresh"):
+            assert method == "POST"
+            instance = body["instances"][0]
+            assert instance["id"] == 77
+            assert instance["engine_type"] == "sglang"
+            assert instance["endpoints"]["10.0.0.1"][0]["bootstrap_port"] == 9100
+            assert instance["endpoints"]["10.0.0.1"][1]["bootstrap_port"] == 9100
+            return 200, '{"status":"success"}'
+        if url.endswith("/readiness"):
+            return 200, '{"ready":true}'
+        raise AssertionError(f"unexpected {method} {url}")
+
+    with patch.object(register, "http_json", side_effect=fake_http):
+        register.main(
+            [
+                "del",
+                "--engine-type",
+                "sglang",
+                "--prefill",
+                "10.0.0.1:8000,10.0.0.1:8001",
+                "--bootstrap-port",
+                "9100",
+            ]
+        )
+
+    assert "Qwen3-8B-prefill-10.0.0.1-8000(prefill/77)" in capsys.readouterr().out
+
+
+def test_main_del_by_endpoint_for_sglang_autofills_registered_bootstrap_port(capsys):
+    def fake_http(method, url, body=None, timeout=10, headers=None):
+        if url.endswith("/liveness"):
+            return 200, '{"status":"ok"}'
+        if url.endswith("/instances"):
+            return 200, json.dumps(
+                {
+                    "count": 1,
+                    "instances": [
+                        {
+                            "id": 77,
+                            "role": "prefill",
+                            "job_name": "Qwen3-8B-prefill-10.0.0.1-8000",
+                            "model_name": "Qwen3-8B",
+                            "engine_type": "sglang",
+                            "endpoints": [
+                                {"id": 0, "ip": "10.0.0.1", "business_port": "8000", "bootstrap_port": 9100},
+                                {"id": 1, "ip": "10.0.0.1", "business_port": "8001", "bootstrap_port": 9100},
+                            ],
+                        }
+                    ],
+                }
+            )
+        if url.endswith("/instances/refresh"):
+            assert method == "POST"
+            instance = body["instances"][0]
+            assert instance["id"] == 77
+            assert instance["engine_type"] == "sglang"
+            assert instance["endpoints"]["10.0.0.1"][0]["bootstrap_port"] == 9100
+            assert instance["endpoints"]["10.0.0.1"][1]["bootstrap_port"] == 9100
+            return 200, '{"status":"success"}'
+        if url.endswith("/readiness"):
+            return 200, '{"ready":true}'
+        raise AssertionError(f"unexpected {method} {url}")
+
+    with patch.object(register, "http_json", side_effect=fake_http):
+        register.main(
+            [
+                "del",
+                "--engine-type",
+                "sglang",
+                "--prefill",
+                "10.0.0.1:8000,10.0.0.1:8001",
+            ]
+        )
+
+    assert "Qwen3-8B-prefill-10.0.0.1-8000(prefill/77)" in capsys.readouterr().out
+
+
+def test_main_del_by_endpoint_autofills_engine_type_and_port(capsys):
+    def fake_http(method, url, body=None, timeout=10, headers=None):
+        if url.endswith("/liveness"):
+            return 200, '{"status":"ok"}'
+        if url.endswith("/instances"):
+            return 200, json.dumps(
+                {
+                    "count": 1,
+                    "instances": [
+                        {
+                            "id": 77,
+                            "role": "prefill",
+                            "job_name": "Qwen3-8B-prefill-10.0.0.1-8000",
+                            "model_name": "Qwen3-8B",
+                            "engine_type": "sglang",
+                            "endpoints": [
+                                {"id": 0, "ip": "10.0.0.1", "business_port": "8000", "bootstrap_port": 9100},
+                            ],
+                        }
+                    ],
+                }
+            )
+        if url.endswith("/instances/refresh"):
+            assert method == "POST"
+            instance = body["instances"][0]
+            assert instance["id"] == 77
+            assert instance["engine_type"] == "sglang"
+            assert instance["endpoints"]["10.0.0.1"][0]["bootstrap_port"] == 9100
+            return 200, '{"status":"success"}'
+        if url.endswith("/readiness"):
+            return 200, '{"ready":true}'
+        raise AssertionError(f"unexpected {method} {url}")
+
+    with patch.object(register, "http_json", side_effect=fake_http):
+        register.main(["del", "--prefill", "10.0.0.1:8000"])
+
+    assert "Qwen3-8B-prefill-10.0.0.1-8000(prefill/77)" in capsys.readouterr().out
+
+
+def test_main_del_by_endpoint_ipv6_replays_registered_ip_and_port(capsys):
+    """CLI must normalize bracketed IPv6 and replay the registered IP/port spelling."""
+
+    def fake_http(method, url, body=None, timeout=10, headers=None):
+        if url.endswith("/liveness"):
+            return 200, '{"status":"ok"}'
+        if url.endswith("/instances"):
+            return 200, json.dumps(
+                {
+                    "count": 1,
+                    "instances": [
+                        {
+                            "id": 77,
+                            "role": "prefill",
+                            "job_name": "Qwen3-8B-prefill-2001:0db8::10-8000",
+                            "model_name": "Qwen3-8B",
+                            "engine_type": "sglang",
+                            "endpoints": [
+                                {
+                                    "id": 0,
+                                    "ip": "2001:0db8::10",
+                                    "business_port": "8000",
+                                    "bootstrap_port": 9100,
+                                },
+                            ],
+                        }
+                    ],
+                }
+            )
+        if url.endswith("/instances/refresh"):
+            assert method == "POST"
+            instance = body["instances"][0]
+            assert instance["id"] == 77
+            endpoint = instance["endpoints"]["2001:db8::10"][0]
+            assert endpoint["ip"] == "2001:0db8::10"
+            assert endpoint["bootstrap_port"] == 9100
+            return 200, '{"status":"success"}'
+        if url.endswith("/readiness"):
+            return 200, '{"ready":true}'
+        raise AssertionError(f"unexpected {method} {url}")
+
+    with patch.object(register, "http_json", side_effect=fake_http):
+        register.main(["del", "--prefill", "[2001:db8::10]:8000"])
+
+    assert "prefill/77" in capsys.readouterr().out
+
+
+def test_fill_del_endpoint_metadata_skips_unexposed_field_but_keeps_explicit_port():
+    """An older Coordinator omits bootstrap_port; explicit values must pass through untouched."""
+    instance = {"endpoints": {"10.0.0.1": {"0": {"ip": "10.0.0.1", "business_port": "8000", "bootstrap_port": 9100}}}}
+    existing = {"endpoints": [{"id": 0, "ip": "10.0.0.1", "business_port": "8000", "headless": False}]}
+
+    register._fill_del_endpoint_metadata(instance, existing)
+
+    assert instance["endpoints"]["10.0.0.1"]["0"]["bootstrap_port"] == 9100
+
+
+def test_fill_del_endpoint_metadata_autofills_exposed_registered_port():
+    instance = {"endpoints": {"10.0.0.1": {"0": {"ip": "10.0.0.1", "business_port": "8000"}}}}
+    existing = {"endpoints": [{"ip": "10.0.0.1", "business_port": "8000", "bootstrap_port": 9100}]}
+
+    register._fill_del_endpoint_metadata(instance, existing)
+
+    assert instance["endpoints"]["10.0.0.1"]["0"]["bootstrap_port"] == 9100
+
+
+def test_fill_del_endpoint_metadata_leaves_explicit_null_registration_alone():
+    instance = {"endpoints": {"10.0.0.1": {"0": {"ip": "10.0.0.1", "business_port": "8000"}}}}
+    existing = {"endpoints": [{"ip": "10.0.0.1", "business_port": "8000", "bootstrap_port": None}]}
+
+    register._fill_del_endpoint_metadata(instance, existing)
+
+    assert "bootstrap_port" not in instance["endpoints"]["10.0.0.1"]["0"]
+
+
+def test_main_del_by_endpoint_accepts_explicit_port_when_response_omits_field(capsys):
+    """Legacy GET /instances has no bootstrap_port key; do not reject a valid explicit value."""
+
+    def fake_http(method, url, body=None, timeout=10, headers=None):
+        if url.endswith("/liveness"):
+            return 200, '{"status":"ok"}'
+        if url.endswith("/instances"):
+            return 200, json.dumps(
+                {
+                    "count": 1,
+                    "instances": [
+                        {
+                            "id": 77,
+                            "role": "prefill",
+                            "job_name": "Qwen3-8B-prefill-10.0.0.1-8000",
+                            "model_name": "Qwen3-8B",
+                            "engine_type": "sglang",
+                            "endpoints": [{"id": 0, "ip": "10.0.0.1", "business_port": "8000"}],
+                        }
+                    ],
+                }
+            )
+        if url.endswith("/instances/refresh"):
+            assert method == "POST"
+            endpoint = body["instances"][0]["endpoints"]["10.0.0.1"][0]
+            assert endpoint["bootstrap_port"] == 9100
+            return 200, '{"status":"success"}'
+        if url.endswith("/readiness"):
+            return 200, '{"ready":true}'
+        raise AssertionError(f"unexpected {method} {url}")
+
+    with patch.object(register, "http_json", side_effect=fake_http):
+        register.main(["del", "--engine-type", "sglang", "--prefill", "10.0.0.1:8000", "--bootstrap-port", "9100"])
+
+    assert "Qwen3-8B-prefill-10.0.0.1-8000(prefill/77)" in capsys.readouterr().out
+
+
+def test_main_del_by_endpoint_rejects_conflicting_bootstrap_port():
+    def fake_http(method, url, body=None, timeout=10, headers=None):
+        if url.endswith("/liveness"):
+            return 200, '{"status":"ok"}'
+        if url.endswith("/instances"):
+            return 200, json.dumps(
+                {
+                    "count": 1,
+                    "instances": [
+                        {
+                            "id": 77,
+                            "role": "prefill",
+                            "job_name": "Qwen3-8B-prefill-10.0.0.1-8000",
+                            "model_name": "Qwen3-8B",
+                            "engine_type": "sglang",
+                            "endpoints": [
+                                {"id": 0, "ip": "10.0.0.1", "business_port": "8000", "bootstrap_port": 9100},
+                            ],
+                        }
+                    ],
+                }
+            )
+        raise AssertionError(f"unexpected {method} {url}")
+
+    with (
+        patch.object(register, "http_json", side_effect=fake_http),
+        pytest.raises(SystemExit, match="bootstrap_port mismatch"),
+    ):
+        register.main(
+            [
+                "del",
+                "--engine-type",
+                "sglang",
+                "--prefill",
+                "10.0.0.1:8000",
+                "--bootstrap-port",
+                "9200",
+            ]
+        )
+
+
+def test_build_instances_normalizes_engine_type_in_payload():
+    args = _args(
+        engine_type="SGLang",
+        prefill=["10.0.0.1:8000"],
+        decode=[],
+    )
+
+    instances = register.build_instances(args, "Qwen3-8B")
+
+    assert instances[0]["engine_type"] == "sglang"
+
+
+def test_parse_endpoint_accepts_bracketed_ipv6():
+    assert register.parse_endpoint("[2001:db8::10]:8000") == ("2001:db8::10", "8000")
+
+
+def test_main_rejects_unknown_engine_type_before_any_request():
+    with patch.object(register, "http_json") as mocked:
+        with pytest.raises(SystemExit):
+            register.main(["--engine-type", "sglnag", "--prefill", "10.0.0.1:8000", "--decode", "10.0.0.2:8000"])
+    mocked.assert_not_called()
 
 
 def test_probe_endpoint_rejects_empty_model_list(capsys):

@@ -478,10 +478,46 @@ class InstanceManager:
                 self._resolve_refresh_role(instance)
 
         if event_type == EventType.ADD:
+            # ADD final topology = untouched pools + this batch. Same-ID updates replace
+            # the old instance, so the replaced engine must not count toward the final set.
+            replaced_ids: set[int] = set()
             for instance in instances:
                 existing = self._find_instance_by_id(instance.id)
-                if existing is not None and not _same_add_identity(existing, instance):
-                    raise InstanceIdConflictError(f"instance ID {instance.id} already belongs to another instance")
+                if existing is not None:
+                    if not _same_add_identity(existing, instance):
+                        raise InstanceIdConflictError(f"instance ID {instance.id} already belongs to another instance")
+                    replaced_ids.add(instance.id)
+            # P/D pairing requires both engines to match (dispatch.py pairs only same-engine
+            # instances), so the final pool must contain at most one engine family.
+            final_engines = {
+                str(getattr(existing, "engine_type", "") or "").strip().lower()
+                for pool in (self._available_pool, self._unavailable_pool, self._paused_pool)
+                for instance_id, existing in pool.items()
+                if instance_id not in replaced_ids and str(getattr(existing, "engine_type", "") or "").strip()
+            }
+            final_engines.update(
+                str(getattr(instance, "engine_type", "") or "").strip().lower()
+                for instance in instances
+                if str(getattr(instance, "engine_type", "") or "").strip()
+            )
+            if len(final_engines) > 1:
+                raise ValueError(
+                    f"cannot add instances: final pool would contain engine_type={sorted(final_engines)}; "
+                    "P/D pairing requires a single engine family"
+                )
+        elif event_type == EventType.SET:
+            # SET replaces the whole snapshot. Validate only the incoming snapshot so an
+            # entire pool may switch from one engine family to another.
+            set_engines = {
+                str(getattr(instance, "engine_type", "") or "").strip().lower()
+                for instance in instances
+                if str(getattr(instance, "engine_type", "") or "").strip()
+            }
+            if len(set_engines) > 1:
+                raise ValueError(
+                    f"cannot set a snapshot containing mixed engine_type={sorted(set_engines)}; "
+                    "P/D pairing requires a single engine family"
+                )
         elif event_type == EventType.DEL:
             for instance in instances:
                 existing = self._find_instance_by_id(instance.id)
@@ -680,7 +716,8 @@ class InstanceManager:
         if existing_nms != new_nms:
             return True
 
-        # Compare endpoints structurally: (pod_ip, endpoint_id, ip, business_port, kv_events_port, kv_replay_port).
+        # Compare endpoints structurally: (pod_ip, endpoint_id, ip, business_port, kv_events_port,
+        # kv_replay_port, bootstrap_port).
         # Runtime fields (workload, hb_timestamp, status) are ignored.
         def _ep_sig(eps: dict[str, dict[int, object]] | None) -> set[tuple]:
             if not eps:
@@ -693,6 +730,7 @@ class InstanceManager:
                     ep.business_port,
                     ep.kv_events_port,
                     ep.kv_replay_port,
+                    getattr(ep, "bootstrap_port", None),
                 )
                 for pod_ip, pod_eps in eps.items()
                 for ep in (pod_eps or {}).values()
@@ -800,8 +838,22 @@ class InstanceManager:
                         endpoints[pod_ip][key] = (
                             prior
                             if prior is not None
-                            and (prior.ip, prior.business_port, prior.kv_events_port, prior.kv_replay_port)
-                            == (endpoint.ip, endpoint.business_port, endpoint.kv_events_port, endpoint.kv_replay_port)
+                            and (
+                                prior.ip,
+                                prior.business_port,
+                                prior.kv_events_port,
+                                prior.kv_replay_port,
+                                prior.bootstrap_port,
+                                prior.headless,
+                            )
+                            == (
+                                endpoint.ip,
+                                endpoint.business_port,
+                                endpoint.kv_events_port,
+                                endpoint.kv_replay_port,
+                                endpoint.bootstrap_port,
+                                endpoint.headless,
+                            )
                             else endpoint
                         )
                 self._register_kv_instance([old], False)

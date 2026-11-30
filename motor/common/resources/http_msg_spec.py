@@ -32,6 +32,8 @@ _EXTERNAL_ALLOWED_DISPATCH_PLANS = (
     DispatchPlan.CONCURRENT_ENGINE_SYNC,
 )
 
+_EXTERNAL_ALLOWED_ENGINE_TYPES = ("vllm", "sglang")
+
 
 def _require_external_dispatch_plan(value: DispatchPlan) -> DispatchPlan:
     if value not in _EXTERNAL_ALLOWED_DISPATCH_PLANS:
@@ -214,6 +216,12 @@ class ExternalEndpoint(BaseModel):
     address: str = Field(
         ..., min_length=1, description="Engine host:port, e.g. 192.168.1.20:8200 or [2001:db8::1]:8200"
     )
+    bootstrap_port: int | None = Field(
+        default=None,
+        ge=1,
+        le=65535,
+        description="SGLang PD bootstrap rendezvous port; required on every endpoint of a sglang prefill instance",
+    )
 
     def parsed_host_port(self) -> tuple[str, str]:
         host, port = split_address(self.address.strip())
@@ -262,7 +270,7 @@ class ExternalInsEventMsg(BaseModel):
         description="P/D coordination plan; only prefill_handoff_decode or concurrent_engine_sync",
     )
     engine_type: str = Field(
-        default="vllm", min_length=1, description="Inference engine family shared by all instances"
+        default="vllm", min_length=1, description="Inference engine family shared by all instances (vllm or sglang)"
     )
     instances: list[ExternalInstance]
 
@@ -270,6 +278,49 @@ class ExternalInsEventMsg(BaseModel):
     @classmethod
     def reject_non_pd_dispatch_plans(cls, value: DispatchPlan) -> DispatchPlan:
         return _require_external_dispatch_plan(value)
+
+    def validate_engine_specific_endpoints(self) -> None:
+        """Fail fast on engine-specific endpoint metadata before any /v1/models probing.
+
+        Runs as part of to_internal() (called from management_server _parse_instance_event),
+        BEFORE instances with unreachable engines are filtered out by model-name probing:
+        a request whose reachable subset passes must not silently drop the constraint.
+        - SGLang prefill endpoints must carry bootstrap_port (decode endpoints never use it).
+        - On set/add, SGLang decode endpoints must not carry bootstrap_port. On del the field
+          is accepted so the registered value can be replayed for endpoint-identity matching
+          (including instances registered by an earlier build that accepted it on decode).
+        - On set/add, non-SGLang engines must not carry bootstrap_port: the field exists for the
+          SGLang BOOTSTRAP rendezvous only. On del it is accepted so endpoint-identity matching
+          can replay a value stored by an earlier build.
+        """
+        engine_type = self.engine_type.strip().lower()
+        if engine_type == "sglang":
+            reject_decode_port = self.event in (EventType.SET, EventType.ADD)
+            for external_instance in self.instances:
+                for external_endpoint in external_instance.endpoints:
+                    if external_instance.role == PDRole.ROLE_P:
+                        if external_endpoint.bootstrap_port is None:
+                            raise ValueError(
+                                f"sglang prefill instance {external_instance.id} endpoint "
+                                f"{external_endpoint.id} requires bootstrap_port "
+                                "(the engine's disaggregation bootstrap rendezvous port)"
+                            )
+                    elif reject_decode_port and external_endpoint.bootstrap_port is not None:
+                        raise ValueError(
+                            f"bootstrap_port is only valid on sglang prefill endpoints; "
+                            f"instance {external_instance.id} endpoint {external_endpoint.id} "
+                            f"is role={external_instance.role.value!r}"
+                        )
+        else:
+            reject_port = self.event in (EventType.SET, EventType.ADD)
+            for external_instance in self.instances:
+                for external_endpoint in external_instance.endpoints:
+                    if reject_port and external_endpoint.bootstrap_port is not None:
+                        raise ValueError(
+                            f"bootstrap_port is only valid for engine_type='sglang' prefill endpoints; "
+                            f"instance {external_instance.id} endpoint {external_endpoint.id} "
+                            "must not carry it for non-sglang engines"
+                        )
 
     def to_internal(self, configured_model_name: str = "", resolved_model_name: str = "") -> InsEventMsg:
         if self.event not in (EventType.SET, EventType.ADD, EventType.DEL):
@@ -284,10 +335,26 @@ class ExternalInsEventMsg(BaseModel):
             )
         internal_model_name = configured_model_name or model_name
 
-        dispatch_capability = _require_external_dispatch_plan(self.dispatch_capabilities).value
+        dispatch_plan = _require_external_dispatch_plan(self.dispatch_capabilities)
         engine_type = self.engine_type.strip().lower()
-        if engine_type != "vllm":
-            raise ValueError("External Deployer currently supports engine_type='vllm' only")
+        if engine_type not in _EXTERNAL_ALLOWED_ENGINE_TYPES:
+            allowed = ", ".join(_EXTERNAL_ALLOWED_ENGINE_TYPES)
+            raise ValueError(f"External Deployer supports engine_type in: {allowed}; got {engine_type!r}")
+        if engine_type == "sglang":
+            # SGLang P/D coordination is BOOTSTRAP rendezvous. The standard chain fixes sglang
+            # dispatch to concurrent_engine_sync (motor/config/node_manager.py); standalone
+            # registration forces the same value so a P registered with dispatch omitted
+            # (default prefill_handoff_decode) and an explicitly registered D stay pairable.
+            explicit_dispatch = "dispatch_capabilities" in self.model_fields_set
+            if explicit_dispatch and dispatch_plan != DispatchPlan.CONCURRENT_ENGINE_SYNC:
+                raise ValueError(
+                    "engine_type='sglang' only supports dispatch_capabilities="
+                    f"'{DispatchPlan.CONCURRENT_ENGINE_SYNC.value}'; got {dispatch_plan.value!r}"
+                )
+            dispatch_capability = DispatchPlan.CONCURRENT_ENGINE_SYNC.value
+        else:
+            dispatch_capability = dispatch_plan.value
+        self.validate_engine_specific_endpoints()
 
         instance_ids: set[int] = set()
         internal_instances: list[Instance] = []
@@ -316,6 +383,7 @@ class ExternalInsEventMsg(BaseModel):
                     id=external_endpoint.id,
                     ip=host,
                     business_port=business_port,
+                    bootstrap_port=external_endpoint.bootstrap_port,
                     status=EndpointStatus.NORMAL,
                 )
                 endpoints_by_ip.setdefault(endpoint.ip, {})[endpoint.id] = endpoint

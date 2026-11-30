@@ -937,6 +937,188 @@ class TestInstanceManager:
         new = Instance(job_name="test", model_name="m", id=1, role=PDRole.ROLE_D, endpoints={})
         assert InstanceManager._instance_needs_update(existing, new) is True
 
+    def test_instance_needs_update_bootstrap_port_differs(self):
+        """SET diff must see a bootstrap_port-only change so the pool gets the new port."""
+
+        def make_instance(bootstrap_port):
+            endpoint = Endpoint(
+                id=1,
+                ip="10.0.0.1",
+                business_port="8080",
+                bootstrap_port=bootstrap_port,
+            )
+            return Instance(
+                job_name="test",
+                model_name="m",
+                id=1,
+                role=PDRole.ROLE_P,
+                endpoints={"10.0.0.1": {1: endpoint}},
+            )
+
+        assert InstanceManager._instance_needs_update(make_instance(9100), make_instance(9200)) is True
+        assert InstanceManager._instance_needs_update(make_instance(9100), make_instance(9100)) is False
+        assert InstanceManager._instance_needs_update(make_instance(9100), make_instance(None)) is True
+
+    @pytest.mark.asyncio
+    async def test_refresh_instances_set_updates_bootstrap_port(self, caplog):
+        """Same-ID SET with a new bootstrap_port replaces the pool entry with the new value."""
+        old_endpoint = Endpoint(id=1, ip="10.0.0.1", business_port="8080", bootstrap_port=9100)
+        existing = Instance(
+            job_name="test",
+            model_name="m",
+            id=1,
+            role=PDRole.ROLE_P,
+            endpoints={"10.0.0.1": {1: old_endpoint}},
+        )
+        self.instance_manager._add_instance_to_available_pool(existing)
+
+        new_endpoint = Endpoint(id=1, ip="10.0.0.1", business_port="8080", bootstrap_port=9200)
+        replacement = Instance(
+            job_name="test",
+            model_name="m",
+            id=1,
+            role=PDRole.ROLE_P,
+            endpoints={"10.0.0.1": {1: new_endpoint}},
+        )
+
+        changed, _ = await self.instance_manager.refresh_instances(EventType.SET, [replacement])
+
+        assert changed is True
+        pooled = self.instance_manager._available_pool[1]
+        assert pooled.endpoints["10.0.0.1"][1].bootstrap_port == 9200
+
+    @pytest.mark.asyncio
+    async def test_refresh_instances_add_rejects_mixed_engine_pool(self, caplog):
+        """ADD of a foreign engine into a populated pool must fail with a clear error."""
+        vllm_instance = Instance(
+            job_name="vllm-prefill",
+            model_name="m",
+            id=1,
+            role=PDRole.ROLE_P,
+            engine_type="vllm",
+            endpoints={"10.0.0.1": {1: Endpoint(id=1, ip="10.0.0.1", business_port="8080")}},
+        )
+        self.instance_manager._add_instance_to_available_pool(vllm_instance)
+
+        sglang_instance = Instance(
+            job_name="sglang-decode",
+            model_name="m",
+            id=2,
+            role=PDRole.ROLE_D,
+            engine_type="sglang",
+            endpoints={"10.0.0.2": {1: Endpoint(id=1, ip="10.0.0.2", business_port="8080")}},
+        )
+
+        with pytest.raises(ValueError, match="final pool would contain engine_type"):
+            await self.instance_manager.refresh_instances(EventType.ADD, [sglang_instance])
+
+        assert 2 not in self.instance_manager._available_pool
+
+    @pytest.mark.asyncio
+    async def test_refresh_instances_add_rejects_mixed_engine_in_single_batch(self, caplog):
+        """A single ADD batch must not introduce two engine families either."""
+        vllm_instance = Instance(
+            job_name="vllm-prefill",
+            model_name="m",
+            id=1,
+            role=PDRole.ROLE_P,
+            engine_type="vllm",
+            endpoints={"10.0.0.1": {1: Endpoint(id=1, ip="10.0.0.1", business_port="8080")}},
+        )
+        sglang_instance = Instance(
+            job_name="sglang-decode",
+            model_name="m",
+            id=2,
+            role=PDRole.ROLE_D,
+            engine_type="sglang",
+            endpoints={"10.0.0.2": {1: Endpoint(id=1, ip="10.0.0.2", business_port="8080")}},
+        )
+
+        with pytest.raises(ValueError, match="final pool would contain engine_type"):
+            await self.instance_manager.refresh_instances(EventType.ADD, [vllm_instance, sglang_instance])
+
+        assert not self.instance_manager._available_pool
+
+    @pytest.mark.asyncio
+    async def test_refresh_instances_set_rejects_mixed_engine_snapshot(self, caplog):
+        """SET must reject a snapshot that mixes vLLM and SGLang instances."""
+        vllm_instance = Instance(
+            job_name="vllm-prefill",
+            model_name="m",
+            id=1,
+            role=PDRole.ROLE_P,
+            engine_type="vllm",
+            endpoints={"10.0.0.1": {1: Endpoint(id=1, ip="10.0.0.1", business_port="8080")}},
+        )
+        sglang_instance = Instance(
+            job_name="sglang-decode",
+            model_name="m",
+            id=2,
+            role=PDRole.ROLE_D,
+            engine_type="sglang",
+            endpoints={"10.0.0.2": {1: Endpoint(id=1, ip="10.0.0.2", business_port="8080")}},
+        )
+
+        with pytest.raises(ValueError, match="mixed engine_type"):
+            await self.instance_manager.refresh_instances(EventType.SET, [vllm_instance, sglang_instance])
+
+        assert not self.instance_manager._available_pool
+
+    @pytest.mark.asyncio
+    async def test_refresh_instances_set_allows_whole_pool_engine_switch(self, caplog):
+        """SET may replace the entire pool with a different engine family."""
+        old_instance = Instance(
+            job_name="vllm-prefill",
+            model_name="m",
+            id=1,
+            role=PDRole.ROLE_P,
+            engine_type="vllm",
+            endpoints={"10.0.0.1": {1: Endpoint(id=1, ip="10.0.0.1", business_port="8080")}},
+        )
+        self.instance_manager._add_instance_to_available_pool(old_instance)
+
+        new_instance = Instance(
+            job_name="sglang-prefill",
+            model_name="m",
+            id=2,
+            role=PDRole.ROLE_P,
+            engine_type="sglang",
+            endpoints={"10.0.0.2": {1: Endpoint(id=1, ip="10.0.0.2", business_port="8080")}},
+        )
+
+        changed, _ = await self.instance_manager.refresh_instances(EventType.SET, [new_instance])
+
+        assert changed is True
+        assert 2 in self.instance_manager._available_pool
+        assert 1 not in self.instance_manager._available_pool
+
+    @pytest.mark.asyncio
+    async def test_refresh_instances_add_allows_same_engine(self, caplog):
+        """ADD of the same engine into a populated pool still succeeds."""
+        vllm_prefill = Instance(
+            job_name="vllm-prefill",
+            model_name="m",
+            id=1,
+            role=PDRole.ROLE_P,
+            engine_type="vllm",
+            endpoints={"10.0.0.1": {1: Endpoint(id=1, ip="10.0.0.1", business_port="8080")}},
+        )
+        self.instance_manager._add_instance_to_available_pool(vllm_prefill)
+
+        vllm_decode = Instance(
+            job_name="vllm-decode",
+            model_name="m",
+            id=2,
+            role=PDRole.ROLE_D,
+            engine_type="vllm",
+            endpoints={"10.0.0.2": {1: Endpoint(id=1, ip="10.0.0.2", business_port="8080")}},
+        )
+
+        changed, _ = await self.instance_manager.refresh_instances(EventType.ADD, [vllm_decode])
+
+        assert changed is True
+        assert 2 in self.instance_manager._available_pool
+
     def test_instance_needs_update_job_name_differs(self):
         """_instance_needs_update returns True when job_name differs."""
         existing = Instance(job_name="old-name", model_name="m", id=1, role=PDRole.ROLE_P, endpoints={})

@@ -56,6 +56,7 @@ def _summarize_instance(
                     "ip": endpoint.ip,
                     "business_port": str(endpoint.business_port),
                     "headless": bool(getattr(endpoint, "headless", False)),
+                    "bootstrap_port": endpoint.bootstrap_port,
                 }
             )
     pool_name = pool if pool is not None else "unknown"
@@ -73,6 +74,7 @@ def _summarize_instance(
         "role": role,
         "job_name": instance.job_name,
         "model_name": instance.model_name,
+        "engine_type": instance.engine_type or "vllm",
         "status": status,
         "pool": pool_name,
         "recovery_paused": instance.recovery_paused,

@@ -167,20 +167,23 @@ def test_added_instance_is_immediately_routable(client_and_instances):
 
 def test_get_instances_reports_role_and_endpoints(client_and_instances):
     client, _, _ = client_and_instances
-    client.post(
-        "/instances/refresh",
-        json={"event": "add", "instances": [_managed_instance("decode", "10.10.0.12", "8001", DECODE_INSTANCE_ID)]},
-    )
+    instance = _managed_instance("prefill", "10.10.0.12", "8001", DECODE_INSTANCE_ID)
+    instance["engine_type"] = "sglang"
+    instance["endpoints"]["10.10.0.12"]["0"]["bootstrap_port"] = 9100
+    client.post("/instances/refresh", json={"event": "add", "instances": [instance]})
 
     payload = client.get("/instances").json()
     assert payload["count"] == 1
     summary = payload["instances"][0]
     assert summary["id"] == DECODE_INSTANCE_ID
-    assert summary["role"] == "decode"
+    assert summary["role"] == "prefill"
     assert summary["model_name"] == "Qwen3-8B"
+    assert summary["engine_type"] == "sglang"
     assert summary["status"] == "active"
+    # bootstrap_port must be part of the GET /instances contract: the register CLI
+    # replays it when deleting sglang prefill instances by endpoint.
     assert summary["endpoints"] == [
-        {"id": 0, "ip": "10.10.0.12", "business_port": "8001", "headless": False},
+        {"id": 0, "ip": "10.10.0.12", "business_port": "8001", "headless": False, "bootstrap_port": 9100},
     ]
 
 

@@ -133,7 +133,8 @@ def test_external_incremental_event_is_preserved(event):
     [
         (_external_message(event="pause"), "event='set', 'add', or 'del'"),
         (_external_message(instances=[_external_instance(role="union")]), "unsupported external instance role"),
-        (_external_message(engine_type="sglang"), "supports engine_type='vllm'"),
+        (_external_message(engine_type="sglang"), "requires bootstrap_port"),
+        (_external_message(engine_type="tensorrt-llm"), "External Deployer supports engine_type in: vllm, sglang"),
         (
             _external_message(
                 instances=[
@@ -213,15 +214,184 @@ def test_external_schema_forbids_non_routing_endpoint_fields():
                     {
                         "id": 0,
                         "address": "127.0.0.1:8100",
-                        "bootstrap_port": 9000,
+                        "kv_events_port": 5557,
                     }
                 ]
             )
         ]
     )
 
-    with pytest.raises(ValidationError, match="bootstrap_port"):
+    with pytest.raises(ValidationError, match="kv_events_port"):
         ExternalInsEventMsg.model_validate(body)
+
+
+def test_external_set_builds_sglang_instance_with_bootstrap_port():
+    message = ExternalInsEventMsg.model_validate(
+        _external_message(
+            engine_type="sglang",
+            instances=[
+                _external_instance(
+                    endpoints=[{"id": 0, "address": "127.0.0.1:8100", "bootstrap_port": 9100}],
+                ),
+                _external_instance(
+                    id=2,
+                    role="decode",
+                    endpoints=[{"id": 0, "address": "127.0.0.2:8200"}],
+                ),
+            ],
+        )
+    )
+
+    internal = message.to_internal("test-model")
+
+    prefill_instance = internal.instances[0]
+    decode_instance = internal.instances[1]
+    assert prefill_instance.engine_type == "sglang"
+    assert prefill_instance.endpoints["127.0.0.1"][0].bootstrap_port == 9100
+    assert decode_instance.engine_type == "sglang"
+    assert decode_instance.endpoints["127.0.0.2"][0].bootstrap_port is None
+
+
+def test_external_sglang_prefill_without_bootstrap_port_is_rejected():
+    message = ExternalInsEventMsg.model_validate(
+        _external_message(
+            engine_type="sglang",
+            instances=[_external_instance(endpoints=[{"id": 0, "address": "127.0.0.1:8100"}])],
+        )
+    )
+
+    with pytest.raises(ValueError, match="requires bootstrap_port"):
+        message.to_internal("test-model")
+
+
+def test_external_sglang_decode_without_bootstrap_port_is_accepted():
+    message = ExternalInsEventMsg.model_validate(
+        _external_message(
+            engine_type="sglang",
+            instances=[
+                _external_instance(
+                    id=2,
+                    role="decode",
+                    endpoints=[{"id": 0, "address": "127.0.0.2:8200"}],
+                )
+            ],
+        )
+    )
+
+    internal = message.to_internal("test-model")
+
+    assert internal.instances[0].engine_type == "sglang"
+    assert internal.instances[0].endpoints["127.0.0.2"][0].bootstrap_port is None
+
+
+def test_external_non_sglang_engine_rejects_bootstrap_port():
+    message = ExternalInsEventMsg.model_validate(
+        _external_message(
+            instances=[_external_instance(endpoints=[{"id": 0, "address": "127.0.0.1:8100", "bootstrap_port": 9100}])],
+        )
+    )
+
+    with pytest.raises(ValueError, match="only valid for engine_type='sglang' prefill endpoints"):
+        message.to_internal("test-model")
+
+
+def test_external_validate_engine_specific_endpoints_rejects_vllm_bootstrap_before_probe():
+    message = ExternalInsEventMsg.model_validate(
+        _external_message(
+            instances=[_external_instance(endpoints=[{"id": 0, "address": "127.0.0.1:8100", "bootstrap_port": 9100}])],
+        )
+    )
+
+    with pytest.raises(ValueError, match="only valid for engine_type='sglang' prefill endpoints"):
+        message.validate_engine_specific_endpoints()
+
+
+def test_external_validate_engine_specific_endpoints_rejects_sglang_prefill_missing_port():
+    message = ExternalInsEventMsg.model_validate(
+        _external_message(
+            engine_type="sglang",
+            instances=[_external_instance(endpoints=[{"id": 0, "address": "127.0.0.1:8100"}])],
+        )
+    )
+
+    with pytest.raises(ValueError, match="requires bootstrap_port"):
+        message.validate_engine_specific_endpoints()
+
+
+def test_external_sglang_forces_concurrent_engine_sync_dispatch():
+    body = {
+        "event": "set",
+        "model_name": "test-model",
+        "engine_type": "sglang",
+        "instances": [
+            _external_instance(endpoints=[{"id": 0, "address": "127.0.0.1:8100", "bootstrap_port": 9100}]),
+            _external_instance(
+                id=2,
+                role="decode",
+                endpoints=[{"id": 0, "address": "127.0.0.2:8200"}],
+            ),
+        ],
+    }
+    message = ExternalInsEventMsg.model_validate(body)
+
+    internal = message.to_internal("test-model")
+
+    assert message.dispatch_capabilities.value == "prefill_handoff_decode"
+    for instance in internal.instances:
+        assert instance.engine_type == "sglang"
+        assert instance.dispatch_capabilities == ["concurrent_engine_sync"]
+
+
+def test_external_sglang_rejects_explicit_handoff_dispatch():
+    message = ExternalInsEventMsg.model_validate(
+        _external_message(
+            engine_type="sglang",
+            dispatch_capabilities="prefill_handoff_decode",
+            instances=[_external_instance(endpoints=[{"id": 0, "address": "127.0.0.1:8100", "bootstrap_port": 9100}])],
+        )
+    )
+
+    with pytest.raises(ValueError, match="only supports dispatch_capabilities='concurrent_engine_sync'"):
+        message.to_internal("test-model")
+
+
+def test_external_sglang_accepts_explicit_concurrent_dispatch():
+    message = ExternalInsEventMsg.model_validate(
+        _external_message(
+            engine_type="sglang",
+            dispatch_capabilities="concurrent_engine_sync",
+            instances=[_external_instance(endpoints=[{"id": 0, "address": "127.0.0.1:8100", "bootstrap_port": 9100}])],
+        )
+    )
+
+    internal = message.to_internal("test-model")
+
+    assert internal.instances[0].dispatch_capabilities == ["concurrent_engine_sync"]
+
+
+def test_external_sglang_batch_registered_pd_share_dispatch_capability():
+    prefill_body = {
+        "event": "add",
+        "model_name": "test-model",
+        "engine_type": "sglang",
+        "instances": [_external_instance(endpoints=[{"id": 0, "address": "127.0.0.1:8100", "bootstrap_port": 9100}])],
+    }
+    decode_body = {
+        "event": "add",
+        "model_name": "test-model",
+        "engine_type": "sglang",
+        "dispatch_capabilities": "concurrent_engine_sync",
+        "instances": [_external_instance(id=2, role="decode", endpoints=[{"id": 0, "address": "127.0.0.2:8200"}])],
+    }
+    prefill_message = ExternalInsEventMsg.model_validate(prefill_body)
+    decode_message = ExternalInsEventMsg.model_validate(decode_body)
+
+    prefill_internal = prefill_message.to_internal("test-model")
+    decode_internal = decode_message.to_internal("test-model")
+
+    prefill_caps = set(prefill_internal.instances[0].dispatch_capabilities)
+    decode_caps = set(decode_internal.instances[0].dispatch_capabilities)
+    assert prefill_caps == decode_caps == {"concurrent_engine_sync"}
 
 
 def test_external_schema_rejects_legacy_endpoint_fields():
@@ -492,6 +662,64 @@ def test_resolve_rejects_only_instance_with_unreachable_dp(event):
 
     assert resolved == "Qwen3-8B"
     assert rejected_indexes == {0}
+
+
+def test_external_sglang_decode_rejects_bootstrap_port():
+    """Only sglang prefill endpoints use the rendezvous port; decode must not store it."""
+    message = ExternalInsEventMsg.model_validate(
+        _external_message(
+            engine_type="sglang",
+            instances=[
+                _external_instance(endpoints=[{"id": 0, "address": "127.0.0.1:8100", "bootstrap_port": 9100}]),
+                _external_instance(
+                    id=2,
+                    role="decode",
+                    endpoints=[{"id": 0, "address": "127.0.0.2:8200", "bootstrap_port": 9200}],
+                ),
+            ],
+        )
+    )
+
+    with pytest.raises(ValueError, match="only valid on sglang prefill endpoints"):
+        message.to_internal("test-model")
+
+
+def test_external_sglang_decode_del_accepts_bootstrap_port_for_identity():
+    """DEL must replay a registered decode port for endpoint-identity matching."""
+    message = ExternalInsEventMsg.model_validate(
+        _external_message(
+            event="del",
+            engine_type="sglang",
+            instances=[
+                _external_instance(
+                    id=2,
+                    role="decode",
+                    endpoints=[{"id": 0, "address": "127.0.0.2:8200", "bootstrap_port": 9200}],
+                )
+            ],
+        )
+    )
+
+    internal = message.to_internal("test-model")
+
+    endpoint = internal.instances[0].endpoints["127.0.0.2"][0]
+    assert endpoint.bootstrap_port == 9200
+
+
+def test_external_non_sglang_del_accepts_bootstrap_port_for_identity():
+    """DEL may replay a vllm endpoint's stored port; set/add still reject it."""
+    message = ExternalInsEventMsg.model_validate(
+        _external_message(
+            event="del",
+            engine_type="vllm",
+            instances=[_external_instance(endpoints=[{"id": 0, "address": "127.0.0.1:8100", "bootstrap_port": 9100}])],
+        )
+    )
+
+    internal = message.to_internal("test-model")
+
+    endpoint = internal.instances[0].endpoints["127.0.0.1"][0]
+    assert endpoint.bootstrap_port == 9100
 
 
 def test_resolve_fails_when_every_instance_has_unreachable_dp():
