@@ -337,9 +337,9 @@ mind-cluster v26.2.0 实现了 A3、A5 的超节点调度及 `sp-block` 处理�
 | `chip2-node16-sp` | A3 超节点，每节点 16 NPU |
 | `chip2-node8-sp` | A3 超节点，每节点 8 NPU |
 | `chip8-node8` | 节点内 8 卡互联，非超节点策略 |
-| `chip8-node8-sp` | Atlas 850／850E 超节点 |
-| `chip8-node8-ra64-sp` | Atlas 950 SuperPoD 超节点 |
-| `chip8-node16-sp` | Atlas 950 SuperPoD Flex |
+| `chip8-node8-sp` | Atlas 850风冷超节点、Atlas 850E风冷超节点 |
+| `chip8-node8-ra64-sp` | Atlas 950 SuperPoD液冷超节点 |
+| `chip8-node16-sp` | Atlas 950 SuperPoD Flex液冷超节点 |
 
 **当前 Motor RBG 的适配边界：**
 
@@ -436,7 +436,7 @@ A3/A5 当前 P/D 均为单 Pod，此项不会造成引擎 Pod 少计，但仍需
   生成器设置 `accelerator=huawei-npu`，移除 `accelerator-type`，资源名为 `huawei.com/npu`，
   按相同公式设置 `sp-block`，并默认设置 `huawei.com/schedule_policy: chip8-node8`。
   `chip8-node8` 是节点内互联策略，不会因为同时存在 `sp-block` 而变成超节点策略。
-  Atlas 950 SuperPoD 与 Flex 分别对应 `chip8-node8-ra64-sp` 和 `chip8-node16-sp`，
+  Atlas 950 SuperPoD液冷超节点与Atlas 950 SuperPoD Flex液冷超节点分别对应 `chip8-node8-ra64-sp` 和 `chip8-node16-sp`，
   当前适配器拒绝 `*-sp`；调度器能力与 RBG 接入边界见上一节
   [`sp-block` 与超节点调度](#sp-block-与超节点调度)。
   需要 PD 异构芯片选择时，分别核对 `motor_engine_prefill_config.npu_chip_name` 与
