@@ -43,7 +43,7 @@ This document guides developers through deploying PD disaggregation in a Kuberne
         # Create a temporary container that is not started, and record the container ID
         cid=$(docker create "$IMAGE")
         # Copy the /tmp/motor/examples directory in the container to the current directory on the host
-        docker cp "$cid:/tmp/motor/examples" ./examples
+        docker cp "$cid:/tmp/motor/examples" /examples
         # Delete the temporary container $cid created above to release resources and avoid leaving useless containers
         docker rm "$cid"
         ```
@@ -100,10 +100,9 @@ Perform the following operations on the **master node of the K8s cluster**.
     # Create a namespace: <namespace> must be the same as job_id in user_config.json; the default is mindie-motor
     kubectl create namespace <namespace>
 
-    # Enter the deployment tool directory
+    # Enter the deployment tool directory and start the PD disaggregation service
     cd examples/deployer
-    # Start the PD disaggregation service: --config_dir specifies the directory containing user_config.json and env.json
-    python3 deploy.py --config_dir ../../model_configs/vllm
+    python3 deploy.py --config_dir ../config/
     ```
 
 2. Run the following command to view the service status.
@@ -129,7 +128,7 @@ Perform the following operations on the **master node of the K8s cluster**.
     ```bash
     # Edit log_collect/log_config.ini: change name_space to a namespace with the same name as job_id
     vim log_collect/log_config.ini
-    # Collect and continuously follow logs: output directory log_collect/log/
+    # Collect and continuously follow logs
     bash show_log.sh
     ```
 
