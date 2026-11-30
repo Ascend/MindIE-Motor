@@ -273,6 +273,10 @@ DEFAULT_DECODE_SCALING_METRIC = 'motor_decode_utilization'
 ENCODE_NODE_SELECTOR = "encode_node_selector"
 PREFILL_NODE_SELECTOR = "prefill_node_selector"
 DECODE_NODE_SELECTOR = "decode_node_selector"
+# PD hybrid instances are deployed as the "union" role, but every related deploy-config
+# field uses the "hybrid" prefix (hybrid_instances_num, hybrid_pod_npu_num, ...), so the
+# node selector key follows the same convention.
+HYBRID_NODE_SELECTOR = "hybrid_node_selector"
 CONTROLLER_NODE_SELECTOR = "controller_node_selector"
 COORDINATOR_NODE_SELECTOR = "coordinator_node_selector"
 KV_POOL_NODE_SELECTOR = "kv_pool_node_selector"
@@ -708,7 +712,13 @@ RBG_MANAGED_LABEL = "app.kubernetes.io/managed-by"
 RBG_MANAGED_VALUE = "motor-deployer"
 RBG_METRIC_LABEL = "infer.huawei.com/inferservice-name"
 RBG_RECREATE = "RecreateRoleInstanceOnPodRestart"
-RBG_ENGINE_PREFIXES = {ROLE_PREFILL: "p", ROLE_DECODE: "d", ROLE_ENCODE: "e", ROLE_UNION: "hybrid"}
+HYBRID_ENGINE_PREFIX = "hybrid"
+RBG_ENGINE_PREFIXES = {
+    ROLE_PREFILL: "p",
+    ROLE_DECODE: "d",
+    ROLE_ENCODE: "e",
+    ROLE_UNION: HYBRID_ENGINE_PREFIX,
+}
 RBG_ROLE_CONFIGS = {
     CONTROLLER: MOTOR_CONTROLLER_CONFIG,
     COORDINATOR: MOTOR_COORDINATOR_CONFIG,

@@ -22,6 +22,7 @@ from lib.generator.infer_service import (
     _find_infer_service_set_doc,
     get_infer_role,
 )
+from lib.generator.engine import apply_engine_node_selector_overrides
 from lib.utils import (
     apply_coordinator_infer_node_port,
     apply_node_selector_override,
@@ -134,6 +135,28 @@ def test_apply_node_selector_override_encode_merges_and_validates():
 
     with pytest.raises(ValueError, match="encode_node_selector"):
         apply_node_selector_override({}, {C.ENCODE_NODE_SELECTOR: "label1=value1"}, C.ENCODE_NODE_SELECTOR)
+
+
+def test_apply_node_selector_override_hybrid_merges_and_validates():
+    """hybrid_node_selector 应与 encode/prefill/decode 行为一致：合并并校验类型。"""
+    pod_spec = {C.NODE_SELECTOR: {C.ACCELERATOR_TYPE: C.ACCELERATOR_TYPE_A3}}
+    apply_node_selector_override(pod_spec, {C.HYBRID_NODE_SELECTOR: {"label1": "value1"}}, C.HYBRID_NODE_SELECTOR)
+
+    assert pod_spec[C.NODE_SELECTOR] == {
+        C.ACCELERATOR_TYPE: C.ACCELERATOR_TYPE_A3,
+        "label1": "value1",
+    }
+
+    with pytest.raises(ValueError, match="hybrid_node_selector"):
+        apply_node_selector_override({}, {C.HYBRID_NODE_SELECTOR: "label1=value1"}, C.HYBRID_NODE_SELECTOR)
+
+
+def test_apply_engine_node_selector_overrides_accepts_node_type_and_prefix():
+    """engine 生成传 node_type("u")，infer_service_set/RBG 传 prefix("hybrid")，两者都要命中。"""
+    for key in (C.NODE_TYPE_U, C.HYBRID_ENGINE_PREFIX):
+        pod_spec = {}
+        apply_engine_node_selector_overrides(pod_spec, {C.HYBRID_NODE_SELECTOR: {"label1": "value1"}}, key)
+        assert pod_spec[C.NODE_SELECTOR] == {"label1": "value1"}
 
 
 def test_prune_metadata_annotations_keeps_other_annotations():

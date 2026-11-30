@@ -281,6 +281,50 @@ def test_generate_yaml_engine_creates_hybrid_workload(tmp_path, monkeypatch):
     assert node_selector == {C.ACCELERATOR: C.ACCELERATOR_910, C.ACCELERATOR_TYPE: C.ACCELERATOR_TYPE_A3}
 
 
+def test_hybrid_node_selector_applied_to_union_engine(tmp_path, monkeypatch):
+    """hybrid_node_selector 应作用于 multi_deployment 模式生成的 union(u) 实例。"""
+    user_config = make_pd_hybrid_user_config()
+    user_config[C.MOTOR_DEPLOY_CONFIG][C.HYBRID_NODE_SELECTOR] = {"kubernetes.io/hostname": "work-19"}
+    input_yaml = DEPLOYER_ROOT / "yaml_template" / "engine_template.yaml"
+    output_base = tmp_path / "mindie_server"
+    k8s_utils.g_generate_yaml_list = []
+
+    generate_yaml_engine(str(input_yaml), str(output_base), user_config)
+
+    output_file = next(path for path in k8s_utils.g_generate_yaml_list if path.endswith("_u0.yaml"))
+    with open(output_file, "r", encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    node_selector = data[C.SPEC][C.TEMPLATE][C.SPEC][C.NODE_SELECTOR]
+    assert node_selector == {
+        C.ACCELERATOR: C.ACCELERATOR_910,
+        C.ACCELERATOR_TYPE: C.ACCELERATOR_TYPE_A3,
+        "kubernetes.io/hostname": "work-19",
+    }
+
+
+def test_hybrid_node_selector_applied_to_infer_service_union_role(tmp_path, monkeypatch):
+    """infer_service_set 模式同样要把 hybrid_node_selector 落到 union 角色上。"""
+    user_config = make_pd_hybrid_user_config()
+    user_config[C.MOTOR_DEPLOY_CONFIG][C.HYBRID_NODE_SELECTOR] = {"kubernetes.io/hostname": "work-19"}
+    user_config.setdefault("motor_coordinator_config", {})
+    output = tmp_path / "infer_service.yaml"
+    k8s_utils.g_generate_yaml_list = []
+
+    generate_yaml_infer_service_set(
+        str(DEPLOYER_ROOT / "yaml_template" / "infer_service_template.yaml"),
+        str(output),
+        user_config,
+    )
+
+    infer_doc = _find_infer_service_set_doc(load_yaml(str(output), False))
+    union = get_infer_role(infer_doc, C.ROLE_UNION)
+    assert union[C.SPEC][C.TEMPLATE][C.SPEC][C.NODE_SELECTOR] == {
+        C.ACCELERATOR: C.ACCELERATOR_910,
+        C.ACCELERATOR_TYPE: C.ACCELERATOR_TYPE_A3,
+        "kubernetes.io/hostname": "work-19",
+    }
+
+
 def test_deploy_services_dry_run_uses_infer_service_set_for_hybrid(tmp_path, monkeypatch):
     user_config = make_pd_hybrid_user_config()
     monkeypatch.setattr(deploy_module, "get_deploy_paths", lambda: make_deploy_paths(tmp_path))

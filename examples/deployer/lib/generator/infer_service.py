@@ -270,6 +270,7 @@ def _configure_engine_role(infer_doc, user_config, infer_name, role_name):
     apply_template_spec(role, user_config.get(get_config_key(role_name), {}))
     prefix = None
     if role_name == C.ROLE_UNION:
+        prefix = C.HYBRID_ENGINE_PREFIX
         instances_key = C.HYBRID_INSTANCES_NUM
         pods_key = C.SINGLE_HYBRID_INSTANCE_POD_NUM
         npu_key = C.HYBRID_POD_NPU_NUM

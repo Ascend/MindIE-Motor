@@ -100,6 +100,7 @@ Coordinator实例的默认端口为31015，如现场部署了两套PD实例，�
 | `controller_node_selector` | 固定 Controller Pod 所在节点 |
 | `prefill_node_selector` | 固定 Prefill 实例 Pod 所在节点 |
 | `decode_node_selector` | 固定 Decode 实例 Pod 所在节点 |
+| `hybrid_node_selector` | 固定 PD 混部（union）推理实例 Pod 所在节点 |
 
 字段值为 JSON 对象，key 为节点标签名，value 为标签值，可填写节点上的任意标签，多个键值对需同时满足（AND 关系）。`kubernetes.io/hostname` 是 K8s 内置的节点名标签，可直接使用；使用自定义标签时，先执行 `kubectl label node <节点名> <key>=<value>` 为节点打标签。
 
@@ -138,4 +139,4 @@ kubectl get pod -n <命名空间> -o wide
 >
 > - 自定义 selector 会与 deployer 根据 `hardware_type` 生成的硬件标签（如 `accelerator`、`accelerator-type`）合并，同名 key 以 `user_config.json` 为准。
 > - 上述字段对 `infer_service_set` 和 `multi_deployment` 两种部署模式均生效；`single_container` 模式所有组件共用一个 Pod，不按组件生效。
-> - PD混部场景的 union 推理实例不支持 `prefill_node_selector` / `decode_node_selector`（Controller、Coordinator 的 selector 仍生效）；如需固定 union 实例节点，仍需在 `infer_service_template.yaml`（`infer_service_set`）或 `engine_template.yaml`（`multi_deployment`）的 union 角色 `spec.template.spec.nodeSelector` 中手工配置。
+> - PD混部场景的 union 推理实例使用 `hybrid_node_selector` 固定节点；此时 `prefill_node_selector` / `decode_node_selector` 不生效（Controller、Coordinator 的 selector 仍生效）。

@@ -393,10 +393,15 @@ def apply_pd_heterogeneous_node_selector(pod_spec, user_config, node_type):
 # These two selector sets are then merged to determine the final scheduling of
 # the inference service.
 def apply_engine_node_selector_overrides(pod_spec, deploy_config, node_type):
+    # Callers pass either a node_type ("e"/"p"/"d"/"u", from engine generation) or an
+    # engine prefix ("p"/"d"/"e"/"hybrid", from infer_service_set and RBG rendering),
+    # so both spellings of the PD hybrid key must be accepted.
     selector_key = {
         C.NODE_TYPE_E: C.ENCODE_NODE_SELECTOR,
         C.NODE_TYPE_P: C.PREFILL_NODE_SELECTOR,
         C.NODE_TYPE_D: C.DECODE_NODE_SELECTOR,
+        C.NODE_TYPE_U: C.HYBRID_NODE_SELECTOR,
+        C.HYBRID_ENGINE_PREFIX: C.HYBRID_NODE_SELECTOR,
     }.get(node_type)
     if not selector_key:
         return

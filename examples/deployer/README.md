@@ -530,6 +530,7 @@ model_configs/
 | `encode_node_selector` | Encode Pod 的自定义 `nodeSelector`。 |
 | `prefill_node_selector` | Prefill Pod 的自定义 `nodeSelector`。 |
 | `decode_node_selector` | Decode Pod 的自定义 `nodeSelector`。 |
+| `hybrid_node_selector` | PD 混部（union）实例 Pod 的自定义 `nodeSelector`。 |
 | `kv_pool_node_selector` | KV Pool Pod 的自定义 `nodeSelector`。 |
 | `kv_conductor_node_selector` | KV Conductor Pod 的自定义 `nodeSelector`。 |
 
@@ -546,6 +547,7 @@ Node selector 字段均为 JSON 对象。自定义标签会与 deployer 根据 `
     "encode_node_selector": {"label1": "value1"},
     "prefill_node_selector": {"label1": "value1"},
     "decode_node_selector": {"label1": "value1"},
+    "hybrid_node_selector": {"label1": "value1"},
     "kv_pool_node_selector": {"label1": "value1"},
     "kv_conductor_node_selector": {"label1": "value1"}
   }

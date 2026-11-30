@@ -28,6 +28,7 @@ data:
         "prefill_node_selector": {
           "node-role.kubernetes.io/prefill": "true"
         },
+        "hybrid_node_selector": {},
         "decode_node_selector": {
           "node-role.kubernetes.io/decode": "true"
         },
