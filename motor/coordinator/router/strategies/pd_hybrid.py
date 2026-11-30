@@ -446,6 +446,7 @@ class PDHybridRouter(BaseRouter):
                     on_response_ready=ready_cb,
                 )
 
+            preserve_chat_token_id_keys = self._preserve_chat_token_id_keys(resource)
             stream_usage: dict[str, Any] | None = None
             async for chunk in response_stream:
                 if b"usage" in chunk:
@@ -457,6 +458,7 @@ class PDHybridRouter(BaseRouter):
                     sampling_state=None if tokenized_requests else sampling_state,
                     stream_adapter_state=stream_adapter_state,
                     rescheduler=(self.rescheduler if reschedule_enabled and len(tokenized_requests) <= 1 else None),
+                    preserve_chat_token_id_keys=preserve_chat_token_id_keys,
                 )
 
             classify_and_record_kv_attribution(self.req_info, usage=stream_usage)
@@ -852,7 +854,9 @@ class PDHybridRouter(BaseRouter):
                         await self._maybe_submit_hybrid_sample(self._scheduled_resource, sampling_state)
                         self._strip_logprobs_for_client(body, sampling_state)
                         adapters.strip_nonstream_response_body_for_client(
-                            body, client_return_token_ids=self.req_info.client_expects_token_ids
+                            body,
+                            client_return_token_ids=self.req_info.client_expects_token_ids,
+                            preserve_chat_token_id_keys=self._preserve_chat_token_id_keys(self._scheduled_resource),
                         )
                         await self._report_cb("success")
                         if retry_started_at is not None:

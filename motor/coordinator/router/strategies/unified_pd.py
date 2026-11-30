@@ -754,6 +754,7 @@ class UnifiedPDRouter(BaseRouter):
                         strip_nonstream_response_body_for_client(
                             body,
                             client_return_token_ids=self.req_info.client_expects_token_ids,
+                            preserve_chat_token_id_keys=self._preserve_chat_token_id_keys(attempt.decode_resource),
                         )
                         return JSONResponse(content=body)
                     except (asyncio.CancelledError, Exception) as e:
@@ -1394,6 +1395,7 @@ class UnifiedPDRouter(BaseRouter):
                         stream_adapter_state=stream_adapter_state,
                         rescheduler=(self.rescheduler if self.config.exception_config.reschedule_enabled else None),
                         usage_merger=self._merge_prompt_tokens_details_into_stream_chunk,
+                        preserve_chat_token_id_keys=self._preserve_chat_token_id_keys(attempt.decode_resource),
                         internal_filter=lambda chunk: self._strip_native_internal_fields_from_stream_chunk(
                             chunk, attempt
                         ),
@@ -2052,6 +2054,7 @@ class UnifiedPDRouter(BaseRouter):
                 strip_nonstream_response_body_for_client(
                     response,
                     client_return_token_ids=self.req_info.client_expects_token_ids,
+                    preserve_chat_token_id_keys=self._preserve_chat_token_id_keys(attempt.decode_resource),
                 )
             await self._release_attempt(attempt, wait=False)
             await self._drain_release_tasks()

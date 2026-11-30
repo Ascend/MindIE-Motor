@@ -16,7 +16,7 @@
 2. 推理节点故障或传输链路发生可重试异常时，Coordinator释放本次尝试占用的资源，并重新申请可用推理实例。
 3. 如果故障发生在客户端收到响应体之前，Coordinator使用原请求重试；如果故障发生在客户端收到部分输出之后，Coordinator使用“输入Token ID + 已输出Token ID”构造续推请求。
 4. 对于`/v1/chat/completions`请求，续推请求转换为`/v1/completions`格式，以Token ID列表作为`prompt`。Coordinator同时根据已经输出的Token数量扣减剩余的`max_tokens`或`max_completion_tokens`。
-5. Coordinator将续推响应恢复为客户端原来使用的响应格式。客户端未显式请求`return_token_ids`时，内部使用的Token ID字段不会返回给客户端。
+5. Coordinator将续推响应恢复为客户端原来使用的响应格式。客户端省略 `return_token_ids` 或设为 `false` 时，续推使用的 Token ID 值仅在 Coordinator 内部使用。vLLM Chat Completions 流式响应中的 Token ID 字段在出现时返回 `null`。
 
 当Token ID不完整、请求不满足续推约束、流已经结束或重试次数耗尽时，Coordinator不会进行不安全的续推，而是结束请求并返回相应的错误。
 
@@ -157,7 +157,7 @@ Chat Completions的输出后续推需要转换为Completions Token ID请求。�
 
 **原因分析**
 
-这些字段默认仅供Coordinator内部续推使用。客户端未显式请求时，Coordinator会在返回响应前移除Token ID字段。
+Token ID 值默认仅供 Coordinator 内部续推使用。vLLM Chat Completions 流式响应中出现这些字段时，其值为 `null`。
 
 **解决步骤**
 

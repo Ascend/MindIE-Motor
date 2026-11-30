@@ -817,8 +817,9 @@ async def test_unified_pd_stream_render_uses_token_only_handoff_round_trip(monke
         render_choice["delta"] = {"content": "A"}
     else:
         render_choice["text"] = "A"
+    response_object = "chat.completion.chunk" if api == "v1/chat/completions" else "text_completion"
     render_client.derender_stream_chunk.return_value = DerenderedStreamChunk(
-        chunk={"choices": [render_choice]},
+        chunk={"object": response_object, "choices": [render_choice]},
         stream_state={"step": 1},
     )
     response, d_client = await _run_vllm_handoff(
@@ -840,7 +841,15 @@ async def test_unified_pd_stream_render_uses_token_only_handoff_round_trip(monke
     assert d_client.timeouts[0].read == 3600
     derender_payload = render_client.derender_stream_chunk.await_args.args[1]
     assert derender_payload[f"{'chat' if api == 'v1/chat/completions' else 'completion'}_request"][request_field]
-    assert b'"A"' in b"".join(chunks)
+    body = json.loads(next(chunk[len(b"data: ") :] for chunk in chunks if b'"A"' in chunk))
+    if api == "v1/chat/completions":
+        assert body["choices"][0]["delta"]["content"] == "A"
+        assert body["prompt_token_ids"] is None
+        assert body["choices"][0]["token_ids"] is None
+    else:
+        assert body["choices"][0]["text"] == "A"
+        assert "prompt_token_ids" not in body
+        assert "token_ids" not in body["choices"][0]
     assert ReqState.PREFILL_END in req_info.status
     assert (
         "token-only generate and derender success request_id=root-token-only-prefill prompt_count=1 stream=true"
@@ -1057,7 +1066,13 @@ async def test_unified_pd_nonstream_native_decode_reuses_render_prompt_tokens(mo
     req_info = _render_info("root-native-nonstream", prompts=[10, 20, 30])
     render_client = AsyncMock()
     p_client = TokenOnlyEngineClient(PDRole.ROLE_P)
-    d_client = TokenOnlyEngineClient(PDRole.ROLE_D)
+    d_client = TokenOnlyEngineClient(
+        PDRole.ROLE_D,
+        native_response={
+            "object": "chat.completion",
+            "choices": [{"message": {"role": "assistant", "content": "fallback response"}}],
+        },
+    )
 
     response, _ = await _run_vllm_handoff(
         monkeypatch,
@@ -1073,6 +1088,31 @@ async def test_unified_pd_nonstream_native_decode_reuses_render_prompt_tokens(mo
     assert d_client.requests[0]["kv_transfer_params"]["prompt_token_ids"] == [10, 20, 30]
     render_client.derender.assert_not_awaited()
     assert body["choices"][0]["message"]["content"] == "fallback response"
+    assert "prompt_token_ids" not in body
+    assert "token_ids" not in body["choices"][0]
+
+
+@pytest.mark.asyncio
+async def test_unified_pd_nonstream_chat_keeps_derendered_token_id_keys(monkeypatch):
+    req_info = _render_info("root-token-only-chat", prompts=[10, 20])
+    render_client = AsyncMock()
+    render_client.derender.return_value = {
+        "object": "chat.completion",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}],
+    }
+    response, _ = await _run_vllm_handoff(
+        monkeypatch,
+        req_info,
+        TokenOnlyEngineClient(PDRole.ROLE_P),
+        d_client=TokenOnlyEngineClient(PDRole.ROLE_D),
+        render_client=render_client,
+        enable_token_only_decode=True,
+    )
+
+    render_client.derender.assert_awaited_once()
+    body = json.loads(response.body)
+    assert body["prompt_token_ids"] is None
+    assert body["choices"][0]["token_ids"] is None
 
 
 @pytest.mark.asyncio
@@ -1462,8 +1502,10 @@ async def test_unified_pd_vllm_strips_native_internal_fields_from_nonstream_resp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("client_return_token_ids", [False, True])
 async def test_unified_pd_vllm_native_handoff_preserves_chat_output_budget_and_shape(
     monkeypatch,
+    client_return_token_ids,
 ):
     req_info = RequestInfo(
         req_id="root-native-chat",
@@ -1472,10 +1514,12 @@ async def test_unified_pd_vllm_native_handoff_preserves_chat_output_budget_and_s
             "messages": [{"role": "user", "content": "hello"}],
             "stream": False,
             "max_completion_tokens": 6,
+            "return_token_ids": client_return_token_ids,
         },
         api="v1/chat/completions",
         entry_api="v1/chat/completions",
         req_len=10,
+        client_expects_token_ids=client_return_token_ids,
     )
     scheduler = _Scheduler(
         prefill_engine_type="vllm",
@@ -1498,7 +1542,8 @@ async def test_unified_pd_vllm_native_handoff_preserves_chat_output_budget_and_s
                 status_code=200,
                 json={
                     "object": "text_completion",
-                    "choices": [{"text": "ok", "index": 0, "finish_reason": "stop"}],
+                    "choices": [{"text": "ok", "index": 0, "finish_reason": "stop", "token_ids": [3]}],
+                    "prompt_token_ids": [1, 2],
                 },
                 request=request,
             )
@@ -1522,6 +1567,8 @@ async def test_unified_pd_vllm_native_handoff_preserves_chat_output_budget_and_s
     assert d_client.requests[0]["max_completion_tokens"] == 6
     assert body["object"] == "chat.completion"
     assert body["choices"][0]["message"] == {"role": "assistant", "content": "ok"}
+    assert body["prompt_token_ids"] == ([1, 2] if client_return_token_ids else None)
+    assert body["choices"][0]["token_ids"] == ([3] if client_return_token_ids else None)
 
 
 @pytest.mark.asyncio
@@ -3133,6 +3180,50 @@ async def test_unified_pd_send_failure_closes_decode_and_releases_resources(monk
     assert attempt.prefill_task.done()
     assert attempt.decode_task.done()
     assert scheduler.update_workload.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("engine", "requests_ids", "engine_fields", "expected_fields"),
+    [
+        ("vllm", False, {"token_ids": [30]}, {"token_ids": None}),
+        ("vllm", True, {"token_ids": [30]}, {"token_ids": [30]}),
+        ("vllm", False, {"token_ids": None}, {"token_ids": None}),
+        ("vllm", False, {}, {}),
+        ("vllm", True, {}, {}),
+        ("sglang", False, {"token_ids": [30]}, {}),
+        ("sglang", True, {"token_ids": [30]}, {}),
+    ],
+)
+async def test_unified_pd_rescheduled_chat_stream_token_ids(engine, requests_ids, engine_fields, expected_fields):
+    req = RequestInfo(
+        req_id="chat-retry",
+        req_data={"prompt": [10, 20], "stream": True},
+        api="v1/completions",
+        entry_api="v1/chat/completions",
+        req_len=2,
+        client_expects_chat_shape=True,
+        client_expects_token_ids=requests_ids,
+    )
+    config = _config()
+    config.exception_config.reschedule_enabled = True
+    scheduler = _Scheduler(decode_engine_type=engine)
+    router = UnifiedPDRouter(req, config, scheduler=scheduler, request_manager=RequestManager(config))
+    router.rescheduler.is_rescheduling = True
+    attempt = PDDispatchSession(req.req_id).new_attempt(None, ScheduledResource(instance=scheduler.d), config)
+
+    choice = {"index": 0, "text": "hello", **engine_fields}
+    payload = json.dumps({"object": "text_completion", "choices": [choice]}).encode()
+    queue = asyncio.Queue()
+    queue.put_nowait(b"data: " + payload + b"\n\n")
+    terminal = asyncio.get_running_loop().create_future()
+    terminal.set_result(("done", None))
+
+    [chunk] = [item async for item in router._iter_stream_decode_queue(attempt, queue, terminal, {})]
+    frame = json.loads(chunk.removeprefix(b"data: "))
+    assert frame["object"] == "chat.completion.chunk"
+    assert frame["choices"] == [{"index": 0, "delta": {"role": "assistant", "content": "hello"}, **expected_fields}]
+    assert req.cached_token_ids == (engine_fields.get("token_ids") or [])
 
 
 @pytest.mark.asyncio

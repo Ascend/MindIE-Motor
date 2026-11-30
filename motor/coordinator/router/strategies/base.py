@@ -1089,6 +1089,13 @@ class BaseRouter(ABC):
             return chunk
         return encode_stream_chunk_bytes(chunk, chunk_json)
 
+    def _preserve_chat_token_id_keys(self, resource: ScheduledResource | None) -> bool:
+        engine_type = getattr(resource.instance, "engine_type", None) if resource is not None else None
+        return (
+            self.req_info.effective_entry_api().strip("/") == "v1/chat/completions"
+            and (engine_type or "").strip().lower() == "vllm"
+        )
+
     def _process_stream_chunk_for_client(
         self,
         chunk: bytes,
@@ -1098,6 +1105,7 @@ class BaseRouter(ABC):
         rescheduler: Any | None = None,
         usage_merger: Callable[[bytes], bytes] | None = None,
         internal_filter: Callable[[bytes], bytes] | None = None,
+        preserve_chat_token_id_keys: bool = False,
     ) -> bytes:
         """Apply the shared client-visible stream transformations in one order."""
         if sampling_state is not None:
@@ -1106,6 +1114,7 @@ class BaseRouter(ABC):
             chunk = rescheduler.process_stream_chunk(
                 chunk,
                 stream_adapter_state=stream_adapter_state if stream_adapter_state is not None else {},
+                preserve_chat_token_id_keys=preserve_chat_token_id_keys,
             )
         else:
             if usage_merger is not None:
@@ -1113,6 +1122,7 @@ class BaseRouter(ABC):
             chunk = strip_stream_chunk_bytes_for_client(
                 chunk,
                 client_return_token_ids=self.req_info.client_expects_token_ids,
+                preserve_chat_token_id_keys=preserve_chat_token_id_keys,
             )
         if internal_filter is not None:
             chunk = internal_filter(chunk)

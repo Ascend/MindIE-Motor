@@ -265,7 +265,7 @@ async def test_vllm_handoff_preserves_chat_tools_logprobs_and_usage_over_http(mo
     assert body["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "weather"
     assert body["choices"][0]["logprobs"]["content"][0]["logprob"] == -0.1
     assert body["usage"]["prompt_tokens_details"] == {"cached_tokens": 4}
-    assert "token_ids" not in body["choices"][0]
+    assert body["choices"][0]["token_ids"] is None
     assert "kv_transfer_params" not in body
     assert req_info.state == ReqState.DECODE_END
     assert scheduler.cb_events == [(1, "success"), (2, "success")]

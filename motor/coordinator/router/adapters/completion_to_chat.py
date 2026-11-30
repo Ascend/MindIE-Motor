@@ -93,6 +93,7 @@ def adapt_completion_stream_chunk_to_chat(
     *,
     req_id: str,
     stream_state: dict[str, Any],
+    preserve_chat_token_id_keys: bool = False,
 ) -> None:
     """Mutate ``chunk_json`` in place: Completion stream chunk → ``chat.completion.chunk``."""
     chunk_json["object"] = "chat.completion.chunk"
@@ -120,9 +121,11 @@ def adapt_completion_stream_chunk_to_chat(
     if text:
         delta["content"] = text
 
+    chat_fields = {"index": idx, OpenAIField.DELTA: delta}
+    if preserve_chat_token_id_keys and OpenAIField.TOKEN_IDS in c0:
+        chat_fields[OpenAIField.TOKEN_IDS] = c0[OpenAIField.TOKEN_IDS]
     c0.clear()
-    c0["index"] = idx
-    c0[OpenAIField.DELTA] = delta
+    c0.update(chat_fields)
     if finish_reason is not None:
         c0["finish_reason"] = finish_reason
     if stop_reason is not None:

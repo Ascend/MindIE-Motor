@@ -75,6 +75,7 @@ class Rescheduler:
         chunk: bytes,
         *,
         stream_adapter_state: dict[str, Any] | None = None,
+        preserve_chat_token_id_keys: bool = False,
     ) -> bytes:
         """Process one decode stream chunk.
 
@@ -116,16 +117,23 @@ class Rescheduler:
                 chunk_json,
                 req_id=self.req.req_id,
                 stream_state=sta,
+                preserve_chat_token_id_keys=preserve_chat_token_id_keys,
             )
 
         choices = chunk_json.get(OpenAIField.CHOICES, [])
         if not choices:
             strip_openai_token_id_fields_for_client(
-                chunk_json, client_return_token_ids=self.req.client_expects_token_ids
+                chunk_json,
+                client_return_token_ids=self.req.client_expects_token_ids,
+                preserve_chat_token_id_keys=preserve_chat_token_id_keys,
             )
             return encode_stream_chunk_bytes(chunk, chunk_json)
 
-        strip_openai_token_id_fields_for_client(chunk_json, client_return_token_ids=self.req.client_expects_token_ids)
+        strip_openai_token_id_fields_for_client(
+            chunk_json,
+            client_return_token_ids=self.req.client_expects_token_ids,
+            preserve_chat_token_id_keys=preserve_chat_token_id_keys,
+        )
         return encode_stream_chunk_bytes(chunk, chunk_json)
 
     def can_resume_after_visible_output(self, req_data: dict) -> bool:

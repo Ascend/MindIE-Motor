@@ -99,19 +99,22 @@ def strip_openai_token_id_fields_for_client(
     obj: dict,
     *,
     client_return_token_ids: bool = False,
+    preserve_chat_token_id_keys: bool = False,
 ) -> None:
-    """Remove ``return_token_ids``-related fields before JSON is sent to the client (mutates ``obj``).
-
-    When ``client_return_token_ids`` is ``True`` the token-id fields are kept
-    (the client explicitly asked for them); only ``stop_reason`` normalisation
-    is still applied unconditionally.
-    """
+    """Hide unrequested token IDs and normalize the engine stop reason in place."""
+    preserve_keys = preserve_chat_token_id_keys and obj.get("object") in ("chat.completion", "chat.completion.chunk")
     if not client_return_token_ids:
-        obj.pop(OpenAIField.PROMPT_TOKEN_IDS, None)
+        if preserve_keys and OpenAIField.PROMPT_TOKEN_IDS in obj:
+            obj[OpenAIField.PROMPT_TOKEN_IDS] = None
+        else:
+            obj.pop(OpenAIField.PROMPT_TOKEN_IDS, None)
     for ch in obj.get(OpenAIField.CHOICES) or []:
         if isinstance(ch, dict):
             if not client_return_token_ids:
-                ch.pop(OpenAIField.TOKEN_IDS, None)
+                if preserve_keys and OpenAIField.TOKEN_IDS in ch:
+                    ch[OpenAIField.TOKEN_IDS] = None
+                else:
+                    ch.pop(OpenAIField.TOKEN_IDS, None)
                 ch.pop(OpenAIField.PROMPT_TOKEN_IDS, None)
             if ch.get("stop_reason") == "recomputed":
                 ch["stop_reason"] = "stop"
@@ -190,6 +193,7 @@ def strip_stream_chunk_bytes_for_client(
     chunk: bytes,
     *,
     client_return_token_ids: bool = False,
+    preserve_chat_token_id_keys: bool = False,
 ) -> bytes:
     """Strip token id fields from one stream chunk (SSE or raw JSON line)."""
     chunk_json = parse_stream_chunk_json(chunk, logger=None)
@@ -201,7 +205,11 @@ def strip_stream_chunk_bytes_for_client(
         if "[DONE]" in text:
             return chunk
         return b""
-    strip_openai_token_id_fields_for_client(chunk_json, client_return_token_ids=client_return_token_ids)
+    strip_openai_token_id_fields_for_client(
+        chunk_json,
+        client_return_token_ids=client_return_token_ids,
+        preserve_chat_token_id_keys=preserve_chat_token_id_keys,
+    )
     return encode_stream_chunk_bytes(chunk, chunk_json)
 
 
@@ -209,6 +217,11 @@ def strip_nonstream_response_body_for_client(
     body: dict,
     *,
     client_return_token_ids: bool = False,
+    preserve_chat_token_id_keys: bool = False,
 ) -> None:
     """Strip token id fields from a non-streaming OpenAI-style JSON body (mutates ``body``)."""
-    strip_openai_token_id_fields_for_client(body, client_return_token_ids=client_return_token_ids)
+    strip_openai_token_id_fields_for_client(
+        body,
+        client_return_token_ids=client_return_token_ids,
+        preserve_chat_token_id_keys=preserve_chat_token_id_keys,
+    )

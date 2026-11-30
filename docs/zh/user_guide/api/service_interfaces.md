@@ -8,6 +8,8 @@
 
 提供与 OpenAI `v1/chat/completions` 兼容的对话生成入口，用于多轮对话、角色设定与上下文续写。
 
+对于使用 vLLM 推理引擎的 /v1/chat/completions 请求，客户端省略 return_token_ids 或将其设为 false 时，如果非流式 Chat 响应或当前流式帧中已有顶层 prompt_token_ids 或 choices[].token_ids，对应字段返回 null。原本缺失的字段保持缺失。
+
 **接口格式**
 
 请求类型：**POST**
