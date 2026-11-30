@@ -191,3 +191,17 @@ sudo sysctl -p
 ```
 
 K8s 部署时该字段覆盖引擎 Pod 的 `dshm` emptyDir `sizeLimit`；Docker 部署时覆盖容器 `--shm-size`。取值须带单位（如 `"512Gi"`），不能写成纯数字。
+
+## 开 PP 的 PD 分离不能降级为混部
+
+**问题描述**
+
+PD 分离在故障后退到混部，第一个 token 正常，后面的 token 是乱码。
+
+**原因分析**
+
+Decode 目前不支持流水线并行（PP），连接器要求 Decode 的 `pp_size` 为 1，Prefill 可以大于 1。混部由同一个实例同时做 Prefill 和 Decode：首个 token 由 Prefill 算出，结果正常；后续 token 走 Decode，落在 PP 上会变成乱码。
+
+**解决方案**
+
+Prefill 或 Decode 的 `pipeline_parallel_size` 大于 1 时，把 `motor_coordinator_config.scheduler_config.enable_pd_separation_fallback_to_hybrid` 设为 `false`。关闭后，没有可用的 P/D pair 时返回 503，不再降级为混部。
