@@ -27,11 +27,20 @@ grep -qE '^[[:space:]]*name_space[[:space:]]*=[[:space:]]*[^[:space:]#]+' "$CONF
 }
 
 NAMESPACE=$(grep -E '^[[:space:]]*name_space[[:space:]]*=' "$CONFIG" | head -1 | sed 's/.*=[[:space:]]*//; s/[[:space:]]*$//')
+SERVICE_NAME=$(grep -E '^[[:space:]]*service_name[[:space:]]*=' "$CONFIG" | head -1 | sed 's/.*=[[:space:]]*//; s/[[:space:]]*$//; s/[[:space:]]*#.*//')
 
-# Gracefully stop any existing log_monitor instance for this namespace only
-touch "stop_log_${NAMESPACE}"
+if [[ -n "$SERVICE_NAME" ]]; then
+    STOP_FILE="stop_log_${NAMESPACE}_${SERVICE_NAME}"
+    echo "Collecting logs for ${NAMESPACE}/${SERVICE_NAME}"
+else
+    STOP_FILE="stop_log_${NAMESPACE}"
+    echo "Collecting logs for namespace ${NAMESPACE}"
+fi
+
+# Stop the previous collector for this same scope, then start a new one.
+touch "$STOP_FILE"
 sleep 2
-rm -f "stop_log_${NAMESPACE}"
+rm -f "$STOP_FILE"
 
 setsid nohup python3 -u log_monitor.py > output.log 2>&1 </dev/null &
 

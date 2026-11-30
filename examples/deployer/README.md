@@ -114,6 +114,19 @@ KV Store、KV Conductor、MF Store 之前；`infer_service_set` 的动态 PVC �
 `output_yamls/` 可能残留上次部署或其他模式的文件。不要用 `kubectl apply -f output_yamls/`
 代替 `deploy.py`：这样不会更新 `motor-config` ConfigMap，还可能应用旧文件。
 
+### 同一 namespace 多服务（enable_multi_service）
+
+`infer_service_set` 模式下，`motor_deploy_config.enable_multi_service` 控制是否允许同一 namespace 并存多套服务，缺省 `false`（关闭）。
+
+- 关闭时，部署沿用历史命名：不加 `serviceN` 前缀，ConfigMap 为 `motor-config`，InferServiceSet 保留模板根名。
+  该 namespace 一旦已有存活服务（无论是无前缀的旧服务还是带编号的服务），再部署一套会直接报错。
+- 打开时，deployer 按 namespace 里仍存活的 InferServiceSet 自动分配 `service1`、`service2`……，
+  将标识前缀到 InferServiceSet 名并后缀到 ConfigMap / ServiceAccount / PVC，同时打上 `motor.mindie.io/service`、`motor.mindie.io/namespace` 归属标签。
+- 同一 namespace 内所有存活服务的开关必须一致，以当前存活的服务为准：若已有无前缀服务却以打开的开关部署，或已有带编号服务却以关闭的开关部署，都会直接报错。没有存活服务时可自由设置开关。
+- “存活”以 InferServiceSet 为准（它在任何卸载时都会被删除），不看 ConfigMap。因此手动 `kubectl delete` 掉 InferServiceSet 后残留的 `motor-config*` 既不会挡住重新部署，也不会把下一个编号顶高；正在 `Terminating` 的 InferServiceSet 也不计入。
+
+该开关只对 `infer_service_set` 生效；`multi_deployment`、`single_container`、`rbg` 始终使用固定的 `motor-config` 并只部署一套。
+
 ### RBG（RoleBasedGroup）模式
 
 本节以 RBG 适配代码、模板、云原生示例及部署 RBAC 已配套合入，且 deployer 镜像包含对应实现为前提。

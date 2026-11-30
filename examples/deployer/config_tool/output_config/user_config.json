@@ -10,7 +10,8 @@
     "image_name": "<请手动填写镜像名称，例如：mindie-motor-vllm:dev-26.1.0.B081-800I-A3-py311-Ubuntu24.04-lts-aarch64>",
     "job_id": "mindie-motor",
     "hardware_type": "800I_A3",
-    "weight_mount_path": "<请按实际情况填写模型权重文件的访问路径>"
+    "weight_mount_path": "<请按实际情况填写模型权重文件的访问路径>",
+    "enable_multi_service": false
   },
   "motor_controller_config": {},
   "motor_coordinator_config": {},

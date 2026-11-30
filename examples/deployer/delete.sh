@@ -123,9 +123,14 @@ sed -i '/^function set_kv_conductor_env()/,/^}/d' ./startup/roles/all_combine_in
 sed -i '/^function set_mf_store_env()/,/^}/d' ./startup/roles/mf_store.sh
 sed -i '/./,$!d' ./startup/common.sh
 
-# Kill the log_monitor background process for this namespace (if running). Log collection is
-# per namespace, so a single-service uninstall leaves it running for the remaining services.
-if [ -z "$SERVICE_NAME" ] && pkill -f "log_monitor:$NAMESPACE" 2>/dev/null; then
+# A collector titled log_monitor:<namespace>:<service> follows one service.
+# Uninstalling that service stops only its collector. Uninstalling the namespace
+# also matches those titles because the namespace title is their prefix.
+if [ -n "$SERVICE_NAME" ]; then
+    if pkill -f "log_monitor:${NAMESPACE}:${SERVICE_NAME}([^0-9]|$)" 2>/dev/null; then
+        echo "Stopped log_monitor for service '$SERVICE_NAME'."
+    fi
+elif pkill -f "log_monitor:${NAMESPACE}" 2>/dev/null; then
     echo "Stopped log_monitor for namespace '$NAMESPACE'."
 fi
 

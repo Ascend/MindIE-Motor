@@ -6,9 +6,19 @@
 
 ## 服务如何区分
 
-不需要新增配置字段。`job_id` 仍然是 namespace。每次执行 `deploy.py`，部署器读取该 namespace 里已经存在的序号，分配「最大号 + 1」。空 namespace 的第一套是 `service1`。配置里如果写了 `service_name`，部署器会忽略它。
+多套服务由 `motor_deploy_config.enable_multi_service` 控制，缺省 `false`（关闭）。`job_id` 仍然是 namespace。
 
-序号加在模板原名前，原名保留。默认模板的 InferServiceSet 名是 `vllm`，因此 Pod 形如：
+关闭时沿用原来的名字：不加 `serviceN` 前缀，ConfigMap 是 `motor-config`，InferServiceSet 保留模板根名（默认 `vllm`）。这个 namespace 里已经有一套存活服务时，再执行 `deploy.py` 会直接报错，不会覆盖，也不会再分出一套。
+
+打开时，部署器读取该 namespace 里仍存活的 InferServiceSet，分配「最大号 + 1」。空 namespace 的第一套是 `service1`。配置里如果写了 `service_name`，部署器会忽略它，序号只由部署器分配。
+
+同一 namespace 里存活服务的开关必须一致，以当前存活的那套为准：
+
+- 已经有一套不带 `serviceN` 的服务时，不能再打开开关部署另一套。
+- 已经有带编号的服务时，不能再关闭开关部署。要继续运维这套服务，配置里保持 `enable_multi_service` 为 `true`。
+- namespace 里没有存活服务时，开关可以开，也可以关。手动删除 InferServiceSet 之后留下的 `motor-config` 不算存活服务，不会拦住重新部署，也不会把下一个编号顶高。正在删除的 InferServiceSet 同样不算。
+
+序号只在开关打开时出现，加在模板原名前，原名保留。默认模板的 InferServiceSet 名是 `vllm`，因此 Pod 形如：
 
 | 角色 | Pod 名 |
 | --- | --- |
@@ -19,7 +29,7 @@
 
 同一 namespace 的第二套是 `service2-vllm-0-*`，第三套是 `service3-vllm-0-*`。另一个 namespace 从自己的 `service1` 重新开始。已经部署、名字里没有 `serviceN-` 的 Pod 不会被改名。
 
-每套服务还有自己的：
+开关打开时，每套服务还有自己的：
 
 | 对象 | 名称 |
 | --- | --- |
@@ -32,15 +42,16 @@
 
 ## 部署下一套
 
-以下命令在 K8s 管理节点、`examples/deployer` 目录执行。第一套已经在 `mindie-motor` 中就绪。
+以下命令在 K8s 管理节点、`examples/deployer` 目录执行。第一套已经在 `mindie-motor` 中就绪，并且是打开 `enable_multi_service` 部署的。第一套若是关态，不能在它旁边再拉一套，需要先卸载，再打开开关重新部署。
 
-1. 复制第一套的 `user_config.json` 到单独的目录，避免覆盖第一套正在使用的配置。`job_id` 保持为同一个 namespace。
+1. 复制第一套的 `user_config.json` 到单独的目录，避免覆盖第一套正在使用的配置。`job_id` 保持为同一个 namespace，`enable_multi_service` 保持为 `true`。
 
 2. 为第二套填写三个互不相同的 NodePort。NodePort 在整个集群内不能重复，范围是 30000–32767。三个字段必须一起写；都不写时沿用模板端口 `31015`、`31017`、`31027`，第二套会和第一套冲突。
 
     ```json
     "motor_deploy_config": {
       "job_id": "mindie-motor",
+      "enable_multi_service": true,
       "coordinator_infer_node_port": 31025,
       "coordinator_obs_node_port": 31037,
       "controller_observability_node_port": 31047
@@ -123,6 +134,6 @@ bash delete.sh mindie-motor
 ## 使用限制
 
 - `serviceN` 只区分同一 namespace 里的部署对象，不代替 Kubernetes 的权限、配额或网络隔离。
-- `show_log.sh` 按 namespace 收集日志。同 namespace 多套服务的日志会写到同一次采集目录。
+- `show_log.sh` 读取 `log_collect/log_config.ini`。`service_name` 留空时收集该 namespace 的全部服务；写成 `service2` 时只收集这一套。按编号收集时，这套服务必须是打开开关部署的，因为只有这时 Pod 上才有 `motor.mindie.io/service` 标签。
 - `python3 deploy.py --update_scaling_policy` 要求该 namespace 里只有一个 InferServiceSet。多于一个时命令报错退出，不会选择其中一套修改。
 - 两个部署同时对同一个空 namespace 执行时，可能读到同一个序号。请等前一次部署完成后再启动下一次。

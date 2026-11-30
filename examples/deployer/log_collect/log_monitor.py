@@ -53,6 +53,8 @@ class PullOutcome(Enum):
 # For ease of reading, you are advised to set the log file size to no more than 100 MB
 # and the number of backup log files to no more than 1000.
 g_name_space = ""
+g_service_name = ""
+_SERVICE_LABEL = "motor.mindie.io/service"
 g_target_log = "./log/"
 g_max_log_size = 10000000
 g_backup_count = 10
@@ -73,6 +75,28 @@ def log_i(msg: str) -> None:
 
 def log_w(msg: str) -> None:
     logger_monitor.warning(msg)
+
+
+def pod_list_command(kubectl: str, namespace: str, service_name: str = "") -> list[str]:
+    """kubectl argv for the pods whose logs this monitor should follow."""
+    command = [kubectl, "get", "pods", "-n", namespace]
+    if service_name:
+        command.extend(["-l", f"{_SERVICE_LABEL}={service_name}"])
+    command.extend(["-o", "wide"])
+    return command
+
+
+def monitor_process_title(namespace: str, service_name: str = "") -> str:
+    """Process title delete.sh matches. A service suffix does not match another service."""
+    if service_name:
+        return f"log_monitor:{namespace}:{service_name}"
+    return f"log_monitor:{namespace}"
+
+
+def stop_file_name(namespace: str, service_name: str = "") -> str:
+    if service_name:
+        return f"stop_log_{namespace}_{service_name}"
+    return f"stop_log_{namespace}"
 
 
 def log_e(msg: str) -> None:
@@ -238,7 +262,7 @@ class LogMonitor:
         try:
             with (
                 subprocess.Popen(
-                    [self.cmd_kubectl, 'get', 'pods', '-n', g_name_space, '-o', 'wide'],
+                    pod_list_command(self.cmd_kubectl, g_name_space, g_service_name),
                     stdout=subprocess.PIPE,
                 ) as kubectl_cmd,
                 subprocess.Popen(
@@ -511,7 +535,7 @@ class LogMonitor:
             return
 
         # 2、Check whether the stop file for detecting exit exists.
-        stop_file = f"stop_log_{g_name_space}"
+        stop_file = stop_file_name(g_name_space, g_service_name)
         threading.Thread(target=self.monitor_stop, args=(stop_file,), name="thread-monitor", daemon=True).start()
 
         # 3、Start collect log loop with idle timeout.
@@ -545,7 +569,7 @@ def read_config(config_file: str) -> None:
     Read and apply the contents of the configuration file.
     :param config_file: Path to the configuration file
     """
-    global g_name_space, g_target_log, g_max_log_size, g_backup_count
+    global g_name_space, g_service_name, g_target_log, g_max_log_size, g_backup_count
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
     cfg_path = os.path.normpath(config_file if os.path.isabs(config_file) else os.path.join(script_dir, config_file))
@@ -577,6 +601,7 @@ def read_config(config_file: str) -> None:
         sys.exit(1)
 
     g_name_space = (config[log_section].get("name_space", g_name_space) or "").strip()
+    g_service_name = (config[log_section].get("service_name", "") or "").strip()
     out_raw = (config[log_section].get("out_path", g_target_log) or "").strip() or g_target_log
     if os.path.isabs(out_raw):
         out_base = os.path.normpath(out_raw)
@@ -595,12 +620,14 @@ def read_config(config_file: str) -> None:
     log_i(f"Read configuration: [{log_section}] succeeded. Pod logs directory (absolute): {g_target_log}")
 
 
-def _set_process_title(namespace: str) -> None:
-    """Set the process title to ``log_monitor:<namespace>`` so ``delete.sh``
-    can locate and kill the collector by namespace.  Falls back to a PID file
-    if the ``setproctitle`` package is not installed.
+def _set_process_title(namespace: str, service_name: str = "") -> None:
+    """Set the process title so ``delete.sh`` can stop this collector.
+
+    ``log_monitor:<namespace>`` is the whole namespace. ``log_monitor:<namespace>:<service>``
+    is one service, and uninstalling that service does not match the other.
+    Falls back to a PID file if ``setproctitle`` is not installed.
     """
-    title = f"log_monitor:{namespace}"
+    title = monitor_process_title(namespace, service_name)
     try:
         import setproctitle  # type: ignore[import-untyped]
 
@@ -608,10 +635,10 @@ def _set_process_title(namespace: str) -> None:
         return
     except ImportError:
         pass
-    # Fallback: write PID file for delete.sh
+    suffix = namespace if not service_name else f"{namespace}_{service_name}"
     pid_file = os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
-        f".log_monitor_{namespace}.pid",
+        f".log_monitor_{suffix}.pid",
     )
     with open(pid_file, "w", encoding="utf-8") as f:
         f.write(str(os.getpid()))
@@ -619,6 +646,11 @@ def _set_process_title(namespace: str) -> None:
 
 if __name__ == "__main__":
     read_config("log_config.ini")
-    _set_process_title(g_name_space)
-    log_i(f"Use the command [touch {os.getcwd()}/stop_log_{g_name_space}] to stop the background process.")
+    _set_process_title(g_name_space, g_service_name)
+    log_i(
+        f"Use the command [touch {os.getcwd()}/{stop_file_name(g_name_space, g_service_name)}] "
+        "to stop the background process."
+    )
+    if g_service_name:
+        log_i(f"Collecting logs for service {g_service_name} in namespace {g_name_space}.")
     LogMonitor().do()

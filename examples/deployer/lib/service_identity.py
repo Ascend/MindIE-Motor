@@ -10,10 +10,17 @@
 
 """Service identity: (namespace, serviceN) identifies one complete Motor service.
 
-On the default ``infer_service_set`` mode the deployer assigns ``service1``, ``service2``,
-... from the pods and ConfigMaps already in that namespace. The number is one more than
-the highest one still present there, and each namespace has its own sequence. There is
-no ``user_config`` field for it.
+Numbering is gated by ``motor_deploy_config.enable_multi_service`` (default off). With it
+on, the ``infer_service_set`` mode assigns ``service1``, ``service2``, ... from the
+InferServiceSets already live in that namespace: the number is one more than the highest
+one still present there, and each namespace has its own sequence. With it off the deployer
+keeps the historical un-prefixed names and refuses a second service in the namespace, the
+same as before multi-service existed. All services alive in one namespace must agree on
+the switch; a later deploy whose switch disagrees with the living one is rejected.
+
+"Live" is read from the InferServiceSet, not the ConfigMap: the set is removed by any
+teardown, while a ConfigMap left behind by a manual ``kubectl delete`` must not block a
+redeploy or push the next number higher.
 
 The identity is prefixed onto the InferServiceSet name, which is where every CRD-derived
 Pod and Service name comes from. The template root (``vllm``, or whatever the template
@@ -66,6 +73,12 @@ _SERVICE_PREFIX = "service"
 # service1, service12. A trailing hyphen starts the CRD's instance index, not another number.
 _SERVICE_NUMBER = re.compile(rf"(?:^|-){_SERVICE_PREFIX}([1-9][0-9]*)(?:-|$)")
 
+# A deployed service is one live InferServiceSet. It is applied at deploy time and removed by
+# any teardown (cascade delete or delete.sh), unlike the ConfigMap, which outlives a manual
+# ``kubectl delete`` of the set. Detecting services by it keeps orphan ConfigMaps from
+# blocking a redeploy or inflating the next number.
+_INFER_RESOURCE = "inferservicesets.mindcluster.huawei.com"
+
 g_service_name = ""
 g_service_namespace = ""
 
@@ -75,6 +88,16 @@ def _namespace_of(deploy_config) -> str:
     if isinstance(namespace, str) and namespace.strip():
         return namespace.strip()
     return "mindie-motor"
+
+
+def _multi_service_enabled(deploy_config) -> bool:
+    """Whether this deploy opts into per-namespace numbering (default off)."""
+    value = deploy_config.get(C.CONFIG_ENABLE_MULTI_SERVICE, False)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes", "on")
+    return bool(value)
 
 
 def _missing_namespace(exc: BaseException) -> bool:
@@ -95,46 +118,80 @@ def _kubectl_text(*args: str) -> str:
     return run_cmd_get_output(["kubectl", *args], timeout=30)
 
 
-def _used_numbers(namespace: str) -> set[int]:
-    """Highest assigned numbers still present in this namespace.
+def _live_infer_service_sets(namespace: str) -> list[tuple[str, str]]:
+    """``(name, service-label)`` of the InferServiceSets still live in this namespace.
 
-    Pods carry the number in the name (``service2-vllm-0-controller-...``) and on
-    ``motor.mindie.io/service``. The ConfigMap ``motor-config-service2`` is created
-    with the deploy, so a second launch started before the pods are Ready still
-    sees the first service.
+    Numbered services carry the number on ``motor.mindie.io/service`` and in the set name
+    (``service2-vllm``); an un-prefixed one has neither. Sets with a ``deletionTimestamp``
+    are already tearing down, so they do not count as present.
     """
+    try:
+        raw = _kubectl_text(
+            "get",
+            _INFER_RESOURCE,
+            "-n",
+            namespace,
+            "--no-headers",
+            "-o",
+            r"custom-columns=NAME:.metadata.name,SVC:.metadata.labels.motor\.mindie\.io/service,"
+            r"DEL:.metadata.deletionTimestamp",
+        )
+    except RuntimeError as exc:
+        if _missing_namespace(exc):
+            return []
+        raise
+    sets: list[tuple[str, str]] = []
+    for line in raw.splitlines():
+        columns = line.split()
+        if not columns:
+            continue
+        name = columns[0]
+        label = columns[1] if len(columns) > 1 else "<none>"
+        deletion = columns[2] if len(columns) > 2 else "<none>"
+        if deletion != "<none>":
+            continue
+        sets.append((name, label))
+    return sets
+
+
+def _used_numbers(namespace: str) -> set[int]:
+    """Service numbers still assigned to a live InferServiceSet in this namespace."""
     used: set[int] = set()
-    try:
-        pods = _kubectl_text(
-            "get",
-            "pods",
-            "-n",
-            namespace,
-            "--no-headers",
-            "-o",
-            r"custom-columns=NAME:.metadata.name,SVC:.metadata.labels.motor\.mindie\.io/service",
-        )
-    except RuntimeError as exc:
-        if _missing_namespace(exc):
-            return used
-        raise
-    _collect_numbers(pods, used)
-    try:
-        configmaps = _kubectl_text(
-            "get",
-            "configmaps",
-            "-n",
-            namespace,
-            "--no-headers",
-            "-o",
-            "custom-columns=NAME:.metadata.name",
-        )
-    except RuntimeError as exc:
-        if _missing_namespace(exc):
-            return used
-        raise
-    _collect_numbers(configmaps, used)
+    for name, label in _live_infer_service_sets(namespace):
+        _collect_numbers(label, used)
+        _collect_numbers(name, used)
     return used
+
+
+def _plain_service_present(namespace: str) -> bool:
+    """Whether an un-prefixed (switch-off) service is live in this namespace.
+
+    Its InferServiceSet carries no service identity label, which is what sets it apart from a
+    numbered one.
+    """
+    return any(label == "<none>" for _name, label in _live_infer_service_sets(namespace))
+
+
+def _reject_inconsistent_switch(namespace: str, multi: bool) -> None:
+    """Keep every service in one namespace on the same switch, the living one deciding.
+
+    Off and already occupied means a second service is refused outright, which is the
+    pre-multi-service rule. On but sitting next to an un-prefixed service is the mixed case.
+    """
+    if multi:
+        if _plain_service_present(namespace):
+            raise ValueError(
+                f"namespace {namespace} already runs a service with enable_multi_service off; "
+                f"a multi-service deploy cannot join it. Keep the switch consistent or remove that service first."
+            )
+        return
+    numbered = _used_numbers(namespace)
+    if numbered or _plain_service_present(namespace):
+        existing = ", ".join(_identity_name(number, namespace) for number in sorted(numbered)) or "a service"
+        raise ValueError(
+            f"namespace {namespace} already has {existing}; enable_multi_service is off, "
+            f"so deploying another service here is not allowed."
+        )
 
 
 def _identity_name(number: int, namespace: str) -> str:
@@ -176,6 +233,12 @@ def set_identity(user_config, deploy_mode=None, reuse_existing=False):
         deploy_config = {}
     g_service_namespace = _namespace_of(deploy_config)
     if _deploy_mode(deploy_config, deploy_mode) != C.DEPLOY_MODE_INFER_SERVICE_SET:
+        g_service_name = ""
+        return g_service_name
+    multi = _multi_service_enabled(deploy_config)
+    if not reuse_existing:
+        _reject_inconsistent_switch(g_service_namespace, multi)
+    if not multi:
         g_service_name = ""
         return g_service_name
     if deploy_config.get("service_name") not in (None, ""):
@@ -256,12 +319,11 @@ def validate(user_config, deploy_mode=None, reuse_existing=False) -> None:
     deploy_config = (user_config or {}).get(C.MOTOR_DEPLOY_CONFIG, {})
     if not isinstance(deploy_config, dict):
         deploy_config = {}
-    service = set_identity(user_config, deploy_mode, reuse_existing)
-    if not service:
-        return
+    set_identity(user_config, deploy_mode, reuse_existing)
 
-    # The inference entry may already be renamed per tenant. The CRD expands it into
-    # "{entry}-{set}-0-coordinator", and the set keeps the template root (vllm).
+    # These checks do not depend on a service number. The switch defaults off and then
+    # set_identity returns no identity, so they must still run on that path. The CRD
+    # expands the inference entry into "{entry}-{set}-0-coordinator".
     from lib.utils import get_coordinator_service_name  # pylint: disable=cyclic-import
 
     entry_name = f"{get_coordinator_service_name(deploy_config)}-{infer_set_name('vllm')}-0-{C.COORDINATOR}"

@@ -399,8 +399,24 @@ class _DeployActionsMixin:  # pylint: disable=no-member,attribute-defined-outsid
         threading.Thread(target=_run, daemon=True).start()
         self._log_running = True  # optimistic; _run sets to False on real failure
 
+    def _log_collect_scope(self) -> tuple[str, str]:
+        """Namespace and optional service_name currently written in log_config.ini."""
+        namespace = self.namespace
+        service_name = ""
+        ini_path = os.path.join(self.deployer_dir, "log_collect", "log_config.ini")
+        parser = configparser.ConfigParser()
+        try:
+            parser.read(ini_path)
+            namespace = (parser.get("LogSetting", "name_space", fallback=namespace) or namespace).strip() or namespace
+            service_name = (parser.get("LogSetting", "service_name", fallback="") or "").strip()
+        except (configparser.Error, OSError):
+            return namespace, ""
+        return namespace, service_name
+
     def _stop_log_collection(self) -> None:
-        stop_file = os.path.join(self.deployer_dir, "log_collect", f"stop_log_{self.namespace}")
+        namespace, service_name = self._log_collect_scope()
+        stop_name = f"stop_log_{namespace}_{service_name}" if service_name else f"stop_log_{namespace}"
+        stop_file = os.path.join(self.deployer_dir, "log_collect", stop_name)
         try:
             with open(stop_file, 'w', encoding='utf-8') as f:
                 f.write('stop')
