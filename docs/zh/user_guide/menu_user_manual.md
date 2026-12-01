@@ -3,28 +3,28 @@
 - [MindIE Motor简介](../architecture.md)
 - [基础环境准备](./environment_preparation.md)
 - [准备MindIE Motor镜像](./maintenance/build_motor_image_from_vllm_ascend.md)
-- [服务化部署]()
+- **服务化部署**
   - [部署方式说明](./deployment/README.md)
-  - [K8s部署]()
+  - **K8s部署**
     - [PD混部服务部署（基于vLLM推理引擎）](./deployment/k8s/pd_aggregation_deployment.md)
     - [PD分离服务部署（基于vLLM推理引擎）](./deployment/README.md#k8s-pd-disaggregation)
     - [PD分离服务部署（基于SGLang推理引擎）](./deployment/README.md#k8s-pd-disaggregation-sglang)
-  - [Docker部署]()
+  - **Docker部署**
     - [基于Docker的单容器服务部署](./deployment/docker/single_container.md)
     - [基于Docker的多容器PD分离服务部署](./deployment/docker/host/pd_disaggregation_deployment.md)
     - [基于Docker的多容器PD混部服务部署](./deployment/docker/host/pd_aggregation_deployment.md)
     - [基于云平台的PD分离服务部署](./deployment/docker/container/pd_disaggregation_deployment.md)
     - [基于云平台的PD混部服务部署](./deployment/docker/container/pd_aggregation_deployment.md)
-  - [Slurm部署]()
+  - **Slurm部署**
     - [环境准备](./deployment/slurm/environment_preparation.md)
     - [服务部署](./deployment/slurm/service_deployment.md)
   - [Coordinator独立部署](./deployment/standalone.md)
   - [Deployer部署配置参考](./deployment/k8s/README.md)
-  - [配置参数说明]()
+  - **配置参数说明**
     - [user_config.json配置文件参考](./configuration/config_reference.md)
     - [热更新配置项说明](./configuration/update_config_whitelist.md)
 - [支持对接的推理引擎](./supported_inference_engines.md)
-- [特性说明]()
+- **特性说明**
   - [特性支持列表](./features/supported_features.md)
   - 推理与调度
     - [PD 分离](./features/inference_scheduling/pd_disaggregation.md)
@@ -55,21 +55,22 @@
     - [Tracing 能力部署](./features/maintenance_testing_security/tracing.md)
     - [数据混淆推理](./features/maintenance_testing_security/data_obfuscation.md)
   - [vLLM部署脚本转换工具](../../../model_configs/vllm/models/README.md)
-- [API参考]()
+- **API参考**
   - [接口说明](./api/README.md)
   - [用户侧接口](./api/service_interfaces.md)
   - [管理接口](./api/management_interfaces.md)
   - [指标接口](./api/metrics_interfaces.md)
   - [服务运行状态观测接口](./api/observability_interface.md)
-- [集群维护]()
+- **集群维护**
   - [常用维护](./maintenance/maintenance_tips.md)
   - [日志与诊断文件目录](./maintenance/log_directory.md)
   - [故障案例](./maintenance/solutions_to_common_problems.md)
-- [集群管理组件]()
+- **集群管理组件**
   - [Controller](../developer_guide/components/controller.md)
   - [Coordinator](../developer_guide/components/coordinator.md)
   - [Node Manager](../developer_guide/components/node_manager.md)
-- [错误码参考]()
+  - [Metrics 运维指南](./components/metrics.md)
+- **错误码参考**
   - [使用说明](./error_code/usage_instruction.md)
   - [错误码参考](./error_code/error_code_reference.md)
 - [通信矩阵](./communication_matrix_motor.md)

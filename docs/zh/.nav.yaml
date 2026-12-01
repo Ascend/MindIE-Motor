@@ -77,6 +77,8 @@ nav:
           - 日志与诊断文件目录: user_guide/maintenance/log_directory.md
           - 使用 LiteLLM 代理对接 Motor: user_guide/maintenance/litellm_proxy_usage.md
           - 故障案例排查: user_guide/maintenance/solutions_to_common_problems.md
+      - 组件指南:
+          - Metrics 运维指南: user_guide/components/metrics.md
       - API 参考:
           - 接口说明: user_guide/api/README.md
           - 服务接口: user_guide/api/service_interfaces.md
