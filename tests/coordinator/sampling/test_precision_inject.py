@@ -272,3 +272,45 @@ class TestProjectLogprobsForClient:
 
         assert project_logprobs_for_client(body, metadata=metadata)
         assert list(body["choices"][0]["logprobs"]["top_logprobs"][0]) == ["token_id:1", "token_id:2"]
+
+
+@pytest.mark.parametrize("bad_width", [True, False, -1, 0, 1.5, "7", None])
+def test_chat_invalid_width_uses_sampling_width_without_changing_messages(bad_width: object) -> None:
+    """Invalid top-k widths must not override the sampling count or request payload."""
+    messages = [{"role": "user", "content": "sample input"}]
+    request = {"messages": messages, "logprobs": True, "top_logprobs": bad_width, "stream": True}
+
+    metadata = inject_logprobs(request, _cfg(3))
+
+    assert metadata == LogprobsRequestMetadata(True, True, 0, 3)
+    assert request["messages"] == [{"role": "user", "content": "sample input"}]
+    assert request["stream"] is True
+    assert request["top_logprobs"] == 3
+    assert request["return_tokens_as_token_ids"] is True
+
+
+@pytest.mark.parametrize("metadata", [None, LogprobsRequestMetadata(False, True, 3, 3)])
+def test_projection_without_expansion_preserves_response(metadata: LogprobsRequestMetadata | None) -> None:
+    body = {"choices": [{"text": "result", "logprobs": {"top_logprobs": [{"token_id:1": -0.1}]}}]}
+    original = {"choices": [{"text": "result", "logprobs": {"top_logprobs": [{"token_id:1": -0.1}]}}]}
+
+    assert not project_logprobs_for_client(body, metadata=metadata)
+    assert body == original
+
+
+@pytest.mark.parametrize("is_chat", [True, False])
+def test_projection_skips_incomplete_choices_and_keeps_short_candidates(is_chat: bool) -> None:
+    """An incomplete choice must not prevent later choices from being projected."""
+    candidates = [{"token": "token_id:1", "logprob": -0.1}, {"token": "token_id:2", "logprob": -0.2}]
+    if is_chat:
+        logprobs = {"content": [None, {}, {"top_logprobs": candidates}, {"top_logprobs": []}]}
+    else:
+        logprobs = {"top_logprobs": [None, {}, {"token_id:1": -0.1, "token_id:2": -0.2}]}
+    body = {"choices": [None, {}, {"logprobs": None}, {"logprobs": logprobs}]}
+    metadata = LogprobsRequestMetadata(is_chat, True, 1, 2)
+
+    assert project_logprobs_for_client(body, metadata=metadata)
+    if is_chat:
+        assert logprobs["content"] == [None, {}, {"top_logprobs": candidates[:1]}, {"top_logprobs": []}]
+    else:
+        assert logprobs["top_logprobs"] == [None, {}, {"token_id:1": -0.1}]

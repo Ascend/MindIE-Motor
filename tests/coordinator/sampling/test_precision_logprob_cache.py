@@ -454,3 +454,84 @@ def test_completion_top_logprobs_unparseable_keys_dropped() -> None:
     update_logprob_cache(request_info, chunk, logprobs_count=5)
     # Sampled token (7) must be present; decoded-string candidates dropped.
     assert request_info["cached_topk_logprobs"] == [{7: -0.4}]
+
+
+def test_chat_malformed_candidates_do_not_discard_sampled_token() -> None:
+    request_info = {"cached_output_token_ids": [8]}
+    chunk = {
+        "choices": [
+            {
+                "logprobs": {
+                    "content": [
+                        {
+                            "logprob": -0.25,
+                            "top_logprobs": [
+                                None,
+                                {},
+                                {"token": 9, "logprob": -0.5},
+                                {"token": "token_id:9", "logprob": None},
+                                {"token": "token_id:10", "logprob": -0.75},
+                            ],
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+
+    update_logprob_cache(request_info, chunk, logprobs_count=3)
+
+    assert request_info["cached_logprobs"] == [-0.25]
+    assert request_info["cached_topk_logprobs"] == [{8: -0.25, 10: -0.75}]
+
+
+def test_chat_incomplete_entries_do_not_invent_token_alignment() -> None:
+    request_info = {"cached_output_token_ids": [8, 9, 10]}
+    chunk = {"choices": [{"logprobs": {"content": [None, {}, {"logprob": -0.25}]}}]}
+
+    update_logprob_cache(request_info, chunk, logprobs_count=1)
+
+    assert request_info["cached_logprobs"] == [-0.25]
+    assert request_info["cached_topk_logprobs"] == [{10: -0.25}]
+
+
+def test_completion_truncated_candidates_preserve_each_sampled_position() -> None:
+    """Missing top-k entries at the tail must retain top-1 values across chunks."""
+    request_info = {"cached_output_token_ids": [8, 9]}
+    chunk = {
+        "choices": [
+            {
+                "logprobs": {
+                    "token_logprobs": [-0.25, -0.5],
+                    "top_logprobs": [{"token_id:10": -0.75, "token_id:11": None}],
+                }
+            }
+        ]
+    }
+    update_logprob_cache(request_info, chunk, logprobs_count=3)
+    request_info["cached_output_token_ids"].append(12)
+    update_logprob_cache(
+        request_info,
+        {
+            "choices": [
+                {
+                    "logprobs": {
+                        "token_logprobs": [-1.0],
+                        "top_logprobs": [None],
+                    }
+                }
+            ]
+        },
+        logprobs_count=3,
+    )
+
+    assert request_info["cached_logprobs"] == [-0.25, -0.5, -1.0]
+    assert request_info["cached_topk_logprobs"] == [{8: -0.25, 10: -0.75}, {9: -0.5}, {12: -1.0}]
+
+
+def test_invalid_first_choice_keeps_existing_cache_unchanged() -> None:
+    request_info = {"cached_output_token_ids": [8], "cached_logprobs": [-0.25]}
+
+    update_logprob_cache(request_info, {"choices": [None]}, logprobs_count=1)
+
+    assert request_info == {"cached_output_token_ids": [8], "cached_logprobs": [-0.25]}

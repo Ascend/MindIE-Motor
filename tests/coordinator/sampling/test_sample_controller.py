@@ -84,3 +84,17 @@ async def test_shutdown_cancels_and_drains_background_checks() -> None:
 
     assert cancelled.is_set()
     assert not controller._background_tasks
+
+
+@pytest.mark.asyncio
+async def test_sampling_interval_boundary_and_decode_isolation() -> None:
+    """The interval includes its boundary and a denied request must not move it."""
+    controller = SampleController(PrecisionDetectionConfig(interval_seconds=30.0), MagicMock())
+
+    assert await controller.claim_sample(7, 100.0)
+    assert not await controller.claim_sample(7, 129.999)
+    assert await controller.claim_sample(8, 129.999)
+    assert await controller.claim_sample(7, 130.0)
+    assert not await controller.claim_sample(7, 130.0)
+    assert not await controller.claim_sample(8, 130.0)
+    assert await controller.claim_sample(7, 161.0)

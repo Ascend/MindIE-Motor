@@ -102,3 +102,55 @@ def test_build_decode_sample_no_topk_no_warning() -> None:
     )
     assert not sample.topk_logprobs
     assert sample.output_token_ids == [201, 202]
+
+
+def test_empty_samples_have_independent_defaults() -> None:
+    first = build_decode_sample(None, 2, {}, "empty-1")
+    second = build_decode_sample(None, 2, {}, "empty-2")
+
+    assert first.p_instance_id is None
+    assert first.d_instance_id == 2
+    assert first.req_id == "empty-1"
+    assert first.prompt_token_ids == first.output_token_ids == first.logprobs == first.topk_logprobs == []
+    assert first.trace_headers == {}
+    assert first.extra == {"model": ""}
+    assert json.loads(first.output_structure) == {"type": "stream_text", "chunks": 0, "length": 0}
+    first.prompt_token_ids.append(98)
+    first.output_token_ids.append(99)
+    first.logprobs.append(-0.25)
+    first.topk_logprobs.append({99: -0.25})
+    first.trace_headers["traceparent"] = "sample-trace"
+    first.extra["model"] = "changed"
+    assert second.prompt_token_ids == []
+    assert second.output_token_ids == []
+    assert second.logprobs == []
+    assert second.topk_logprobs == []
+    assert second.trace_headers == {}
+    assert second.extra == {"model": ""}
+
+
+def test_sample_preserves_routing_trace_and_unicode_output_shape() -> None:
+    trace_headers = {"traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"}
+    sample = build_decode_sample(
+        1,
+        2,
+        {
+            "cached_prompt_token_ids": [3],
+            "cached_output_token_ids": [4, 5],
+            "cached_logprobs": [-0.25, -0.5],
+            "cached_output_text_chunks": ["你好", "🌍"],
+        },
+        "sample-1",
+        model="test-model",
+        d_infer_base_url="http://localhost:8080",
+        trace_headers=trace_headers,
+        request_structure='{"type":"chat"}',
+    )
+
+    assert sample.prompt_token_ids == [3]
+    assert sample.output_token_ids == [4, 5]
+    assert sample.logprobs == [-0.25, -0.5]
+    assert sample.extra == {"model": "test-model", "d_infer_base_url": "http://localhost:8080"}
+    assert sample.trace_headers == {"traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"}
+    assert sample.request_structure == '{"type":"chat"}'
+    assert json.loads(sample.output_structure) == {"type": "stream_text", "chunks": 2, "length": 3}
