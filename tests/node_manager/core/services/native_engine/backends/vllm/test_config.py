@@ -10,12 +10,13 @@
 
 
 import json
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from motor.config.endpoint import DeployConfig, EndpointConfig, EngineConfig, ModelConfig, ParallelConfig
-from motor.node_manager.core.services.native_engine.backends.vllm.config import VLLMConfig
+from motor.node_manager.core.services.native_engine.backends.vllm.config import VLLMConfig, _supports_enable_scale_out
 
 MODULE = "motor.node_manager.core.services.native_engine.backends.vllm.config"
 
@@ -452,18 +453,18 @@ def test_access_log_endpoints_dash_style_user_override_wins():
 
 
 @pytest.mark.parametrize(
-    "role, render_enabled, supported, explicit, expected",
+    "role, render_enabled, frontend_module, explicit, expected",
     [
-        ("prefill", True, True, None, True),
-        ("decode", True, True, None, True),
-        ("union", True, True, None, True),
-        ("prefill", False, True, None, False),
-        ("prefill", True, False, None, False),
-        ("prefill", True, True, False, False),
+        ("prefill", True, "common", None, True),
+        ("decode", True, "launchers", None, True),
+        ("union", True, "common", None, True),
+        ("prefill", False, "common", None, False),
+        ("prefill", True, None, None, False),
+        ("prefill", True, "common", False, False),
     ],
 )
-def test_scale_out_gate(role, render_enabled, supported, explicit, expected):
-    """The final CLI follows Render intent, role, capability, and user override."""
+def test_scale_out_gate(role, render_enabled, frontend_module, explicit, expected):
+    """The final CLI follows Render intent, vLLM module layout, and user override."""
     endpoint_config = _make_endpoint_config(render_enabled=render_enabled)
     endpoint_config.role = role
     if explicit is not None:
@@ -471,10 +472,19 @@ def test_scale_out_gate(role, render_enabled, supported, explicit, expected):
     if role != "union":
         _set_min_kv_transfer_config(endpoint_config)
 
-    with patch(f"{MODULE}._supports_enable_scale_out", return_value=supported):
-        config = VLLMConfig(endpoint_config=endpoint_config)
-        config.initialize()
-        cli_args = config.get_cli_args()
+    def import_frontend(name):
+        if name != f"vllm.entrypoints.{frontend_module}.cli_args":
+            raise ImportError(name)
+        return SimpleNamespace(BaseFrontendArgs=SimpleNamespace(__annotations__={"enable_scale_out": bool}))
+
+    _supports_enable_scale_out.cache_clear()
+    try:
+        with patch(f"{MODULE}.importlib.import_module", side_effect=import_frontend):
+            config = VLLMConfig(endpoint_config=endpoint_config)
+            config.initialize()
+            cli_args = config.get_cli_args()
+    finally:
+        _supports_enable_scale_out.cache_clear()
 
     assert ("--enable-scale-out" in cli_args) is expected
 

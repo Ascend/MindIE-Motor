@@ -33,12 +33,15 @@ DEFAULT_ACCESS_LOG_EXCLUDED_ENDPOINTS = (
 @lru_cache(maxsize=1)
 def _supports_enable_scale_out() -> bool:
     """Return whether the installed vLLM exposes the scale-out CLI gate."""
-    try:
-        module = importlib.import_module("vllm.entrypoints.launchers.cli_args")
-        frontend_args = getattr(module, "BaseFrontendArgs")
-    except (ImportError, AttributeError):
-        return False
-    return "enable_scale_out" in getattr(frontend_args, "__annotations__", {})
+    for module_name in ("vllm.entrypoints.common.cli_args", "vllm.entrypoints.launchers.cli_args"):
+        try:
+            module = importlib.import_module(module_name)
+            frontend_args = getattr(module, "BaseFrontendArgs")
+        except (ImportError, AttributeError):
+            continue
+        if "enable_scale_out" in getattr(frontend_args, "__annotations__", {}):
+            return True
+    return False
 
 
 def _add_argument_to_list(arg_list: list, key: str, value: Any):
