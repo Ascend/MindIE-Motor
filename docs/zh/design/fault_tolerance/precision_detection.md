@@ -4,6 +4,9 @@
 
 Motor 集成 vLLM-Ascend Runtime Guard 的异常计数，并把 Decode 侧的新增结果透传为精度异常告警。检测器是否命中由引擎决定。Motor 读取 `/metrics` 上的计数，确认增加后上报 `alarm_id=0xFC001009`。
 
+> [!WARNING]
+> 当前精度异常检测可能存在误检和漏检，检测结果仅作为排查线索：告警不代表已确认精度异常，未告警也不代表没有精度异常。因此，当前不推荐开启 Controller 的精度异常自动恢复，建议保持 `motor_controller_config.precision_auto_recovery_enabled=false`，结合业务输出和日志人工确认后再处置，避免误检导致正常 Decode 实例被自动终止。
+
 | 项 | 说明 |
 |----|------|
 | 用户指南 | [精度检测功能](../../user_guide/features/maintenance_testing_security/precision_detection.md) |
@@ -36,7 +39,7 @@ Decode 引擎 Runtime Guard
 
 活动告警不重复抬起。当前各 endpoint 连续无新增达到 `precision_clear_threshold`（默认 10）后，用原 MOI 上报清除。已知 endpoint 从抓取名单消失时，不把该实例记为正常。
 
-`precision_auto_recovery_enabled` 默认关闭。打开后，Controller 终止告警中的 Decode 实例；终止成功则清除告警，并通知 Coordinator 删除活动状态。
+`precision_auto_recovery_enabled` 默认关闭。由于当前检测可能存在误检和漏检，不推荐开启，建议保持 `false`，收到告警后人工确认再处置。若开启，Controller 会终止告警中的 Decode 实例；误检可能导致正常实例被终止。终止成功则清除告警，并通知 Coordinator 删除活动状态。
 
 **清除**
 

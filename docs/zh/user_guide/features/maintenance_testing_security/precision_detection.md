@@ -4,6 +4,9 @@
 
 精度检测用于发现 Decode 推理过程中的运行时异常，并把结果上报为精度异常告警。检测由 vLLM-Ascend Runtime Guard 完成。Motor 不实现检测算法，也不修改用户请求。Coordinator 读取 Decode endpoint 的 `/metrics`，计数增加后透传上报 `Precision Anomaly Alarm`，告警 ID 为 `0xFC001009`。
 
+> [!WARNING]
+> 当前精度异常检测可能存在误检和漏检，检测结果仅作为排查线索：告警不代表已确认精度异常，未告警也不代表没有精度异常。因此，当前不推荐开启 Controller 的精度异常自动恢复，建议保持 `motor_controller_config.precision_auto_recovery_enabled=false`，结合业务输出和日志人工确认后再处置，避免误检导致正常 Decode 实例被自动终止。
+
 本特性没有单独的总开关。三种检测器默认都是关闭的，需要在 Decode 引擎配置里按名称打开。Coordinator 启动时读取同一份配置，至少一个 Decode 检测器开启时才处理 Runtime Guard 指标；全部关闭或未配置时不处理。普通指标采集不受影响。
 
 ### 工作原理
@@ -25,7 +28,7 @@ Prefill 可以带同一份检测器配置。本特性只消费 Decode 的计数�
 | 部署场景 | 经过 Coordinator 管理的 Decode 实例。直连引擎不经过本特性。 |
 | 引擎 | vLLM，且已安装带 Runtime Guard 的 vLLM-Ascend。检测器配置写在 `motor_engine_decode_config.engine_config.additional_config`，修改后重启 Decode 和 Coordinator 生效。 |
 | 告警粒度 | Decode 实例。端口只写在附加信息里，用于定位 endpoint。 |
-| 恢复 | 自动恢复只终止告警中的 Decode 实例，不终止 Prefill，不缩容单个 DP，也不走软件故障入口。 |
+| 恢复 | 当前检测可能存在误检和漏检，不推荐开启 Controller 精度异常自动恢复，建议保持 `precision_auto_recovery_enabled=false`。开启后只终止告警中的 Decode 实例，不终止 Prefill，不缩容单个 DP，也不走软件故障入口。 |
 | 其他限制 | <ul><li>抓取失败、文本无法解析、计数非法时，该次不计入 10 次窗口，已有基线保留。</li><li>整页没有 Runtime Guard 计数时，不能当作正常，基线会被清掉。</li><li>以前见过、本轮消失的 endpoint 会挡住清除。</li><li>修改检测器配置后需要重启对应 Decode 和 Coordinator。修改 `precision_clear_threshold` 或 `probe_timeout_seconds` 后需要重启 Coordinator。</li></ul> |
 
 ## 特性使用
@@ -38,13 +41,13 @@ Prefill 可以带同一份检测器配置。本特性只消费 Decode 的计数�
 | 检测对象 | Decode 引擎导出的 Runtime Guard 异常计数。 |
 | 检测粒度 | Decode 实例。同一实例上多个 endpoint 的新增会写进同一条告警的 `abnormal_ports`。 |
 | 异常类型 | `token_repeat`、`logits_finite`、`spec_acceptance`。只打开配置里 `enabled=true` 的检测器。 |
-| 处置方式 | Coordinator 上报告警。Controller 可选终止该 Decode 实例。 |
+| 处置方式 | Coordinator 上报告警，结合业务输出和日志人工确认后再处置。当前不推荐开启 Controller 精度异常自动恢复。 |
 
 ### 环境准备
 
 - 推理服务由 Motor 部署，Decode 使用 vLLM，镜像或环境中的 vLLM-Ascend 包含 Runtime Guard。
 - Coordinator 使用包含 Decode 检测器配置的同一份配置文件，可观测进程已启动并能够访问 Decode endpoint 的 `/metrics`。
-- 需要告警后自动终止实例时，Controller 可连通，并准备打开 `precision_auto_recovery_enabled`。
+- Controller 的精度异常自动恢复建议保持关闭（`precision_auto_recovery_enabled=false`），收到告警后人工确认。
 
 ### 使用样例
 
@@ -160,19 +163,19 @@ Coordinator侧只保留清除和拨测超时。省略时分别使用10次和600�
 | precision_clear_threshold | int | 10 | 活动告警下，当前各 endpoint 连续无新增达到该次数后上报清除。 |
 | probe_timeout_seconds | float | 600.0 | 单次拨测超时，单位秒。拨测固定尝试 1 次。 |
 
-如需在告警后终止 Decode 实例，打开 Controller 的自动恢复。省略或为 `false` 时只上报告警。
+由于当前检测可能存在误检和漏检，不推荐开启 Controller 的精度异常自动恢复。建议按以下示例保持 `precision_auto_recovery_enabled=false`；省略该字段时也默认为 `false`，Controller 收到精度告警后不自动终止 Decode 实例。
 
 ```json
 {
   "motor_controller_config": {
-    "precision_auto_recovery_enabled": true
+    "precision_auto_recovery_enabled": false
   }
 }
 ```
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
-| precision_auto_recovery_enabled | bool | false | 收到 `0xFC001009` 后是否终止告警中的 Decode 实例。 |
+| precision_auto_recovery_enabled | bool | false | 收到 `0xFC001009` 后是否终止告警中的 Decode 实例。当前检测可能存在误检和漏检，不推荐开启，建议保持 `false`。 |
 
 >[!NOTE] 说明
 >检测器开关在引擎配置，告警清除在 Coordinator，自动终止在 Controller。三者独立。只打开检测器时，计数增加就会上报告警；只有再打开自动恢复，Controller 才会终止 Decode。
@@ -257,7 +260,7 @@ Coordinator 日志反复出现 `[PrecisionDetection] collecting`，没有 `windo
 
 **解决步骤**
 
-在 Controller 配置中把它设为 `true` 并使配置生效。自动恢复只终止告警中的 Decode 实例。
+保持 `precision_auto_recovery_enabled=false` 时，这是预期行为。当前检测可能存在误检和漏检，不推荐为此开启自动恢复；应结合业务输出和日志人工确认异常后再处置。
 
 ### 自动恢复没有终止 Prefill
 
