@@ -22,6 +22,10 @@ parts/
 sdist/
 var/
 wheels/
+!deploy/wheels/
+deploy/wheels/*
+!deploy/wheels/*.whl
+!deploy/wheels/SHA256SUMS
 *.egg-info/
 .installed.cfg
 *.egg
