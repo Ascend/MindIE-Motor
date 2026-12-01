@@ -23,24 +23,32 @@ from motor.coordinator.render.obfuscation_library import configure_obfuscation_l
 logger = get_logger(__name__)
 
 
+def prepare_config(host: str | None = None, port: int | None = None) -> CoordinatorConfig:
+    log_startup_banner(logger, "coordinator")
+    logger.info("Starting Motor Coordinator Daemon...")
+
+    config = CoordinatorConfig.from_json()
+    if host is not None:
+        config.api_config.coordinator_api_host = host
+    if port is not None:
+        config.api_config.coordinator_api_infer_port = port
+    obfuscation_config = config.token_obfuscation_config
+    if obfuscation_config.enable:
+        configure_obfuscation_library_path()
+    reconfigure_logging(config.logging_config)
+    run_port_setup_or_exit(apply_coordinator_ports, config)
+    if config.config_path:
+        logger.info("Loaded configuration from: %s", config.config_path)
+    else:
+        logger.info("Using default configuration (no config file specified)")
+
+    log_configuration_summary(config)
+    return config
+
+
 async def main() -> None:
     try:
-        log_startup_banner(logger, "coordinator")
-        logger.info("Starting Motor Coordinator Daemon...")
-
-        config = CoordinatorConfig.from_json()
-        obfuscation_config = config.token_obfuscation_config
-        if obfuscation_config.enable:
-            configure_obfuscation_library_path()
-        reconfigure_logging(config.logging_config)
-        run_port_setup_or_exit(apply_coordinator_ports, config)
-        if config.config_path:
-            logger.info("Loaded configuration from: %s", config.config_path)
-        else:
-            logger.info("Using default configuration (no config file specified)")
-
-        log_configuration_summary(config)
-
+        config = prepare_config()
         daemon = CoordinatorDaemon(config)
         await daemon.run()
 

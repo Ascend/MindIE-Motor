@@ -461,6 +461,10 @@ def _print_instance_list(mgmt_url: str, headers: dict[str, str]) -> None:
 
 def _fetch_registered_instances(mgmt_url: str, headers: dict[str, str]) -> list[dict]:
     _, body = mgmt_json("GET", f"{mgmt_url}/instances", headers=headers)
+    return parse_registered_instances(body)
+
+
+def parse_registered_instances(body: str) -> list[dict]:
     try:
         payload = json.loads(body)
         instances = payload.get("instances")
@@ -616,6 +620,13 @@ def _prepare_instances_for_refresh(action: str, instances: list[dict], registere
             sys.exit(f"ERROR: instance ID {instance['id']} is already registered to a different instance")
 
 
+def submit_instances(mgmt_url: str, mgmt_headers: dict[str, str], action: str, instances: list[dict]) -> None:
+    registered = _fetch_registered_instances(mgmt_url, mgmt_headers)
+    _prepare_instances_for_refresh(action, instances, registered)
+    payload = {"event": action, "instances": instances}
+    mgmt_json("POST", f"{mgmt_url}/instances/refresh", payload, headers=mgmt_headers)
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     mgmt_url = f"{args.coordinator.rstrip('/')}:{args.mgmt_port}"
@@ -635,10 +646,7 @@ def main(argv: list[str] | None = None) -> None:
 
     mgmt_headers = _load_mgmt_headers(args.mgmt_api_key_file)
     wait_liveness(mgmt_url, args.timeout)
-    registered = _fetch_registered_instances(mgmt_url, mgmt_headers)
-    _prepare_instances_for_refresh(args.action, instances, registered)
-    payload = {"event": args.action, "instances": instances}
-    mgmt_json("POST", f"{mgmt_url}/instances/refresh", payload, headers=mgmt_headers)
+    submit_instances(mgmt_url, mgmt_headers, args.action, instances)
     names = ", ".join(f"{i['job_name']}({i['role']}/{i['id']})" for i in instances)
     print(f"{args.action} {len(instances)} instance(s): {names}")
     _, readiness = mgmt_json("GET", f"{mgmt_url}/readiness")

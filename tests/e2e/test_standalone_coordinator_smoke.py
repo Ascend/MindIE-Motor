@@ -12,13 +12,19 @@ Required environment:
 
 import json
 import os
+import re
+import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 from urllib.parse import urlparse
 
 import pytest
@@ -210,3 +216,191 @@ def test_standalone_membership_events_inference_and_restart_replay(tmp_path):
         _wait_for_readiness(readiness_url, True)
     finally:
         _stop_coordinator(process)
+
+
+@pytest.mark.skipif(
+    os.getenv("MOTOR_RUN_COORD_CLI_SMOKE") != "1",
+    reason="requires local listeners and the native workload-shm library",
+)
+@pytest.mark.parametrize("kill_mgmt", [False, True])
+def test_one_command_registration_and_shutdown(tmp_path, monkeypatch, kill_mgmt):
+    """Run the real standalone launcher against two CPU-only HTTP engine stubs."""
+
+    class ModelHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/v1/models":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"test-model"}]}')
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            kv = body["kv_transfer_params"]
+            if self.server.role == "decode":
+                code, reply = _json_request(
+                    kv["metaserver"],
+                    {
+                        "request_id": body["request_id"],
+                        "do_remote_decode": True,
+                        "remote_block_ids": [9],
+                        "remote_host": "127.0.0.1",
+                        "remote_port": 15555,
+                    },
+                )
+                callbacks.append((code, reply))
+            else:
+                assert kv["remote_block_ids"] == [9]
+            response = {
+                "id": body["request_id"],
+                "object": "text_completion",
+                "created": 1,
+                "model": "test-model",
+                "choices": [{"index": 0, "text": "OK", "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                "kv_transfer_params": {"do_remote_prefill": True},
+            }
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(response).encode())
+
+    callbacks = []
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.setenv(name, "127.0.0.1,127.0.0.2")
+    monkeypatch.delenv("POD_IP", raising=False)
+    config_path = tmp_path / "coord.json"
+    mgmt_port, infer_port = _free_port(), _free_port()
+    config_path.write_text(
+        json.dumps(
+            {
+                "motor_coordinator_config": {
+                    "api_config": {"coordinator_api_mgmt_port": mgmt_port, "coordinator_obs_port": _free_port()},
+                    "inference_workers_config": {"num_workers": 1, "worker_metaserver_base_port": _free_port()},
+                }
+            }
+        )
+    )
+    env = dict(os.environ, USER_CONFIG_PATH=str(config_path), MOTOR_LOG_PATH=str(tmp_path), TMPDIR=str(tmp_path))
+    with ExitStack() as stack:
+        command = [
+            sys.executable,
+            "-m",
+            "motor.coord",
+            "--host",
+            "127.0.0.2",
+            "--port",
+            str(infer_port),
+            "--dispatch-mode",
+            "cdp",
+        ]
+        for role in ("prefill", "decode"):
+            server = stack.enter_context(HTTPServer(("127.0.0.1", 0), ModelHandler))
+            server.role = role
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            stack.callback(server.shutdown)
+            command.extend([f"--{role}", f"127.0.0.1:{server.server_port}"])
+        log_path = tmp_path / "cli.log"
+        with log_path.open("w") as log:
+            proc = stack.enter_context(subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT))
+            try:
+                deadline = time.monotonic() + 90
+                while time.monotonic() < deadline and proc.poll() is None:
+                    if "Coordinator ready with 2 registered instances" in log_path.read_text():
+                        break
+                    time.sleep(0.25)
+                else:
+                    pytest.fail(log_path.read_text()[-5000:])
+                status, models = _json_request(f"http://127.0.0.2:{infer_port}/v1/models")
+                assert status == 200
+                model = models["data"][0]
+                assert (model["id"], model["p_instances_num"], model["d_instances_num"]) == ("test-model", 1, 1)
+                status, topology = _json_request(f"http://127.0.0.1:{mgmt_port}/instances")
+                assert status == 200
+                assert sorted(item["role"] for item in topology["instances"]) == ["decode", "prefill"]
+                with socket.socket() as probe:
+                    assert probe.connect_ex(("127.0.0.2", mgmt_port)) != 0
+                status, result = _json_request(
+                    f"http://127.0.0.2:{infer_port}/v1/completions",
+                    {
+                        "model": "test-model",
+                        "prompt": "Say OK",
+                        "max_tokens": 2,
+                    },
+                )
+                assert status == 200, result
+                assert result["choices"][0]["text"] == "OK"
+                assert callbacks[0][0] == 200
+                assert callbacks[0][1]["kv_transfer_params"]["do_remote_prefill"]
+                if kill_mgmt:
+                    mgmt = re.search(r"Started MgmtServer process 0 \(PID: (\d+)\)", log_path.read_text())
+                    assert mgmt
+                    os.kill(int(mgmt[1]), signal.SIGKILL)
+                    assert proc.wait(timeout=30) != 0
+                else:
+                    proc.terminate()
+                    assert proc.wait(timeout=30) == 0
+            finally:
+                _stop_coordinator(proc)
+        for host, port in (("127.0.0.2", infer_port), ("127.0.0.1", mgmt_port)):
+            with socket.socket() as probe:
+                assert probe.connect_ex((host, port)) != 0
+
+
+@pytest.mark.skipif(os.getenv("MOTOR_RUN_COORD_CLI_SMOKE") != "1", reason="requires a local listener")
+def test_https_models_probe_rejects_plain_http(tmp_path, monkeypatch):
+    from motor.coord.bootstrap import serving_models
+
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    cert = tmp_path / "cert.pem"
+    key = tmp_path / "key.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    client = ssl.create_default_context(cafile=str(cert))
+    tls_server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls_server.load_cert_chain(cert, key)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == "/v1/models"
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"test-model"}]}')
+
+    for use_tls in (False, True):
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            if use_tls:
+                server.socket = tls_server.wrap_socket(server.socket, server_side=True)
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                if use_tls:
+                    assert serving_models("127.0.0.1", server.server_port, client)
+                else:
+                    with pytest.raises(OSError):
+                        serving_models("127.0.0.1", server.server_port, client)
+            finally:
+                server.shutdown()
+                thread.join()

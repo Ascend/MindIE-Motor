@@ -12,6 +12,7 @@ Mgmt process manager: run_mgmt_server_proc, MgmtProcessManager.
 
 import asyncio
 import os
+import socket
 from multiprocessing.process import BaseProcess
 
 try:
@@ -31,6 +32,7 @@ logger = get_logger(__name__)
 def run_mgmt_server_proc(
     config: CoordinatorConfig,
     daemon_pid: int | None = None,
+    management_socket: socket.socket | None = None,
 ) -> None:
     """Mgmt subprocess entry point. daemon_pid is passed by Daemon for orphan detection (no env var)."""
     reconfigure_logging(config.logging_config)
@@ -65,9 +67,9 @@ def run_mgmt_server_proc(
 
     try:
         if uvloop is not None:
-            uvloop.run(server.run())
+            uvloop.run(server.run(management_socket))
         else:
-            asyncio.run(server.run())
+            asyncio.run(server.run(management_socket))
     finally:
         if mgmt_config_watcher is not None:
             try:
@@ -81,8 +83,9 @@ class MgmtProcessManager(BaseProcessManager):
 
     daemon_pid: int | None = None  # Set by CoordinatorDaemon via SupportsSpawnContext; passed as process arg
 
-    def __init__(self, config: CoordinatorConfig):
+    def __init__(self, config: CoordinatorConfig, management_socket: socket.socket | None = None):
         super().__init__(config, process_name="MgmtServer")
+        self.management_socket = management_socket
 
     def set_daemon_pid(self, daemon_pid: int | None) -> None:
         """Implement SupportsSpawnContext. Called by Daemon before start()."""
@@ -95,5 +98,5 @@ class MgmtProcessManager(BaseProcessManager):
         return self._spawn_context.Process(
             target=run_mgmt_server_proc,
             name="MgmtServer",
-            args=(self.config, self.daemon_pid),
+            args=(self.config, self.daemon_pid, self.management_socket),
         )

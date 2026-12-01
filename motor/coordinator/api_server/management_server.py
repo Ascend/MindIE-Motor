@@ -17,6 +17,7 @@ Does not create or start inference Workers; those are started by CoordinatorDaem
 import asyncio
 import json
 import secrets
+import socket
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -212,7 +213,7 @@ class ManagementServer(BaseCoordinatorServer):
         """Tear down control-plane sockets and SHM."""
         await self._control_plane.stop()
 
-    async def run(self) -> None:
+    async def run(self, management_socket: socket.socket | None = None) -> None:
         """Run uvicorn on management port only; does not create or start inference Workers."""
         mgmt_config_kwargs = self.create_base_uvicorn_config(
             self.management_app,
@@ -227,7 +228,10 @@ class ManagementServer(BaseCoordinatorServer):
             if mgmt_ssl_context:
                 mgmt_config.ssl = mgmt_ssl_context
         mgmt_server = uvicorn.Server(mgmt_config)
-        await mgmt_server.serve()
+        if management_socket is None:
+            await mgmt_server.serve()
+        else:
+            await mgmt_server.serve(sockets=[management_socket])
 
     def _start_re_register_task(self) -> None:
         """Start the periodic KV instance re-register background task."""

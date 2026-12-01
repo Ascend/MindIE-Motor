@@ -15,10 +15,9 @@ router/dispatch layer, whose business behavior is covered by its own tests
 (real handlers: ``tests/coordinator/test_http_server.py``); here we pin the
 HTTP surface itself:
 
-* the five inference endpoints exist and forward to the right handler with
-  the right arguments (``RequestType`` per endpoint, ``require_max_tokens``
-  True for ``/v1/messages`` and False for ``/v1/messages/count_tokens``),
-  injecting the app-state ``RequestManager`` via ``Depends``;
+* inference endpoints forward to their respective handlers. Anthropic message
+  generation receives the app-state request manager, while token counting
+  receives the request alone;
 * handler exceptions surface verbatim (a 400 ``HTTPException`` stays a 400);
 * the API key gate: disabled by default, and when enabled a missing
   ``Authorization`` header answers 401 with ``WWW-Authenticate: Bearer``;
@@ -127,25 +126,28 @@ class TestResponsesAndAnthropicRoutes:
         assert response.json() == {"id": "resp_1"}
         assert handler.await_count == 1
 
-    @pytest.mark.parametrize(
-        ("path", "expected_require_max_tokens"),
-        [
-            ("/v1/messages", True),
-            ("/v1/messages/count_tokens", False),
-        ],
-    )
-    def test_anthropic_forwards_with_max_tokens_flag(
-        self, client_and_server, monkeypatch, path, expected_require_max_tokens
-    ):
+    def test_anthropic_messages_forwards_to_messages_handler(self, client_and_server, monkeypatch):
         client, server = client_and_server
-        handler = AsyncMock(return_value={"ok": True})
+        handler = AsyncMock(return_value={"id": "msg_1"})
         monkeypatch.setattr(server, "_handle_anthropic_request", handler)
-        response = client.post(path, json={"model": "qwen", "messages": []})
-        assert response.status_code == 200, response.text
-        _, request_type, request_manager = handler.await_args.args
-        assert request_type == RequestType.ANTHROPIC
+        response = client.post("/v1/messages", json={"model": "qwen", "messages": [], "max_tokens": 8})
+        assert response.status_code == 200
+        assert response.json() == {"id": "msg_1"}
+        handler.assert_awaited_once()
+        request, request_manager = handler.await_args.args
+        assert request.url.path == "/v1/messages"
         assert request_manager is server._request_manager
-        assert handler.await_args.kwargs["require_max_tokens"] is expected_require_max_tokens
+
+    def test_anthropic_count_tokens_forwards_to_count_handler(self, client_and_server, monkeypatch):
+        client, server = client_and_server
+        handler = AsyncMock(return_value={"input_tokens": 2})
+        monkeypatch.setattr(server, "_handle_anthropic_count_tokens", handler)
+        response = client.post("/v1/messages/count_tokens", json={"model": "qwen", "messages": []})
+        assert response.status_code == 200
+        assert response.json() == {"input_tokens": 2}
+        handler.assert_awaited_once()
+        (request,) = handler.await_args.args
+        assert request.url.path == "/v1/messages/count_tokens"
 
 
 class TestApiKeyGate:

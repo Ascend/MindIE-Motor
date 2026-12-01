@@ -525,6 +525,13 @@ batch caller can fix the right entry. Role validity is not checked for DEL or PA
 only participates in the DEL identity comparison). `_resume_instances` also restores the entry to the paused pool when
 the re-insert fails, so a failed RESUME never leaves an instance in none of the pools.
 
+The foreground standalone entry point `python3 -m motor.coord` accepts one instance per repeated
+`--prefill` / `--decode` flag, formatted as `IPv4:PORT[,PORT...][;IPv4:PORT...]`. The launcher
+hands its bound management listener to Mgmt and runs a bounded registration worker. It probes all
+engines, submits a single SET via the existing register module, and checks membership and readiness
+before announcing success. Without configured AIGW metadata, its inference API advertises the
+model shared by the registered engines.
+
 Standalone `motor.coordinator.register` IDs occupy signed-int32 range `0x40000000..0x7fffffff` and hash the role plus
 the sorted complete endpoint group. The same normalization also determines job names and endpoint IDs, so CLI input
 order does not change registration identity. This namespace separates them from ordinary low sequential Controller

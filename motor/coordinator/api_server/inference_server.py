@@ -1082,16 +1082,22 @@ class InferenceServer(BaseCoordinatorServer):
 
     async def _build_models_metadata(self) -> list[dict[str, Any]]:
         base_model = self.coordinator_config.get_aigw_models()
-        if not base_model:
+        if not base_model and not self.coordinator_config.discover_registered_model:
             logger.warning("No AIGW models configured")
             return []
         scheduler = self._get_scheduler_client()
-        p_instances = len(await scheduler.get_available_instances(PDRole.ROLE_P))
-        d_instances = len(await scheduler.get_available_instances(PDRole.ROLE_D))
+        p_instances = await scheduler.get_available_instances(PDRole.ROLE_P)
+        d_instances = await scheduler.get_available_instances(PDRole.ROLE_D)
+        if not base_model:
+            # Standalone vLLM engines advertise their served model during registration.
+            names = {instance.model_name for pool in (p_instances, d_instances) for instance in pool.values()}
+            if len(names) != 1:
+                return []
+            base_model = {"id": names.pop(), "object": "model", "owned_by": "motor"}
         enriched = {
             **base_model,
-            "p_instances_num": p_instances,
-            "d_instances_num": d_instances,
+            "p_instances_num": len(p_instances),
+            "d_instances_num": len(d_instances),
             "created": self._service_start_timestamp,
         }
         return [enriched]

@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Build the standalone Coordinator wheel from source.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+stage="$work/src"
+python3 -m venv "$work/build-env"
+export PATH="$work/build-env/bin:$PATH"
+python -m pip install 'grpcio-tools==1.82.1' 'protobuf>=7.35.1,<8' 'setuptools>=68' wheel
+mkdir -p "$stage/scripts"
+tar --exclude=__pycache__ --exclude=target --exclude='*.so' --exclude='*_pb2.py' --exclude='*_pb2_grpc.py' \
+    -cf - motor/__init__.py motor/{common,config,coord,coordinator} | tar -xf - -C "$stage"
+# The standalone distribution has its own release version.
+sed -i '/^__version__ = /c\from importlib.metadata import version\n\n__version__ = version("mindie-motor-coord")' "$stage/motor/__init__.py"
+cp scripts/generate_proto.sh "$stage/scripts/"
+cp packaging/coordinator/pyproject.toml LICENSE.md "$stage/"
+bash "$stage/scripts/generate_proto.sh"
+
+crate=motor/coordinator/workload_shm_rs
+lib=libmindie_workload_shm.so
+native="$crate/lib/$lib"
+source "$root/scripts/ensure_rust.sh"
+if [[ -n "${WORKLOAD_SHM_PREBUILT:-}" ]]; then
+    native=$WORKLOAD_SHM_PREBUILT
+    echo "Using prebuilt workload-shm: $native"
+elif [[ -f "$native" ]] && ! motor_var_is_explicit_zero SKIP_WORKLOAD_SHM_BUILD; then
+    echo "Using existing workload-shm (skip cargo): $native"
+else
+    motor_ensure_cargo
+    native_target=${CARGO_TARGET_DIR:-"$root/$crate/target"}
+    cargo build --release --manifest-path "$crate/Cargo.toml" --target-dir "$native_target"
+    install -Dm755 "$native_target/release/$lib" "$native"
+fi
+install -Dm755 "$native" "$stage/$crate/lib/$lib"
+arch=$(uname -m)
+printf '[bdist_wheel]\nplat_name = linux_%s\n' "$arch" > "$stage/setup.cfg"
+python3 -m pip wheel --no-deps --no-build-isolation --wheel-dir "$stage/wheels" "$stage"
+wheel=("$stage"/wheels/mindie_motor_coord-*.whl)
+python3 - "${wheel[0]}" "$arch" <<'PY'
+from email import message_from_bytes
+import sys
+from zipfile import ZipFile
+
+path, arch = sys.argv[1:]
+with ZipFile(path) as wheel:
+    for proto in ("auth", "kv", "rpc"):
+        for suffix in ("_pb2.py", "_pb2_grpc.py"):
+            if not wheel.getinfo(f"motor/common/etcd/proto/{proto}{suffix}").file_size:
+                sys.exit(f"Empty generated module: {proto}{suffix}")
+    elf = wheel.read("motor/coordinator/workload_shm_rs/lib/libmindie_workload_shm.so")
+    machine = {"aarch64": 183, "x86_64": 62}.get(arch)
+    if (machine is None or elf[:6] != b"\x7fELF\x02\x01"
+            or int.from_bytes(elf[18:20], "little") != machine):
+        sys.exit(f"Native library does not match Linux {arch}")
+    metadata = next(name for name in wheel.namelist() if name.endswith(".dist-info/WHEEL"))
+    tag = f"py3-none-linux_{arch}"
+    if tag not in message_from_bytes(wheel.read(metadata)).get_all("Tag", []) or not path.endswith(f"-{tag}.whl"):
+        sys.exit(f"Expected wheel platform tag {tag}")
+PY
+mkdir -p dist
+cp "${wheel[0]}" dist/
+echo "Coordinator wheel: $root/dist/${wheel[0]##*/}"

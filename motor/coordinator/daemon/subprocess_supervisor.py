@@ -29,6 +29,10 @@ MAX_RESTART_PER_MINUTE = 5
 RESTART_WINDOW_SECONDS = 60.0
 
 
+class RequiredProcessExited(RuntimeError):
+    """A process whose state cannot be recovered by an isolated restart exited."""
+
+
 class RestartLimiter:
     """Sliding window: track restart timestamps, enforce max per minute."""
 
@@ -57,7 +61,9 @@ class SubprocessSupervisor:
         self,
         process_managers: dict[str, BaseProcessManager],
         get_supervised_keys: Callable[[], set[str]] | None = None,
+        required_process: str | None = None,
     ):
+        self._required_process = required_process
         self._managers = process_managers
         self._check_interval = CHECK_INTERVAL
         self._restart_limits: dict[str, RestartLimiter] = {}
@@ -75,6 +81,8 @@ class SubprocessSupervisor:
                     if name not in supervised:
                         continue
                     if not mgr.is_running() and not stop_event.is_set():
+                        if name == self._required_process:
+                            raise RequiredProcessExited(f"{name} exited; restart Coordinator to register the topology")
                         if self._can_restart(name):
                             if hasattr(mgr, "restart_dead_workers"):
                                 logger.warning("Restarting dead %s worker(s)", name)
@@ -89,6 +97,8 @@ class SubprocessSupervisor:
                                 logger.error("Failed to restart %s", name)
                         else:
                             logger.error("Restart limit exceeded for %s", name)
+            except RequiredProcessExited:
+                raise
             except asyncio.CancelledError:
                 # Re-raise so task cancellation propagates (asyncio requirement).
                 logger.debug("Subprocess supervisor cancelled")

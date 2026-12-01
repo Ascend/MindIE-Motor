@@ -19,6 +19,7 @@
     - [环境准备](./deployment/slurm/environment_preparation.md)
     - [服务部署](./deployment/slurm/service_deployment.md)
   - [Coordinator独立部署](./deployment/standalone.md)
+  - [在 vLLM Ascend 镜像中启用 Coordinator](./deployment/vllm_ascend_coordinator.md)
   - [Deployer部署配置参考](./deployment/k8s/README.md)
   - **配置参数说明**
     - [user_config.json配置文件参考](./configuration/config_reference.md)

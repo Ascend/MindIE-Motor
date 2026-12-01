@@ -1151,6 +1151,7 @@ class CoordinatorConfig:
     last_modified: float | None = field(default=None, init=False)
     engine_model_paths: list[str] = field(default_factory=list, init=False)
     request_model_map: dict[str, dict[str, str]] = field(default_factory=dict, init=False)
+    discover_registered_model: bool = field(default=False, init=False, repr=False)
     runtime_guard_enabled: bool = field(default=False, init=False)
     _errors: list[str] = field(default_factory=list, init=False)
     worker_index: int | None = field(default=None, repr=False)
@@ -1811,7 +1812,9 @@ class CoordinatorConfig:
         return reload_dataclass_config_from_json(
             self,
             self.from_json,
-            skip=frozenset({"worker_index", "worker_metaserver_port", "runtime_guard_enabled"}),
+            skip=frozenset(
+                {"worker_index", "worker_metaserver_port", "runtime_guard_enabled", "discover_registered_model"}
+            ),
             skip_private=True,
         )
 
@@ -1828,6 +1831,7 @@ class CoordinatorConfig:
         config_dict.pop("engine_model_paths", None)
         config_dict.pop("request_model_map", None)
         config_dict.pop("runtime_guard_enabled", None)
+        config_dict.pop("discover_registered_model", None)
 
         # Convert enums to their string values for JSON serialization
         if "scheduler_config" in config_dict:

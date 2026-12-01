@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
+import socket
 
 from motor.config.coordinator import (
     CoordinatorConfig,
@@ -57,8 +58,9 @@ class CoordinatorDaemon:
     in on_role_changed callback so StandbyManager stays shm-agnostic (controller does not use shm).
     """
 
-    def __init__(self, config: CoordinatorConfig):
+    def __init__(self, config: CoordinatorConfig, management_socket: socket.socket | None = None):
         self.config = config
+        self._management_socket = management_socket
         self._process_managers: dict[str, BaseProcessManager] = {}
         self._supervisor: SubprocessSupervisor | None = None
         self._standby_manager: StandbyManager | None = None
@@ -67,6 +69,18 @@ class CoordinatorDaemon:
 
     async def run(self) -> None:
         """Daemon main loop."""
+        try:
+            await self._run_until_stopped()
+        finally:
+            self._stop_all_processes()
+            if self._standby_manager is not None:
+                self._standby_manager.stop()
+                logger.info("Standby manager stopped")
+            if self._role_shm_holder is not None:
+                self._role_shm_holder.stop()
+                self._role_shm_holder = None
+
+    async def _run_until_stopped(self) -> None:
         if self.config.standby_config.enable_master_standby:
             from motor.coordinator.api_client.controller_api_client import (
                 ControllerApiClient,
@@ -132,6 +146,7 @@ class CoordinatorDaemon:
         self._supervisor = SubprocessSupervisor(
             self._process_managers,
             get_supervised_keys=get_supervised_keys,
+            required_process=PROCESS_KEY_MGMT if self._management_socket is not None else None,
         )
 
         loop = asyncio.get_running_loop()
@@ -144,16 +159,7 @@ class CoordinatorDaemon:
             except (ValueError, OSError):
                 logger.warning("Cannot add signal handler for %s", sig)
 
-        try:
-            await self._supervisor.run(self._stop_event)
-        finally:
-            self._stop_all_processes()
-            if self._standby_manager is not None:
-                self._standby_manager.stop()
-                logger.info("Standby manager stopped")
-            if self._role_shm_holder is not None:
-                self._role_shm_holder.stop()
-                self._role_shm_holder = None
+        await self._supervisor.run(self._stop_event)
 
     def _on_become_master(self, should_report_event: bool = False) -> None:
         """Called when this node becomes master: write role shm (if any), then start Inference only."""
@@ -205,7 +211,7 @@ class CoordinatorDaemon:
 
     def _initialize_process_managers(self) -> None:
         """Initialize Mgmt / Obs / Infer process managers."""
-        self._process_managers[PROCESS_KEY_MGMT] = MgmtProcessManager(self.config)
+        self._process_managers[PROCESS_KEY_MGMT] = MgmtProcessManager(self.config, self._management_socket)
 
         self._process_managers[PROCESS_KEY_OBS] = ObsProcessManager(self.config)
 
@@ -225,6 +231,8 @@ class CoordinatorDaemon:
                 self.config, (host, bound_port), None, num_workers
             )
         else:
+            if self._management_socket is not None:
+                raise RuntimeError(f"Cannot bind inference socket at {host}:{port}")
             logger.warning("Shared socket not available, inference workers disabled")
 
     def _start_processes(self, names: list[str]) -> None:

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mindie-motor-coord"
+description = "Standalone MindIE Motor Coordinator for inference routing"
+version = "3.3.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.100.0", "uvicorn[standard]>=0.15.0", "grpcio>=1.83.1",
+    "protobuf>=7.35.1,<8", "pydantic>=2,<3", "msgspec>=0.18.0",
+    "requests>=2.31", "httpx>=0.24", "pyOpenSSL>=21", "watchdog>=3",
+    "opentelemetry-exporter-otlp-proto-http>=1.33.1",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.33.1", "pyzmq>=25",
+    "uvloop>=0.19", "anyio>=4", "setproctitle>=1.3",
+    "transformers>=4.57.6", "Pillow>=12.2",
+]
+
+[tool.setuptools.packages.find]
+include = ["motor", "motor.coord", "motor.coord.*", "motor.coordinator", "motor.coordinator.*", "motor.config", "motor.config.*", "motor.common", "motor.common.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+"motor.coordinator.workload_shm_rs" = ["lib/libmindie_workload_shm.so"]
+"motor.common.etcd.proto" = ["*.proto"]

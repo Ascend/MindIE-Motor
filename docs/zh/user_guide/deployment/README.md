@@ -616,4 +616,5 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
   <tr><td align="left" width="220">Slurm</td><td align="left">已有 Slurm 集群，按流水线作业提交并调度推理服务。</td><td align="center" width="72"><a href="./slurm/README.md">链接</a></td></tr>
   <tr><th align="left" colspan="3"><strong style="font-weight:700">调度器独立部署</strong></th></tr>
   <tr><td align="left" width="220">Coordinator 独立部署</td><td align="left"></td><td align="center" width="72"><a href="./standalone.md">链接</a></td></tr>
+  <tr><td align="left" width="220">在 vLLM Ascend 镜像中启用 Coordinator</td><td align="left">使用预装的 Coordinator 路由推理请求</td><td align="center" width="72"><a href="./vllm_ascend_coordinator.md">链接</a></td></tr>
 </table>
