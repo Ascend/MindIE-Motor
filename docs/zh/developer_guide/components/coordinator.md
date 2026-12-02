@@ -114,7 +114,7 @@ Router 决定请求走“P/D 分离协作”还是“单实例完成推理”；
 | 无可用 P/D 对，允许降级且仅有受支持的 vLLM D 候选 | `PDHybridRouter` | D 必须上报连接器推导出的 `decode_colocation`，在本地完成完整推理 |
 | 所有候选都不可用 / 熔断，或降级条件不满足 | HTTP 503 | 检查实例注册、熔断、引擎及 capability 兼容性 |
 
-判断顺序是先找兼容 P/D 对，再判断降级门控。降级候选优先级为 **U → P → D**。`scheduler_config.enable_pd_separation_fallback_to_hybrid` 默认 `true`；关闭后，分离部署在没有可用 P/D 对时返回 503。混部部署由 `deploy_config.hybrid_instances_num` 的存在与否识别，可走 U/P 混部路径。Decode 共部署仍要求降级开关开启，并通过引擎类型和 `decode_colocation` 校验。不要把“只有 Decode 角色”直接等同于“可以降级”。
+判断顺序是先找兼容 P/D 对，再判断降级门控。降级候选优先级为 **U → P → D**。`scheduler_config.enable_pd_separation_fallback_to_hybrid` 默认 `true`；读取引擎配置时，若 P/D 任一侧 PP > 1 或 Decode 开启重计算，则强制关闭此开关。关闭后，分离部署在没有可用 P/D 对时返回 503。混部部署由 `deploy_config.hybrid_instances_num` 的存在与否识别，可走 U/P 混部路径。Decode 共部署仍要求降级开关开启，并通过引擎类型和 `decode_colocation` 校验。不要把“只有 Decode 角色”直接等同于“可以降级”。
 
 ### 根据引擎能力选择P/D协调方式
 
