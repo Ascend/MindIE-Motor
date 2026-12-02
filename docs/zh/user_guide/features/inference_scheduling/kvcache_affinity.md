@@ -204,7 +204,7 @@ KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选�
     - DeepSeek-V4（非 V4.1）主组为 C4，`block_size = 4 × 引擎 --block-size`；C128 组事件为 `128 × 引擎 --block-size`（主组的 32 倍），会因 `block_size_mismatch` 被丢弃，不影响主组索引。
     - DeepSeek-V4.1 的 `tokens_per_state` 只改变物理页压缩，不改变事件 token 粒度。
     - 仅 DCP（`--decode-context-parallel-size N`）放大：所有介质与事件粒度按 `N` 倍放大；PCP（`--prefill-context-parallel-size`）不参与。
-    - A5 开启 `--kv-cache-dtype mxfp8` 时，`refresh_block_size` 会把块大小对齐到 512 的倍数（未配置时默认 512），Conductor 同步配置。
+    - Ascend 950PR&950DT系列产品开启 `--kv-cache-dtype mxfp8` 时，`refresh_block_size` 会把块大小对齐到 512 的倍数（未配置时默认 512），Conductor 同步配置。
     - 混合 attention + linear/Mamba 模型（GLM-5.3-Flash、Qwen3.8-Flash-Next 等）的有效块大小由 hybrid cache manager 对 mamba 页对齐后决定，可能远大于 `--block-size`；不要直接沿用 128。
     - 未配置 `kv_conductor_config.block_size` 时，Motor 从引擎 `block-size` 推导（缺省 128），对混合模型可能不正确，建议显式配置。
 

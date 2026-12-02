@@ -2,7 +2,7 @@
 
 ## 特性介绍
 
-MemCache为MindIE Motor默认池化后端，基于 [memcache_hybrid](https://gitcode.com/Ascend/memcache) 提供高效KV池化能力，已预装在MindIE Motor镜像中，无需额外安装。通过池化机制实现KV Cache跨请求复用，提升缓存命中率，降低推理TTFT，减少重复计算，提升推理吞吐。跨超节点场景（基于1825网卡进行参数面数据传输）、跨超节点场景（基于UB_RTP协议进行参数面数据传输）和跨超节点场景（基于 UBoE 协议进行参数面数据传输）的参数面池化部署，见 [950系列服务器跨超节点场景memcache池化后端服务部署指导](memcache_950.md)。
+MemCache为MindIE Motor默认池化后端，基于 [memcache_hybrid](https://gitcode.com/Ascend/memcache) 提供高效KV池化能力，已预装在MindIE Motor镜像中，无需额外安装。通过池化机制实现KV Cache跨请求复用，提升缓存命中率，降低推理TTFT，减少重复计算，提升推理吞吐。跨超节点场景（基于1825网卡进行参数面数据传输）、跨超节点场景（基于UB_RTP协议进行参数面数据传输）和跨超节点场景（基于 UBoE 协议进行参数面数据传输）的参数面池化部署，见 [Ascend 950PR&950DT系列产品跨超节点场景memcache池化后端服务部署指导](memcache_950.md)。
 
 ### 工作原理
 
@@ -54,7 +54,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 2. 配置 kv_cache_store_config。
    kv_cache_store_config 中配置 "backend": "memcache"，可选配置 LocalService 部署模式及跨服务复用 kv_store。
 
-    NodeManager 使用部署环境中的 `MMC_LOCAL_CONFIG_PATH` 定位客户端配置。未设置时，使用 `/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf`。A3 standalone 的独立 LocalService 子进程使用同目录的 `mmc-local-standalone.conf`。
+    NodeManager 使用部署环境中的 `MMC_LOCAL_CONFIG_PATH` 定位客户端配置。未设置时，使用 `/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf`。Atlas 800I A3超节点服务器 standalone 的独立 LocalService 子进程使用同目录的 `mmc-local-standalone.conf`。
 
     升级时，如果原来通过 `user_config.json` 的 `local_config_path` 指向自定义位置，请改为在启动 NodeManager 时传入 `MMC_LOCAL_CONFIG_PATH`。标准部署脚本会在同步配置文件后将该变量设为 `$CONFIG_PATH/mmc-local-inprocess.conf`。
 
@@ -76,7 +76,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 
     >[!NOTE] 说明
     >DRAM、协议和 SSD 参数写在两份模板里，位于 `examples/deployer/startup/roles/kv_store_backends/memcache/`。部署时 `common.sh` 把它们同步到 `$CONFIG_PATH/`，引擎容器内对应 `/usr/local/Ascend/Motor/conf/`。
-    >- `mmc-local-inprocess.conf`：vLLM worker 的客户端配置。A3 standalone 下保持 `dram.size = 0GB`、`storage.enabled = false`、`ubsio.disk.path` 为空。
+    >- `mmc-local-inprocess.conf`：vLLM worker 的客户端配置。Atlas 800I A3超节点服务器 standalone 下保持 `dram.size = 0GB`、`storage.enabled = false`、`ubsio.disk.path` 为空。
     >- `mmc-local-standalone.conf`：独立 LocalService 的配置。只有这份文件打开 DRAM 和 SSD。
     >`deploy.py --update_config` 的白名单不包含 `kv_cache_store_config`。修改 `local_service_mode` 或部署环境中的 `MMC_LOCAL_CONFIG_PATH` 后，需要重新部署引擎 Pod，只刷 ConfigMap 不会改到已经运行的进程。
 
@@ -88,12 +88,12 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
     | --- |-----------------| --- | --- |
     | Atlas 800I A2推理服务器 | RoCE            | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_rdma` |
     | Atlas 800I A3超节点服务器 | HCCS            | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_sdma` |
-    | Ascend 950PR&950DT系列产品（A5） | Device UB       | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_urma` |
-    | Ascend 950PR&950DT系列产品（A5） | 1825 网卡 / Host RoCE | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_rdma` |
-    | Ascend 950PR&950DT系列产品（A5） | UB_RTP          | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_ub_rtp` |
-    | Ascend 950PR&950DT系列产品（A5） | UBoE            | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_uboe` |
+    | Ascend 950PR&950DT系列产品 | Device UB       | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_urma` |
+    | Ascend 950PR&950DT系列产品 | 1825 网卡 / Host RoCE | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_rdma` |
+    | Ascend 950PR&950DT系列产品 | UB_RTP          | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_ub_rtp` |
+    | Ascend 950PR&950DT系列产品 | UBoE            | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_uboe` |
 
-    例如，A2 的配置为：
+    例如，Atlas 800I A2推理服务器的配置为：
 
     ```text
     ock.mmc.local_service.protocol = device_rdma
@@ -129,12 +129,12 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 
 6. （可选）启用 SSD 三级缓存。
 
-    块设备准备以 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM%20+%20SSD%20多级池化%20Kubernetes%20配置示例.md) 为准。下面是按该示例，用 `examples/deployer/deploy.py` 启用 MemCache SSD 的步骤。`kv_cache_store_config.backend` 为 `memcache`。Atlas 800I A2 与 Ascend 950PR&950DT系列产品使用 `inprocess`，以下 Atlas 800I A3 的配置示例使用 `standalone`。
+    块设备准备以 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM%20+%20SSD%20多级池化%20Kubernetes%20配置示例.md) 为准。下面是按该示例，用 `examples/deployer/deploy.py` 启用 MemCache SSD 的步骤。`kv_cache_store_config.backend` 为 `memcache`。Atlas 800I A2推理服务器与 Ascend 950PR&950DT系列产品使用 `inprocess`，以下 Atlas 800I A3超节点服务器的配置示例使用 `standalone`。
 
     >[!NOTE] 说明
     >- 标准 attention 的 `connectors[0]` 使用 `MooncakeConnectorV1` 或 `MooncakeConnectorV2`，`connectors[1]` 使用 `AscendStoreConnector` 且 `"backend": "memcache"`。混合 attention 的 `connectors[0]` 使用 `MooncakeHybridConnector`。选型见 [P/D传输Connector选型](README.md#table_Connector)。
     >- 协议由用户按机型及组网填写，参见前面的 LocalService 通信协议配置表。
-    >- `storage.enabled` 只在 `ubsio.disk.path` 非空且本进程 `dram.size > 0` 时由该进程打开 SSD。A3 standalone 的 worker 读 inprocess 文件，其中 `dram.size = 0GB`，因此 worker 不打开 SSD。SSD 只由独立 LocalService 按 standalone 文件打开。
+    >- `storage.enabled` 只在 `ubsio.disk.path` 非空且本进程 `dram.size > 0` 时由该进程打开 SSD。Atlas 800I A3超节点服务器 standalone 的 worker 读 inprocess 文件，其中 `dram.size = 0GB`，因此 worker 不打开 SSD。SSD 只由独立 LocalService 按 standalone 文件打开。
     >- `ubsio.disk.path` 填容器内路径，单盘为 `/dev/memcache-ubsio0`，多盘用冒号拼接，例如 `/dev/memcache-ubsio0:/dev/memcache-ubsio1`。不要把宿主机 `/dev/nvme*` 或 `/dev/loop*` 写进 conf。
     >- `examples/deployer` 的 storage 配置是 hostPath 目录挂载，不能传入块设备。块设备用 `volumeMode: Block` 的 `ephemeral.volumeClaimTemplate`，再以 `volumeDevices` 挂到引擎容器。删 Pod 时 PVC 一起删除。PV 能否被下一只 Pod 绑定取决于回收策略，见步骤 2。`deploy_mode` 使用 `multi_deployment`。InferServiceSet 展开 Deployment 时会丢掉 `volumeDevices`。
     >- 节点内存需要大于 `ubsio.mem.size_in_gb × device_count` 再加上 vLLM 占用。只使用没有文件系统的独占盘。已经带文件系统的整盘不要分区、不要格式化。没有空闲物理盘时，按 wiki 在现有文件系统上建 loop 镜像再 `losetup`。`partition_disks.sh` 不在本仓库和 Motor 镜像中，Kubernetes 场景不要用它生成 conf 里的路径。
@@ -166,7 +166,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
         ```
 
         容器内路径仍然是 `/dev/memcache-ubsio0`。当前 deployer 不会自动生成这段 `volumeDevices`，需要在生成引擎 YAML 时补上，或在部署前改 Deployment。
-    3. 按模式编辑 conf。A2、inprocess、单盘改 `mmc-local-inprocess.conf`，协议 `device_rdma`，`dram.size` 大于 0，`device_count` 等于 `endpoints × local_world_size`，且不超过 16。示例里尖括号中的值按现场替换：
+    3. 按模式编辑 conf。Atlas 800I A2推理服务器、inprocess、单盘改 `mmc-local-inprocess.conf`，协议 `device_rdma`，`dram.size` 大于 0，`device_count` 等于 `endpoints × local_world_size`，且不超过 16。示例里尖括号中的值按现场替换：
 
         ```text
         ock.mmc.local_service.protocol = device_rdma
@@ -179,7 +179,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
         ubsio.standalone.device_count = <endpoints × local_world_size，且为 0～16>
         ```
 
-        A3 standalone 同时保留两份文件。worker 使用下面这份 `mmc-local-inprocess.conf` 客户端配置：
+        Atlas 800I A3超节点服务器 standalone 同时保留两份文件。worker 使用下面这份 `mmc-local-inprocess.conf` 客户端配置：
 
         ```text
         ock.mmc.local_service.protocol = device_sdma
@@ -206,7 +206,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
         `dram.size = 2GB` 是模板量级。96K 前缀、多个 worker 同时 put 时，2GB DRAM 很容易占到 90% 以上并出现连续空间不足。要减少 put 失败，按并发写入量加大这份 standalone 文件里的 `dram.size`。加大 DRAM 不会绕过“新数据先写入 DRAM”这条路径。
 
         `common.sh` 会把两份文件从 ConfigMap 同步到 `$CONFIG_PATH`。引擎启动后，worker 读取 `mmc-local-inprocess.conf`，standalone 子进程读取同目录的 `mmc-local-standalone.conf`。模板和字段注释在 `examples/deployer/startup/roles/kv_store_backends/memcache/`。
-    4. `user_config.json` 中 `kv_cache_store_config.backend` 设为 `memcache`。A3 的 `local_service_mode` 设为 `standalone`。P/D connector 与 [P/D传输Connector选型](README.md#table_Connector) 保持一致。
+    4. `user_config.json` 中 `kv_cache_store_config.backend` 设为 `memcache`。Atlas 800I A3超节点服务器的 `local_service_mode` 设为 `standalone`。P/D connector 与 [P/D传输Connector选型](README.md#table_Connector) 保持一致。
     5. 执行 `examples/deployer/deploy.py` 做全量部署。部署前请参见[部署前安全预检](../../../deployment/k8s/README.md#deployment-security-precheck)并确认推理 NodePort 不与集群里已有服务冲突。修改模式、部署环境中的 `MMC_LOCAL_CONFIG_PATH` 或上述两份 conf 后，不要只执行 `--update_config`。prompt 不少于 128 token 才会按 chunk 入池。
 
 ### 验证特性
@@ -271,12 +271,12 @@ conf 中填写了 `/dev/nvme0n1` 或 `/dev/loop0`，容器内 LocalService 找�
 
 **原因分析**
 
-`ubsio.disk.path` 是容器内路径。宿主机设备必须通过 `volumeDevices` 映射为 `/dev/memcache-ubsio0`。另外，本进程 `dram.size = 0GB` 时不会打开 SSD。A3 standalone 下这是 worker 客户端的预期状态，SSD 是否打开要看 LocalService 加载的 standalone 文件。A2 若仍使用模板中的 `device_sdma`，协议与硬件不匹配。
+`ubsio.disk.path` 是容器内路径。宿主机设备必须通过 `volumeDevices` 映射为 `/dev/memcache-ubsio0`。另外，本进程 `dram.size = 0GB` 时不会打开 SSD。Atlas 800I A3超节点服务器 standalone 下这是 worker 客户端的预期状态，SSD 是否打开要看 LocalService 加载的 standalone 文件。Atlas 800I A2推理服务器 若仍使用模板中的 `device_sdma`，协议与硬件不匹配。
 
 **解决步骤**
 
 1. 引擎卷使用 `ephemeral.volumeClaimTemplate`，`volumeMode: Block`。`storageClassName` 与步骤 1 创建的 StorageClass 同名，memcache 示例是 `memcache-ubsio-local`。删 Pod 时 PVC 一起删除，旧 PV 先进入 Released；provisioner 按 StorageClass 的 `reclaimPolicy: Delete` 删除旧 PV 并重新发现为 Available。手工 `Retain` 的静态 PV 会停在 Released。`volumeDevices.devicePath` 与 standalone 文件中的 `ubsio.disk.path` 都设为 `/dev/memcache-ubsio0`。
-2. A2 的 `ock.mmc.local_service.protocol` 设为 `device_rdma`，并由 `dram.size > 0` 的进程打开 SSD。A3 只在 `mmc-local-standalone.conf` 中把 `dram.size` 设为大于 0、`storage.enabled` 设为 `true`。
+2. Atlas 800I A2推理服务器的 `ock.mmc.local_service.protocol` 设为 `device_rdma`，并由 `dram.size > 0` 的进程打开 SSD。Atlas 800I A3超节点服务器只在 `mmc-local-standalone.conf` 中把 `dram.size` 设为大于 0、`storage.enabled` 设为 `true`。
 3. `deploy_mode` 使用 `multi_deployment`，避免 InferServiceSet 丢掉 `volumeDevices`。
 4. 块设备准备方式见 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM%20+%20SSD%20多级池化%20Kubernetes%20配置示例.md)。
 

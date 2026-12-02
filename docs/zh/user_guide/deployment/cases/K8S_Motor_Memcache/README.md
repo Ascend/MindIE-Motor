@@ -434,7 +434,7 @@ python3 deploy.py --mode general_config --deploy-scenario separate --hardware-ty
 
 ![MemCache 配置文件](img/12-memcache-config-files.png)
 
-> **注**：Atlas 800I A3 超节点使用 `standalone` 模式，两份 conf 分工不同：`mmc-local-inprocess.conf` 为 vLLM worker 的客户端配置，A3 standalone 下保持 `dram.size = 0GB`、`storage.enabled = false`、`ubsio.disk.path` 为空；`mmc-local-standalone.conf` 为独立 LocalService 的配置，由它打开 DRAM 池和 SSD，其中 `ubsio.standalone.device_count` 填 `1`。协议按硬件填写：A2 为 `device_rdma`，A3 为 `device_sdma`，A5 为 `device_urma`。
+> **注**：Atlas 800I A3超节点服务器使用 `standalone` 模式，两份 conf 分工不同：`mmc-local-inprocess.conf` 为 vLLM worker 的客户端配置，Atlas 800I A3超节点服务器 standalone 下保持 `dram.size = 0GB`、`storage.enabled = false`、`ubsio.disk.path` 为空；`mmc-local-standalone.conf` 为独立 LocalService 的配置，由它打开 DRAM 池和 SSD，其中 `ubsio.standalone.device_count` 填 `1`。协议按硬件填写：Atlas 800I A2推理服务器为 `device_rdma`，Atlas 800I A3超节点服务器为 `device_sdma`，Ascend 950PR&950DT系列产品为 `device_urma`。
 
 MemCache 详细配置参考：[KV池化能力](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docs/zh/user_guide/features/inference_scheduling/kv_cache_store/memcache.md)
 

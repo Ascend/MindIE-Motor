@@ -139,7 +139,7 @@ Released to pair with the vllm-ascend v0.26.0rc images.
 
 ### Base image and dependency vulnerability risk
 
-The base image may contain unfixed vulnerabilities. These tags are built from the vllm-ascend `v0.26.0rc1` images. The A2 openEuler Dockerfile uses `quay.nju.edu.cn/ascend/vllm-ascend:v0.26.0rc1-openeuler`. A3 and A5 use `v0.26.0rc1-a3-openeuler` and `v0.26.0rc1-a5-openeuler`. The Ubuntu tags use the matching `v0.26.0rc1` tags without the openEuler suffix.
+The base image may contain unfixed vulnerabilities. These tags are built from the vllm-ascend `v0.26.0rc1` images. The Atlas 800I A2 openEuler Dockerfile uses `quay.nju.edu.cn/ascend/vllm-ascend:v0.26.0rc1-openeuler`. Atlas 800I A3 and Ascend 950PR&950DT products use `v0.26.0rc1-a3-openeuler` and `v0.26.0rc1-a5-openeuler`. The Ubuntu tags use the matching `v0.26.0rc1` tags without the openEuler suffix.
 
 vLLM `0.26.0rc1` has multiple disclosed CVEs. Examples:
 
@@ -213,16 +213,16 @@ Dedicated images for Kimi K3.
 
 | Version | Description | Notes |
 |---|---|---|
-| 3.3.0b1 | Released to pair with the vllm-ascend v0.32.0rc1 images. | vllm-ascend 0.32.0rc1, chips a2 / a3 / a5. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `a8336f470cea1119d5b5c68475a2127d615f8d7f` |
-| 3.2.0 | SGLang v0.5.21 镜像，与 vLLM-Ascend v0.30.0 并列发布 | 2026/10/30: vLLM-Ascend 0.30.0, chips a2 / a3 / a5; SGLang 0.5.21, chips a3 / a5. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `v3.2.0`, commit `8dc4d50ba2a55f6e324e03f8a6bddb29d88c010e` |
-| 3.2.0b6 | Released to pair with the vllm-ascend v0.32.0rc1 images. | vllm-ascend 0.32.0rc1, chips a2 / a3 / a5. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `25c34ef0e16315910a876a58ba9478514a400f1d` |
-| 3.2.0b5 | Released to pair with the vllm-ascend v0.32.0rc1 images. | vllm-ascend 0.32.0rc1, chips a2 / a3 / a5. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `25c34ef0e16315910a876a58ba9478514a400f1d` |
-| 3.2.0b4 | Released to pair with the vllm-ascend v0.27.1rc1 images | vllm-ascend 0.27.1rc1, chips a2 / a3 / a5. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `4ba458a2d6f9c3862b95d9fbf1d02d819d14b9da` |
-| 3.1.1 | Released to pair with the vllm-ascend v0.23.0.post1 images | vllm-ascend 0.23.0.post1, chips a2 / a3 / a5. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `af4b7f755b995396064ab038ef4ae3c4407b7cdb` |
-| 3.2.0b3 | Released to pair with the vllm-ascend v0.26.0rc2 images, in which vllm-ascend fixes several critical issues | vllm-ascend 0.26.0rc2, chips a2 / a3 / a5. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `af4b7f755b995396064ab038ef4ae3c4407b7cdb` |
-| deepseek_v4.1_flash | Released to pair with the vllm-ascend `deepseek-v4.1-flash` images | vllm-ascend `deepseek-v4.1-flash` series (`3.2.0+deepseek.v4.1.flash`), chips a2 / a3. Source branch `master`, commit `65125d851660163bd5591ebfc8b1ee92b234fb29` |
-| 3.2.0b1 | Released to pair with the vllm-ascend v0.26.0rc images | vllm-ascend 0.26.0rc1, chips a2 / a3 / a5. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `v3.2.0.beta.1`, commit `d6554728c45f06208b1992ba1f1411e1371c3f82` |
-| 3.1.0 | MindIE-Motor 3.1.0 | 2026/08/18: vllm-ascend 0.23.0, chips a2 / a3 / a5. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `v3.1.0`, commit `34e8335241c7f054e0c4607dbd7c3096d401e37b` |
+| 3.3.0b1 | Released to pair with the vllm-ascend v0.32.0rc1 images. | vllm-ascend 0.32.0rc1, Atlas 800I A2 / Atlas 800I A3 / Ascend 950PR&950DT products. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `a8336f470cea1119d5b5c68475a2127d615f8d7f` |
+| 3.2.0 | SGLang v0.5.21 镜像，与 vLLM-Ascend v0.30.0 并列发布 | 2026/10/30: vLLM-Ascend 0.30.0, Atlas 800I A2 / Atlas 800I A3 / Ascend 950PR&950DT products; SGLang 0.5.21, chips a3 / 950. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `v3.2.0`, commit `8dc4d50ba2a55f6e324e03f8a6bddb29d88c010e` |
+| 3.2.0b6 | Released to pair with the vllm-ascend v0.32.0rc1 images. | vllm-ascend 0.32.0rc1, Atlas 800I A2 / Atlas 800I A3 / Ascend 950PR&950DT products. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `25c34ef0e16315910a876a58ba9478514a400f1d` |
+| 3.2.0b5 | Released to pair with the vllm-ascend v0.32.0rc1 images. | vllm-ascend 0.32.0rc1, Atlas 800I A2 / Atlas 800I A3 / Ascend 950PR&950DT products. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `25c34ef0e16315910a876a58ba9478514a400f1d` |
+| 3.2.0b4 | Released to pair with the vllm-ascend v0.27.1rc1 images | vllm-ascend 0.27.1rc1, Atlas 800I A2 / Atlas 800I A3 / Ascend 950PR&950DT products. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `4ba458a2d6f9c3862b95d9fbf1d02d819d14b9da` |
+| 3.1.1 | Released to pair with the vllm-ascend v0.23.0.post1 images | vllm-ascend 0.23.0.post1, Atlas 800I A2 / Atlas 800I A3 / Ascend 950PR&950DT products. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `af4b7f755b995396064ab038ef4ae3c4407b7cdb` |
+| 3.2.0b3 | Released to pair with the vllm-ascend v0.26.0rc2 images, in which vllm-ascend fixes several critical issues | vllm-ascend 0.26.0rc2, Atlas 800I A2 / Atlas 800I A3 / Ascend 950PR&950DT products. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `af4b7f755b995396064ab038ef4ae3c4407b7cdb` |
+| deepseek_v4.1_flash | Released to pair with the vllm-ascend `deepseek-v4.1-flash` images | vllm-ascend `deepseek-v4.1-flash` series (`3.2.0+deepseek.v4.1.flash`), Atlas 800I A2 / Atlas 800I A3. Source branch `master`, commit `65125d851660163bd5591ebfc8b1ee92b234fb29` |
+| 3.2.0b1 | Released to pair with the vllm-ascend v0.26.0rc images | vllm-ascend 0.26.0rc1, Atlas 800I A2 / Atlas 800I A3 / Ascend 950PR&950DT products. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `v3.2.0.beta.1`, commit `d6554728c45f06208b1992ba1f1411e1371c3f82` |
+| 3.1.0 | MindIE-Motor 3.1.0 | 2026/08/18: vllm-ascend 0.23.0, Atlas 800I A2 / Atlas 800I A3 / Ascend 950PR&950DT products. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `v3.1.0`, commit `34e8335241c7f054e0c4607dbd7c3096d401e37b` |
 | kimi_k3 | Kimi K3 dedicated image | 2026/08/03: vllm-ascend `kimi-k3` series (`3.1.0+kimi.k3`). Source branch `v3.1.0`, commit `636f9623fcf771a4902f5814f3536947df3b0485` |
 | 3.1.0b1 | MindIE-Motor 3.1.0 beta.1 | 2026/07/23: vllm-ascend 0.23.0rc1. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `v3.1.0`, commit `85aec828752b6d1832747b35fa0e41eb52ae70de` |
 | 3.0.0b2 | MindIE-Motor 3.0.0 Beta2 | 2026/06/08: vllm-ascend v0.20.2rc1 |

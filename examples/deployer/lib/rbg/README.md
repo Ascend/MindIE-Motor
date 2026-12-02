@@ -316,26 +316,26 @@ ClusterRole 时也必须具备对应的集群范围权限，否则会被 Kuberne
 
 ### `sp-block` 与超节点调度
 
-mind-cluster v26.2.0 实现了 A3、A5 的超节点调度及 `sp-block` 处理；是否启用这些能力，
+mind-cluster v26.2.0 实现了Atlas 800I A3超节点服务器、Ascend 950PR&950DT系列产品的超节点调度及 `sp-block` 处理；是否启用这些能力，
 取决于实际选择的策略、作业资源、拓扑和部署适配。不能把当前 RBG 的接入限制概括为硬件或调度器不支持。
 
 **Ascend Volcano 的策略选择与分块语义：**
 
 - `get910CardHandlerName()` 优先采用有效的 `huawei.com/schedule_policy`；没有有效显式策略、
-  但存在 `sp-block` 时，才通过 `getA3HandlerNameWithSpBlock()` 选择 A3 超节点处理器。
-- A3 的 `sp-block` 指定一个逻辑超节点的 NPU 数，`checkSpBlock()` 将其换算成节点数，
+  但存在 `sp-block` 时，才通过 `getA3HandlerNameWithSpBlock()` 选择Atlas 800I A3超节点服务器。
+- Atlas 800I A3超节点服务器的 `sp-block` 指定一个逻辑超节点的 NPU 数，`checkSpBlock()` 将其换算成节点数，
   `selectSuperPodForJob()` 按物理超节点拓扑选择逻辑块。本例 P/D 各为一个 16 NPU Pod，
   `sp-block=16` 对应每块一个节点，两个逻辑块不保证来自同一物理超节点；这不表示 `sp-block` 没有亲和作用。
-- A5 默认注入的 `chip8-node8` 映射到 `module910bx8Name`，是节点内互联策略。
-  有效显式策略优先，因此同时生成 `sp-block=8` 也不会自动启用 A5 超节点处理器。
-  A5 的 `chip8-node8-ra64-sp` 处理器则会读取和校验 `sp-block`，并结合框亲和参数 `ra-block` 调度。
+- Ascend 950PR&950DT系列产品默认注入的 `chip8-node8` 映射到 `module910bx8Name`，是节点内互联策略。
+  有效显式策略优先，因此同时生成 `sp-block=8` 也不会自动启用Ascend 950PR&950DT系列产品。
+  Ascend 950PR&950DT系列产品的 `chip8-node8-ra64-sp` 处理器则会读取和校验 `sp-block`，并结合框亲和参数 `ra-block` 调度。
 
 相关策略与硬件的对应关系如下；本表说明调度器能力，不表示当前 Motor RBG 适配器允许配置这些策略：
 
 | `huawei.com/schedule_policy` | 对应场景 |
 |-----------------------------|----------|
-| `chip2-node16-sp` | A3 超节点，每节点 16 NPU |
-| `chip2-node8-sp` | A3 超节点，每节点 8 NPU |
+| `chip2-node16-sp` | Atlas 800I A3超节点服务器，每节点 16 NPU |
+| `chip2-node8-sp` | Atlas 800I A3超节点服务器，每节点 8 NPU |
 | `chip8-node8` | 节点内 8 卡互联，非超节点策略 |
 | `chip8-node8-sp` | Atlas 850风冷超节点、Atlas 850E风冷超节点 |
 | `chip8-node8-ra64-sp` | Atlas 950 SuperPoD液冷超节点 |
@@ -343,7 +343,7 @@ mind-cluster v26.2.0 实现了 A3、A5 的超节点调度及 `sp-block` 处理�
 
 **当前 Motor RBG 的适配边界：**
 
-- `validate_rbg_gang_configuration()` 直接拒绝 `*-sp`。Ascend Volcano 的 A5 超节点处理器同时存在
+- `validate_rbg_gang_configuration()` 直接拒绝 `*-sp`。Ascend Volcano 的Ascend 950PR&950DT系列产品超节点处理器同时存在
   普通作业的 `selectNodesForJob()` 和 InferService 的 `selectNodesForInferService()` 路径；
   InferService 跨实例亲和需要相应身份信息，不能据此推断所有超节点调度都依赖 infer-operator 身份注入。
 - RBG 的 Gang 调度创建组级 PodGroup，并通过 `scheduling.k8s.io/group-name` 绑定 Pod，
@@ -363,15 +363,15 @@ mind-cluster v26.2.0 实现了 A3、A5 的超节点调度及 `sp-block` 处理�
 源码依据（Ascend 路径均相对于 mind-cluster v26.2.0 的 `component/ascend-for-volcano/`）：
 
 - `internal/npu/factory.go`、`common/util/constants.go`：策略优先级及硬件对应关系。
-- `internal/npu/ascend910/ascend910a3/superpod/frame.go`：A3 分块校验和节点选择。
-- `internal/npu/policy/chip8node8ra64sp/job.go`、`frame.go`、`infer_service.go`：A5 分块及两类作业路径。
+- `internal/npu/ascend910/ascend910a3/superpod/frame.go`：Atlas 800I A3超节点服务器分块校验和节点选择。
+- `internal/npu/policy/chip8node8ra64sp/job.go`、`frame.go`、`infer_service.go`：Ascend 950PR&950DT系列产品分块及两类作业路径。
 - `plugin/job.go`：组级 NPU 识别和注解读取。
 - RBG v0.8.0 的 `pkg/scheduler/volcano/manager.go`：PodGroup 创建及 Pod 绑定。
 - 本文 Motor 基线的 `lib/rbg/config.py`、`pods.py`、`render.py`：适配器校验与注解生成。
 
-## A2、A3、A5 配置调整
+## 服务器配置调整
 
-以匹配模型、引擎和硬件的现有 `user_config.json` 为起点，三类硬件共同需要核对：
+以匹配模型、引擎和硬件的现有 `user_config.json` 为起点，三类硬件（Atlas 800I A2推理服务器、Atlas 800I A3超节点服务器、Ascend 950PR&950DT系列产品）共同需要核对：
 
 1. 将 `motor_deploy_config.deploy_mode` 设为 `"rbg"`；需要指定名称时，在同一对象内添加
    `rbg_config.name` / `logical_service_name`。首次部署缺省启用 Volcano 组调度，默认值见上文。
@@ -383,23 +383,23 @@ mind-cluster v26.2.0 实现了 A3、A5 的超节点调度及 `sp-block` 处理�
 4. 核对每个引擎角色的实例数、每实例 Pod 数和每 Pod NPU 数，并按上一节检查调度注解。
    `motor_deploy_config.prefill_node_selector` / `decode_node_selector` 可附加业务标签，
    不能覆盖生成器要求的硬件标签，校验见 [`pods.py`](pods.py)。
-   硬件网络环境变量继续使用相应的 `env.json`；RBG 适配不自动将 A3 通信配置转换为 A2/A5 配置。
+   硬件网络环境变量继续使用相应的 `env.json`；RBG 适配不自动将Atlas 800I A3超节点服务器通信配置转换为Atlas 800I A2推理服务器/Ascend 950PR&950DT系列产品配置。
 
 以下以仓库现有 DeepSeek-V4.1-Flash vLLM 典配展示差异；数值取自所链接的原文件，迁移后仍需检查调度限制：
 
 | 硬件及配置来源 | `hardware_type` | P/D 实例数 | 每实例 Pod 数（P/D） | 每 Pod NPU 数（P/D） | P DP×TP×PP | D DP×TP×PP | KV 配置 |
 |----------------|-----------------|------------|----------------------|----------------------|------------|------------|---------|
-| [A2 配置](../../../../model_configs/vllm/models/deepseek_v4.1_flash/A2/user_config.json) | `800I_A2` | 1 / 1 | 2 / 2 | 8 / 8 | 4×4×1 | 8×2×1 | mooncake |
-| [A3 配置](../../../../model_configs/vllm/models/deepseek_v4.1_flash/A3/user_config.json) | `800I_A3` | 1 / 1 | 1 / 1 | 16 / 16 | 4×4×1 | 8×2×1 | memcache standalone |
-| [A5 配置](../../../../model_configs/vllm/models/deepseek_v4.1_flash/A5/user_config.json) | `Ascend950` | 1 / 1 | 1 / 1 | 8 / 8 | 8×1×1 | 8×1×1 | memcache inprocess |
+| [Atlas 800I A2推理服务器配置](../../../../model_configs/vllm/models/deepseek_v4.1_flash/A2/user_config.json) | `800I_A2` | 1 / 1 | 2 / 2 | 8 / 8 | 4×4×1 | 8×2×1 | mooncake |
+| [Atlas 800I A3超节点服务器配置](../../../../model_configs/vllm/models/deepseek_v4.1_flash/A3/user_config.json) | `800I_A3` | 1 / 1 | 1 / 1 | 16 / 16 | 4×4×1 | 8×2×1 | memcache standalone |
+| [Ascend 950PR&950DT系列产品配置](../../../../model_configs/vllm/models/deepseek_v4.1_flash/A5/user_config.json) | `Ascend950` | 1 / 1 | 1 / 1 | 8 / 8 | 8×1×1 | 8×1×1 | memcache inprocess |
 
 每个实例的 `Pod 数 × 每 Pod NPU 数` 与其 `DP × TP × PP` 在上述典配中均相等：
-A2、A3 的 P/D 每实例均为 16 NPU，A5 均为 8 NPU。初始 P+D 总申请量分别为 32、32、16 NPU。
+Atlas 800I A2推理服务器、Atlas 800I A3超节点服务器的 P/D 每实例均为 16 NPU，Ascend 950PR&950DT系列产品均为 8 NPU。初始 P+D 总申请量分别为 32、32、16 NPU。
 每个 Pod 的 NPU 必须由同一 Kubernetes Node 提供；不能把多个节点的零散资源拼成一个 Pod。
 
 引擎和通信参数也必须随硬件成套替换：
 
-| 参数（P / D） | A2 | A3 | A5 |
+| 参数（P / D） | Atlas 800I A2推理服务器 | Atlas 800I A3超节点服务器 | Ascend 950PR&950DT系列产品 |
 |---------------|----|----|----|
 | `quantization` | `ascend` / `ascend` | `ascend` / `ascend` | `deepseek_v4_fp8` / `deepseek_v4_fp8` |
 | `max-num-batched-tokens` | 4096 / 512 | 8192 / 512 | 5120 / 1024 |
@@ -412,27 +412,27 @@ A2、A3 的 P/D 每实例均为 16 NPU，A5 均为 8 NPU。初始 P+D 总申请�
 | `MOTOR_ENABLE_IPC_HOST`（公共环境） | 1 | 1 | 1 |
 
 “未显式设置”表示原 `env.json` 中没有该项，不应自行补成其他硬件的取值。表中的端口是对应
-connector 内的初始值，不要将 A5 端口改回 A2/A3 的值；运行时端口分配仍遵循 NodeManager 配置。
+connector 内的初始值，不要将Ascend 950PR&950DT系列产品端口改回Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器 的值；运行时端口分配仍遵循 NodeManager 配置。
 
 RBG v0.8.0 的 `api/workloads/v1alpha2/helper.go:GetGroupSize()` 对 `customComponentsPattern`
-只计角色 `replicas`，未乘组件的 `size`。因此 A2 的 P/D 实际合计 4 个引擎 Pod，却只按 2 个计入
-组级 `minMember`；还应加上实际启用的控制和 KV 等角色。A2 的资源典配数值正确，但不能将当前
+只计角色 `replicas`，未乘组件的 `size`。因此Atlas 800I A2推理服务器的 P/D 实际合计 4 个引擎 Pod，却只按 2 个计入
+组级 `minMember`；还应加上实际启用的控制和 KV 等角色。Atlas 800I A2推理服务器的资源典配数值正确，但不能将当前
 组级 Gang 阈值视为覆盖全部 Pod；使用多 Pod 实例时需先核实或补齐该计数，不能为绕过限制缩减典配资源。
-A3/A5 当前 P/D 均为单 Pod，此项不会造成引擎 Pod 少计，但仍需满足前文的硬件调度接入条件。
+Atlas 800I A3超节点服务器/Ascend 950PR&950DT系列产品当前 P/D 均为单 Pod，此项不会造成引擎 Pod 少计，但仍需满足前文的硬件调度接入条件。
 
 硬件字段处理见 [`pods.py` 的 `_hardware`](pods.py) 和
 [`generator/engine.py`](../generator/engine.py)：
 
-- **A2**：按 A2 典配设置 `hardware_type` 和上述 Pod/NPU 数。生成器设置
+- **Atlas 800I A2推理服务器**：按 A2 典配设置 `hardware_type` 和上述 Pod/NPU 数。生成器设置
   `accelerator=huawei-Ascend910` 与集群对应的 `accelerator-type`，资源名为 `huawei.com/Ascend910`，
   不自动添加 `sp-block`。
-- **A3**：使用 A3 典配的硬件和数量字段，资源名同 A2；未手工覆盖注解时，自动设置
+- **Atlas 800I A3超节点服务器**：使用 A3 典配的硬件和数量字段，资源名同Atlas 800I A2推理服务器；未手工覆盖注解时，自动设置
   `sp-block=每实例 Pod 数 × 每 Pod NPU 数`。DeepSeek-V4.1-Flash A3 的 P/D 均为单 Pod，
   自动得到 `sp-block=16/16`，不会触发默认组调度的 P/D 硬件策略不一致校验；仍需核实上一节的
   RBG 调度接入，并先修正下文列出的 Prefill MultiConnector 层级问题，不能据此认定可直接部署。
   其他典配仍可能不一致，例如 DeepSeek-V3.1 A3 的 P=1、D=2 会得到 `16/32`，默认组调度会拒绝；
   迁移前必须核对 P/D 的 `sp-block` 是否一致，不能仅为绕过校验随意修改 Pod/NPU 数。
-- **A5**：上表典配的 `hardware_type` 为 `Ascend950`，需使用对应的 A5 Pod/NPU 数和引擎配置。
+- **Ascend 950PR&950DT系列产品**：上表典配的 `hardware_type` 为 `Ascend950`，需使用对应的Ascend 950PR&950DT系列产品 Pod/NPU 数和引擎配置。
   生成器设置 `accelerator=huawei-npu`，移除 `accelerator-type`，资源名为 `huawei.com/npu`，
   按相同公式设置 `sp-block`，并默认设置 `huawei.com/schedule_policy: chip8-node8`。
   `chip8-node8` 是节点内互联策略，不会因为同时存在 `sp-block` 而变成超节点策略。
@@ -444,13 +444,13 @@ A3/A5 当前 P/D 均为单 Pod，此项不会造成引擎 Pod 少计，但仍需
   配置入口见 [`apply_pd_heterogeneous_node_selector`](../generator/engine.py)。
 
 云原生 RBG 示例的 `hardware_type` 为 `800I_A3`、P/D 均为单 Pod、每 Pod 16 NPU。
-使用 A2/A5 或其他模型时，需要替换对应的硬件、数量、引擎配置及 `env.json`，不能只修改硬件名称。
+使用 Atlas 800I A2推理服务器/Ascend 950PR&950DT系列产品或其他模型时，需要替换对应的硬件、数量、引擎配置及 `env.json`，不能只修改硬件名称。
 
-### A5 DeepSeek-V4.1-Flash 部署参数
+### Ascend 950PR&950DT系列产品 DeepSeek-V4.1-Flash 部署参数
 
-A5 的完整配置位于 `model_configs/vllm/models/deepseek_v4.1_flash/A5/`，关键参数如下：
+Ascend 950PR&950DT系列产品的完整配置位于 `model_configs/vllm/models/deepseek_v4.1_flash/A5/`，关键参数如下：
 
-| 字段 | A5 取值 |
+| 字段 | Ascend 950PR&950DT系列产品取值 |
 |------|---------|
 | `motor_deploy_config.hardware_type` | `Ascend950` |
 | `p_instances_num` / `d_instances_num` | `1` / `1` |
@@ -468,7 +468,7 @@ A5 的完整配置位于 `model_configs/vllm/models/deepseek_v4.1_flash/A5/`，�
 | P/D `HCCL_CONNECT_TIMEOUT` / `HCCL_EXEC_TIMEOUT` | `1200` / `2040` |
 | NPU 总数（P+D） | `16` |
 
-以下引擎参数位于 P/D 各自的 `engine_config`，应从 A5 完整典配保留；不要只替换部署资源字段：
+以下引擎参数位于 P/D 各自的 `engine_config`，应从Ascend 950PR&950DT系列产品完整典配保留；不要只替换部署资源字段：
 
 | `engine_config` 参数 | Prefill | Decode |
 |----------------------|---------|--------|
@@ -503,9 +503,9 @@ A5 的完整配置位于 `model_configs/vllm/models/deepseek_v4.1_flash/A5/`，�
 最后两行的 `kv_connector_extra_config` 均位于 `kv_transfer_config` 下。
 AscendStoreConnector 内的 `lookup_rpc_port` 保持字符串 `"0"`，`use_layerwise` 保持 `false`；
 确认运行镜像中存在默认客户端配置 `/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf`。`enforce-eager` 和 `speculative-config.enforce_eager` 位于不同层级，
-不要互相替换；A5 Decode 的重计算开关在 `additional-config.scheduler_config` 内，不能照抄 A3 的扁平写法。
+不要互相替换；Ascend 950PR&950DT系列产品 Decode 的重计算开关在 `additional-config.scheduler_config` 内，不能照抄Atlas 800I A3超节点服务器的扁平写法。
 
-A5 的完整 `env.json` 还应保留以下公共环境和 P/D 环境。公共环境位于 `motor_common_env`，
+Ascend 950PR&950DT系列产品的完整 `env.json` 还应保留以下公共环境和 P/D 环境。公共环境位于 `motor_common_env`，
 引擎环境分别位于 `motor_engine_prefill_env` 与 `motor_engine_decode_env`：
 
 | 环境变量 | 公共或 Prefill 取值 | Decode 取值 |
@@ -568,25 +568,25 @@ A5 的完整 `env.json` 还应保留以下公共环境和 P/D 环境。公共环
 - 两个 selector 示例为空，不要求集群预先具有自定义标签；若需 P/D 位于同一指定超节点，
   在两个对象中填写相同的真实成员标签，例如 `example.com/supernode=sp-01`。
   该标签需自行准确维护，不是 Motor 自动生成的标签，也不代替硬件拓扑和调度接入。
-- 原 A5 `user_config.json` 仍含 `image_name`、`weight_mount_path` 和模型路径占位符，且没有
+- 原Ascend 950PR&950DT系列产品 `user_config.json` 仍含 `image_name`、`weight_mount_path` 和模型路径占位符，且没有
   `deploy_mode` 与 `rbg_config`，不能原样提交。
 - 片段按字段合并；两个 `engine_config` 仅修改 `model`，不能覆盖原对象并丢失并行度、量化、
   MultiConnector 及其他引擎参数。`kv_cache_store_config` 和完整 `env.json` 也必须保留。
-- 必须使用 A5 整套 `env.json`，不要套用 A3 的 `HCCL_OP_EXPANSION_MODE` 等环境变量。
+- 必须使用Ascend 950PR&950DT系列产品整套 `env.json`，不要套用Atlas 800I A3超节点服务器的 `HCCL_OP_EXPANSION_MODE` 等环境变量。
 - 本例 `rbg_config` 省略重启策略和协调策略，使用默认值；需要显式配置全部字段时，合并前文
   [完整 rbg_config 示例](#完整-rbg_config-示例)中的对象，并按是否启用 DP 降级调整重启策略。
-- 上述资源和环境参数取自 A5 典配；默认 `chip8-node8` 未启用超节点策略，RBG 调度接入仍需按
+- 上述资源和环境参数取自Ascend 950PR&950DT系列产品典配；默认 `chip8-node8` 未启用超节点策略，RBG 调度接入仍需按
   [`sp-block` 与超节点调度](#sp-block-与超节点调度)核实，不能将配置合并完成视为调度和推理验收通过。
 
-### A3 DeepSeek-V4.1-Flash 的 MultiConnector 检查
+### Atlas 800I A3超节点服务器 DeepSeek-V4.1-Flash 的 MultiConnector 检查
 
-部署 A3 前检查 Prefill 的 `engine_config.kv_transfer_config.kv_connector_extra_config.connectors`。
+部署Atlas 800I A3超节点服务器前检查 Prefill 的 `engine_config.kv_transfer_config.kv_connector_extra_config.connectors`。
 当前 DeepSeek-V4.1-Flash A3 典配在 `engine_config.kv_transfer_config` 内又嵌套了一层
 `kv_transfer_config`，把 `connectors` 放在内层，而
 [`_classify_vllm_multi_connector()`](../../../../motor/common/resources/dispatch.py) 只读取
 `engine_config.kv_transfer_config.kv_connector_extra_config.connectors`，因此会把 dispatch profile
 判定为 `UNKNOWN`。应把 `connectors` 放到 `kv_connector_extra_config` 下，保留原两个 connector 的内容。
-A5 的对应层级已正确。这是 `model_configs` 典配自身的问题，不是 RBG 引入的；deployer 的 KV 校验
+Ascend 950PR&950DT系列产品的对应层级已正确。这是 `model_configs` 典配自身的问题，不是 RBG 引入的；deployer 的 KV 校验
 不会发现该层级错误，不能把“部署 Job 成功”当作 KV 协议正确。
 
 复制 A3 典配后，用下面完整对象替换 Prefill 的 `engine_config.kv_transfer_config`，
@@ -622,7 +622,7 @@ A5 的对应层级已正确。这是 `model_configs` 典配自身的问题，不
 }
 ```
 
-修正后确认 A3 Prefill 的 `connectors` 路径与 Decode 一致；Decode 保持 `kv_consumer` 和原 `30100`
+修正后确认Atlas 800I A3超节点服务器 Prefill 的 `connectors` 路径与 Decode 一致；Decode 保持 `kv_consumer` 和原 `30100`
 端口，不能将 Prefill 对象整体复制给 Decode。本文只修正部署说明和替换示例，原始 `model_configs`
 文件仍需在用户复制的配置目录内按上述结构修正。
 

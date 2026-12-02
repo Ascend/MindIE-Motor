@@ -20,14 +20,14 @@
 - [2026.11.11]: 🚀 MindIE Motor 3.3.0b1 发布，配套 vLLM-Ascend 0.32 RC 版本
 - [2026.10.28]: 🚀 MindIE Motor 3.2.0 发布，配套 vLLM-Ascend 0.30.0 版本
 - [2026.10.28]: 🚀 优化 Docker only 部署方案，部署流程大幅简化
-- [2026.10.28]: 🚀 支持950系列服务器部署跨超节点的推理服务
+- [2026.10.28]: 🚀 支持Ascend 950PR&950DT系列产品部署跨超节点的推理服务
 - [2026.10.28]: 🚀 支持故障场景下的卡级缩容，故障卡退出服务，其余卡继续推理
 - [2026.10.28]: 🚀 支持基于 HPA 的自动扩缩容，按业务流量调整 Prefill 与 Decode 实例配比
 - [2026.08.19]: 🚀 MindIE Motor 3.1.0 发布，配套 vLLM-Ascend 0.23.0 版本
 - [2026.08.19]: 🚀 代码仓由 MindIE PyMotor 更名为 MindIE Motor
 - [2026.08.19]: 🚀 支持 SGLang 推理引擎
 - [2026.08.19]: 🚀 支持对接 MemCache 池化后端，提高KV Cache缓存利用率
-- [2026.08.19]: 🚀 支持在 Ascend 950 系列产品上部署推理服务
+- [2026.08.19]: 🚀 支持在Ascend 950PR&950DT系列产品上部署推理服务
 - [2026.08.19]: 🚀 支持 D2D 权重直传，重启引擎从内存加载权重，缩短服务启动时间
 - [2026.03]: 🚀 MindIE Motor 正式开源
 
@@ -56,23 +56,23 @@ MindIE Motor 是面向大语言模型分布式推理的请求调度框架，提�
          <tr><th id="常用模型" style="font-size:18px" align="center" colspan="5">🤖 常用模型</th></tr>
         <tr>
           <th align="left">模型</th>
-          <th align="center">Atlas 800I A2</th>
-          <th align="center">Atlas 800I A3 超节点</th>
-          <th align="center">Atlas 950系列服务器</th>
+          <th align="center">Atlas 800I A2推理服务器</th>
+          <th align="center">Atlas 800I A3超节点服务器</th>
+          <th align="center">Ascend 950PR&950DT系列产品</th>
           <th align="center">适配状态</th>
         </tr>
-        <tr><td>DeepSeek-V4.1-Flash</td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4.1_flash/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4.1_flash/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4.1_flash/A5">A5</a></td><td align="center">已完成</td></tr>
-        <tr><td>DeepSeek-V4-Pro</td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4_pro/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4_pro/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4_pro/A5">A5</a></td><td align="center">已完成</td></tr>
-        <tr><td>DeepSeek-V4-Flash</td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4_flash/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4_flash/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4_flash/A5">A5</a></td><td align="center">已完成</td></tr>
-        <tr><td>DeepSeek-V3.1</td><td align="center"><a href="./model_configs/vllm/models/deepseek_v3.1/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v3.1/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v3.1/A5">A5</a></td><td align="center">已完成</td></tr>
-        <tr><td>GLM-5.3-Flash</td><td align="center"><a href="./model_configs/vllm/models/glm_5.3_flash/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5.3_flash/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5.3_flash/A5">A5</a></td><td align="center">已完成</td></tr>
-        <tr><td>GLM-5.3</td><td align="center"><a href="./model_configs/vllm/models/glm_5.3/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5.3/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5.3/A5">A5</a></td><td align="center">已完成</td></tr>
-        <tr><td>GLM-5.2</td><td align="center">A2</td><td align="center">A3</td><td align="center">A5</td><td align="center">待适配</td></tr>
-        <tr><td>GLM-5.1</td><td align="center"><a href="./model_configs/vllm/models/glm_5.1/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5.1/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5.1/A5">A5</a></td><td align="center">已完成</td></tr>
-        <tr><td>GLM-5</td><td align="center"><a href="./model_configs/vllm/models/glm_5/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5/A5">A5</a></td><td align="center">已完成</td></tr>
-        <tr><td>Kimi K3.1 PRO</td><td align="center">A2</td><td align="center">A3</td><td align="center">A5</td><td align="center">待适配（预计12月份）</td></tr>
-        <tr><td>MiniMax-M3.1-Flash</td><td align="center"><a href="./model_configs/vllm/models/minimax_m3.1_flash/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/minimax_m3.1_flash/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/minimax_m3.1_flash/A5">A5</a></td><td align="center">A2已完成，A3已完成，A5已完成</td></tr>
-        <tr><td>Qwen3.8-Flash-Next</td><td align="center"><a href="./model_configs/vllm/models/qwen3.8_flash_next/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/qwen3.8_flash_next/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/qwen3.8_flash_next/A5">A5</a></td><td align="center">已完成</td></tr>
+        <tr><td>DeepSeek-V4.1-Flash</td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4.1_flash/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4.1_flash/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4.1_flash/A5">950</a></td><td align="center">已完成</td></tr>
+        <tr><td>DeepSeek-V4-Pro</td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4_pro/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4_pro/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4_pro/A5">950</a></td><td align="center">已完成</td></tr>
+        <tr><td>DeepSeek-V4-Flash</td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4_flash/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4_flash/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v4_flash/A5">950</a></td><td align="center">已完成</td></tr>
+        <tr><td>DeepSeek-V3.1</td><td align="center"><a href="./model_configs/vllm/models/deepseek_v3.1/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v3.1/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/deepseek_v3.1/A5">950</a></td><td align="center">已完成</td></tr>
+        <tr><td>GLM-5.3-Flash</td><td align="center"><a href="./model_configs/vllm/models/glm_5.3_flash/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5.3_flash/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5.3_flash/A5">950</a></td><td align="center">已完成</td></tr>
+        <tr><td>GLM-5.3</td><td align="center"><a href="./model_configs/vllm/models/glm_5.3/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5.3/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5.3/A5">950</a></td><td align="center">已完成</td></tr>
+        <tr><td>GLM-5.2</td><td align="center">A2</td><td align="center">A3</td><td align="center">950</td><td align="center">待适配</td></tr>
+        <tr><td>GLM-5.1</td><td align="center"><a href="./model_configs/vllm/models/glm_5.1/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5.1/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5.1/A5">950</a></td><td align="center">已完成</td></tr>
+        <tr><td>GLM-5</td><td align="center"><a href="./model_configs/vllm/models/glm_5/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/glm_5/A5">950</a></td><td align="center">已完成</td></tr>
+        <tr><td>Kimi K3.1 PRO</td><td align="center">A2</td><td align="center">A3</td><td align="center">950</td><td align="center">待适配（预计12月份）</td></tr>
+        <tr><td>MiniMax-M3.1-Flash</td><td align="center"><a href="./model_configs/vllm/models/minimax_m3.1_flash/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/minimax_m3.1_flash/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/minimax_m3.1_flash/A5">950</a></td><td align="center">已完成</td></tr>
+        <tr><td>Qwen3.8-Flash-Next</td><td align="center"><a href="./model_configs/vllm/models/qwen3.8_flash_next/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/qwen3.8_flash_next/A3">A3</a></td><td align="center"><a href="./model_configs/vllm/models/qwen3.8_flash_next/A5">950</a></td><td align="center">已完成</td></tr>
        <tr><td>Qwen3-235B</td><td align="center"><a href="./model_configs/vllm/models/qwen_235b/A2">A2</a></td><td align="center"><a href="./model_configs/vllm/models/qwen_235b/A3">A3</a></td><td align="center">—</td><td align="center">已完成</td></tr>
         <tr><td colspan="5">适配状态以本表中的 MindIE Motor 配置链接为准。</td></tr>
       </table>
