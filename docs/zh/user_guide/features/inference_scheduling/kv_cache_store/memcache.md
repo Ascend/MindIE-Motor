@@ -13,7 +13,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 
 - LocalService 部署模式：支持inprocess（同进程，vLLM 内集成）和standalone（独立进程，NodeManager 自动拉起）两种模式，可根据硬件场景和隔离需求灵活选择。
 - KV events 广播（缓存感知调度）：MetaService 在 KV 块元数据写入/删除后通过 ZMQ PUB 广播事件，kv-conductor 订阅后计算 KV 亲和度，实现基于缓存的请求路由，提升 prefill 效率。
-- UBSIO/SSD 三级缓存：支持通过 UBSIO 引擎接入本地 NVMe SSD 作为第三级缓存，实现 HBM → DRAM → SSD 三级缓存架构，扩展缓存容量。Kubernetes 块设备准备见 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM+%20SSD%20多级池化%20Kubernetes%20配置示例.md)。生产环境仍需独占块设备，暂不直接按默认模板上线。
+- UBSIO/SSD 三级缓存：支持通过 UBSIO 引擎接入本地 NVMe SSD 作为第三级缓存，实现 HBM → DRAM → SSD 三级缓存架构，扩展缓存容量。Kubernetes 块设备准备见 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM%20+%20SSD%20多级池化%20Kubernetes%20配置示例.md)。生产环境仍需独占块设备，暂不直接按默认模板上线。
 - 多服务 kv_store 共享：支持跨推理服务复用 kv_store，通过target_job_id配置指向目标服务的 kv_store，减少重复缓存开销。
 
 ### 约束与限制
@@ -108,7 +108,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
     - `inprocess`：vLLM 进程内分配 DRAM，部署简单，资源占用少。
     - `standalone`：独立 LocalService 进程，NodeManager 自动拉起并监控，内存隔离更好，LocalService 崩溃不影响 vLLM。
 
-    Atlas 800I A3推理服务器 使用 standalone。如需覆盖 Atlas 800I A2推理服务器与Ascend 950PR系列产品 以外的默认值，在 `user_config.json` 中显式配置 `local_service_mode`。两种模式的差异和部署示例详见 [MemCache 分离部署方案](https://gitcode.com/Ascend/memcache/wiki/MemCache+vLLM+A3分离部署方案.md)。
+    Atlas 800I A3推理服务器 使用 standalone。如需覆盖 Atlas 800I A2推理服务器与Ascend 950PR系列产品 以外的默认值，在 `user_config.json` 中显式配置 `local_service_mode`。两种模式的差异和部署示例详见 [MemCache+vLLM+A3独立部署案例](https://gitcode.com/Ascend/memcache/wiki/MemCache+vLLM+A3独立部署案例.md)。
 
 5. （可选）开启 KV events 广播。<a id="kv-events-affinity"></a>
 
@@ -129,33 +129,44 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 
 6. （可选）启用 SSD 三级缓存。
 
-    块设备准备以 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM+%20SSD%20多级池化%20Kubernetes%20配置示例.md) 为准。下面是按该示例，用 `examples/deployer/deploy.py` 启用 MemCache SSD 的步骤。`kv_cache_store_config.backend` 为 `memcache`。Atlas 800I A2 与 Ascend 950PR 使用 `inprocess`，Atlas 800I A3 使用 `standalone`。
+    块设备准备以 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM%20+%20SSD%20多级池化%20Kubernetes%20配置示例.md) 为准。下面是按该示例，用 `examples/deployer/deploy.py` 启用 MemCache SSD 的步骤。`kv_cache_store_config.backend` 为 `memcache`。Atlas 800I A2 与 Ascend 950PR 使用 `inprocess`，Atlas 800I A3 使用 `standalone`。
 
     >[!NOTE] 说明
     >- 标准 attention 的 `connectors[0]` 使用 `MooncakeConnectorV1` 或 `MooncakeConnectorV2`，`connectors[1]` 使用 `AscendStoreConnector` 且 `"backend": "memcache"`。混合 attention 的 `connectors[0]` 使用 `MooncakeHybridConnector`。选型见 [P/D传输Connector选型](README.md#table_Connector)。
     >- 协议由用户按机型及组网填写，参见前面的 LocalService 通信协议配置表。
     >- `storage.enabled` 只在 `ubsio.disk.path` 非空且本进程 `dram.size > 0` 时由该进程打开 SSD。A3 standalone 的 worker 读 inprocess 文件，其中 `dram.size = 0GB`，因此 worker 不打开 SSD。SSD 只由独立 LocalService 按 standalone 文件打开。
     >- `ubsio.disk.path` 填容器内路径，单盘为 `/dev/memcache-ubsio0`，多盘用冒号拼接，例如 `/dev/memcache-ubsio0:/dev/memcache-ubsio1`。不要把宿主机 `/dev/nvme*` 或 `/dev/loop*` 写进 conf。
-    >- `examples/deployer` 的 storage 配置是 hostPath 目录挂载，不能传入块设备。块设备用 `volumeMode: Block` 的 PV/PVC，再以 `volumeDevices` 挂到引擎容器。`deploy_mode` 使用 `multi_deployment`。InferServiceSet 展开 Deployment 时会丢掉 `volumeDevices`。
+    >- `examples/deployer` 的 storage 配置是 hostPath 目录挂载，不能传入块设备。块设备用 `volumeMode: Block` 的 `ephemeral.volumeClaimTemplate`，再以 `volumeDevices` 挂到引擎容器。删 Pod 时 PVC 一起删除。PV 能否被下一只 Pod 绑定取决于回收策略，见步骤 2。`deploy_mode` 使用 `multi_deployment`。InferServiceSet 展开 Deployment 时会丢掉 `volumeDevices`。
     >- 节点内存需要大于 `ubsio.mem.size_in_gb × device_count` 再加上 vLLM 占用。只使用没有文件系统的独占盘。已经带文件系统的整盘不要分区、不要格式化。没有空闲物理盘时，按 wiki 在现有文件系统上建 loop 镜像再 `losetup`。`partition_disks.sh` 不在本仓库和 Motor 镜像中，Kubernetes 场景不要用它生成 conf 里的路径。
     >- `ubsio.standalone.force_new_disk` 只在这块盘第一次初始化时设为 `true`。`Start boostio success` 之后改回 `false` 再部署。之后重启 LocalService 会继续用已有盘上的缓存。
 
-    1. 准备块设备。集群已有 local-static-provisioner 时，给节点打标签 `memcache.io/ubsio-node`，在 `/mnt/local-pv/memcache-ubsio` 下放置指向独占盘或 loop 的符号链接，由 provisioner 生成 PV。没有 provisioner 时，手工创建 StorageClass（`kubernetes.io/no-provisioner`，`volumeBindingMode: Immediate`）和 `volumeMode: Block` 的 local PV，并用 `nodeAffinity` 绑到引擎所在节点。每个需要写 SSD 的引擎角色各用一块盘。没有空闲裸盘时，在已有文件系统上创建 loop 镜像并 `losetup`，再把 loop 设备做成 local PV。
-    2. 为每块盘创建 `volumeMode: Block` 的 PVC，并用 `volumeName` 绑定对应 PV。
-    3. 在 prefill、decode 引擎 Pod 上挂入块设备。Prefill 示例：
+    1. 准备块设备，并创建同名 StorageClass。安装 memcache 示例中的 `local-static-provisioner.yaml`。这份清单创建的 StorageClass 名是 `memcache-ubsio-local`：`provisioner` 为 `kubernetes.io/no-provisioner`，`volumeBindingMode` 为 `WaitForFirstConsumer`，`reclaimPolicy` 为 `Delete`。provisioner ConfigMap 里 `storageClassMap` 的键、StorageClass 的 `metadata.name`、下面引擎卷的 `storageClassName` 必须是同一个字符串。集群里已有的 `local-storage` 不能代替这个名字。然后给节点打标签 `memcache.io/ubsio-node`，在 `/mnt/local-pv/memcache-ubsio` 下放置指向独占盘或 loop 的符号链接。provisioner 为扫描目录里名称匹配 `memcache-ubsio*` 的块设备创建 `volumeMode: Block` 的 local PV，容量取该设备的实际字节数，并把这些 PV 归到 `memcache-ubsio-local`。每个需要写 SSD 的引擎角色各用一块盘。没有空闲裸盘时，在已有文件系统上创建 loop 镜像并 `losetup`，再把 loop 设备做成扫描目录里的符号链接。
+    2. Prefill 和 Decode 使用随 Pod 删除的块设备卷。`storage` 填写不大于该 PV 实际字节数的申请量。绑定条件是 PV 容量大于等于请求。按盘的标称容量向上取整后，请求会大于真实字节数，PVC 会一直 Pending。`storageClassName` 必须填写步骤 1 实际创建的类名；memcache 示例是 `memcache-ubsio-local`。现场若改了类名，YAML 里这一处要改成同一个名字，否则 ephemeral PVC 会因找不到该类停在 Pending，引擎 Pod 起不来。该类只绑定预先创建好的 Block PV，不会新建磁盘。删 Pod 时 PVC 一起删除，旧 PV 先进入 Released。provisioner 按 `reclaimPolicy: Delete` 删除旧 PV，再重新扫描设备；新建的 PV 在无人申请时为 Available，Pod 可以换到另一台已经准备好盘的节点。同一条 PV 不会从 Released 改回 Available。未安装该 provisioner、手工创建且保持默认 `Retain` 的静态 local PV，删 Pod 后停在 Released 并保留 `claimRef`，新 PVC 会一直 Pending。这种 PV 要在重建 Pod 前清掉 `claimRef` 并重新置为 Available。
 
         ```yaml
-        volumes:
-          - name: ubsio0
-            persistentVolumeClaim:
-              claimName: ubsio-prefill
+        # 容器内路径，和 ubsio.disk.path 相同
         volumeDevices:
-          - name: ubsio0
-            devicePath: /dev/memcache-ubsio0
+        - name: ubsio0
+          devicePath: /dev/memcache-ubsio0
+        # owner 是 Pod，随 Pod 删除
+        volumes:
+        - name: ubsio0
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes:
+                - ReadWriteOnce
+                # 与步骤 1 创建的 StorageClass 同名。memcache 示例是 memcache-ubsio-local
+                storageClassName: memcache-ubsio-local
+                volumeMode: Block
+                resources:
+                  requests:
+                    # 不大于 PV 的实际字节数。标称容量向上取整会使 PVC 一直 Pending
+                    storage: <DISK_SIZE>
         ```
 
-        Decode 把 `claimName` 换成自己的 PVC。容器内路径仍然是 `/dev/memcache-ubsio0`，两边可以同名，因为对应的是各自节点上的不同宿主机设备。当前 deployer 不会自动生成这段 `volumeDevices`，需要在生成引擎 YAML 时补上，或在部署前改 Deployment。
-    4. 按模式编辑 conf。A2、inprocess、单盘改 `mmc-local-inprocess.conf`，协议 `device_rdma`，`dram.size` 大于 0，`device_count` 等于 `endpoints × local_world_size`，且不超过 16。示例里尖括号中的值按现场替换：
+        容器内路径仍然是 `/dev/memcache-ubsio0`。当前 deployer 不会自动生成这段 `volumeDevices`，需要在生成引擎 YAML 时补上，或在部署前改 Deployment。
+    3. 按模式编辑 conf。A2、inprocess、单盘改 `mmc-local-inprocess.conf`，协议 `device_rdma`，`dram.size` 大于 0，`device_count` 等于 `endpoints × local_world_size`，且不超过 16。示例里尖括号中的值按现场替换：
 
         ```text
         ock.mmc.local_service.protocol = device_rdma
@@ -195,8 +206,8 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
         `dram.size = 2GB` 是模板量级。96K 前缀、多个 worker 同时 put 时，2GB DRAM 很容易占到 90% 以上并出现连续空间不足。要减少 put 失败，按并发写入量加大这份 standalone 文件里的 `dram.size`。加大 DRAM 不会绕过“新数据先写入 DRAM”这条路径。
 
         `common.sh` 会把两份文件从 ConfigMap 同步到 `$CONFIG_PATH`。引擎启动后，worker 读取 `mmc-local-inprocess.conf`，standalone 子进程读取同目录的 `mmc-local-standalone.conf`。模板和字段注释在 `examples/deployer/startup/roles/kv_store_backends/memcache/`。
-    5. `user_config.json` 中 `kv_cache_store_config.backend` 设为 `memcache`。A3 的 `local_service_mode` 设为 `standalone`。P/D connector 与 [P/D传输Connector选型](README.md#table_Connector) 保持一致。
-    6. 执行 `examples/deployer/deploy.py` 做全量部署。部署前请参见[部署前安全预检](../../../deployment/k8s/README.md#deployment-security-precheck)并确认推理 NodePort 不与集群里已有服务冲突。修改模式、部署环境中的 `MMC_LOCAL_CONFIG_PATH` 或上述两份 conf 后，不要只执行 `--update_config`。prompt 不少于 128 token 才会按 chunk 入池。
+    4. `user_config.json` 中 `kv_cache_store_config.backend` 设为 `memcache`。A3 的 `local_service_mode` 设为 `standalone`。P/D connector 与 [P/D传输Connector选型](README.md#table_Connector) 保持一致。
+    5. 执行 `examples/deployer/deploy.py` 做全量部署。部署前请参见[部署前安全预检](../../../deployment/k8s/README.md#deployment-security-precheck)并确认推理 NodePort 不与集群里已有服务冲突。修改模式、部署环境中的 `MMC_LOCAL_CONFIG_PATH` 或上述两份 conf 后，不要只执行 `--update_config`。prompt 不少于 128 token 才会按 chunk 入池。
 
 ### 验证特性
 
@@ -264,10 +275,10 @@ conf 中填写了 `/dev/nvme0n1` 或 `/dev/loop0`，容器内 LocalService 找�
 
 **解决步骤**
 
-1. PV 使用 `volumeMode: Block`，`volumeDevices.devicePath` 与 standalone 文件中的 `ubsio.disk.path` 都设为 `/dev/memcache-ubsio0`。
+1. 引擎卷使用 `ephemeral.volumeClaimTemplate`，`volumeMode: Block`。`storageClassName` 与步骤 1 创建的 StorageClass 同名，memcache 示例是 `memcache-ubsio-local`。删 Pod 时 PVC 一起删除，旧 PV 先进入 Released；provisioner 按 StorageClass 的 `reclaimPolicy: Delete` 删除旧 PV 并重新发现为 Available。手工 `Retain` 的静态 PV 会停在 Released。`volumeDevices.devicePath` 与 standalone 文件中的 `ubsio.disk.path` 都设为 `/dev/memcache-ubsio0`。
 2. A2 的 `ock.mmc.local_service.protocol` 设为 `device_rdma`，并由 `dram.size > 0` 的进程打开 SSD。A3 只在 `mmc-local-standalone.conf` 中把 `dram.size` 设为大于 0、`storage.enabled` 设为 `true`。
 3. `deploy_mode` 使用 `multi_deployment`，避免 InferServiceSet 丢掉 `volumeDevices`。
-4. 块设备准备方式见 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM+%20SSD%20多级池化%20Kubernetes%20配置示例.md)。
+4. 块设备准备方式见 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM%20+%20SSD%20多级池化%20Kubernetes%20配置示例.md)。
 
 ### 开启 MemCache 池化后，长序列请求把 Decode 实例打挂，报错 shm_crash
 
