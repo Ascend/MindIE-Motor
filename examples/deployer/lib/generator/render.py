@@ -72,7 +72,7 @@ platforms.current_platform = CpuPlatform()
 
 @dataclass(frozen=True)
 class RenderLaunchSpec:
-    """Fully resolved Render process configuration shared by every deployment path."""
+    """Render process and image settings for deployment."""
 
     image: str
     use_cpu_image: bool
@@ -80,14 +80,15 @@ class RenderLaunchSpec:
     served_model_names: tuple[str, ...]
     port: int
     launch_args: dict[str, Any]
+    bind_host: str
 
 
-def _normalize_served_model_names(value: Any) -> list[str]:
+def _normalize_served_model_names(value: Any, field: str = "vLLM engine_config.served_model_name") -> list[str]:
     if isinstance(value, str) and value:
         return [value]
     if isinstance(value, list) and value and all(isinstance(item, str) and item for item in value):
         return value
-    raise ValueError("vLLM engine_config.served_model_name must be a non-empty string or list of strings")
+    raise ValueError(f"{field} must be a non-empty string or list of strings")
 
 
 def _resolve_model_config(engine_section: dict[str, Any], section_name: str) -> tuple[str, list[str]]:
@@ -127,8 +128,8 @@ def _resolve_render_model(engine_sections: list[tuple[str, dict[str, Any]]]) -> 
     first_section_name, first_section = engine_sections[0]
     model = _resolve_model_config(first_section, first_section_name)
     for section_name, section in engine_sections[1:]:
-        if _resolve_model_config(section, section_name) != model:
-            raise ValueError("Prefill and decode model/served_model_name must match when Render is enabled")
+        if _resolve_model_config(section, section_name)[1] != model[1]:
+            raise ValueError("Prefill and decode served_model_name must match when Render is enabled")
     return model
 
 
@@ -158,6 +159,10 @@ def _ensure_readonly_host_mount(
                 "readOnly": True,
             }
         )
+
+
+def _path_is_mounted(path: str, destinations: list[str]) -> bool:
+    return any(path == root or path.startswith(root.rstrip("/") + "/") for root in destinations)
 
 
 def _serialize_launch_args(launch_args: dict[str, Any]) -> list[str]:
@@ -281,6 +286,7 @@ def _build_render_command(
     served_model_names: list[str] | tuple[str, ...],
     port: int,
     launch_args: dict[str, Any],
+    bind_host: str,
 ) -> tuple[list[str], list[str]]:
     render_args = [
         "vllm",
@@ -290,7 +296,7 @@ def _build_render_command(
         "--served-model-name",
         *served_model_names,
         "--host",
-        "0.0.0.0",
+        bind_host,
         "--port",
         str(port),
         "--disable-access-log-for-endpoints",
@@ -326,8 +332,9 @@ def _build_render_container(
     served_model_names: list[str] | tuple[str, ...],
     port: int,
     launch_args: dict[str, Any],
+    bind_host: str,
 ) -> dict[str, Any]:
-    command, args = _build_render_command(use_cpu_image, model, served_model_names, port, launch_args)
+    command, args = _build_render_command(use_cpu_image, model, served_model_names, port, launch_args, bind_host)
     env = [
         {C.NAME: "HF_HUB_OFFLINE", C.VALUE: "1"},
         {C.NAME: "TRANSFORMERS_OFFLINE", C.VALUE: "1"},
@@ -417,17 +424,25 @@ def is_render_enabled(user_config: dict[str, Any]) -> bool:
     return True
 
 
-def _resolve_render_endpoint(render_config: dict[str, Any]) -> tuple[str, int]:
-    endpoint = render_config.get("endpoint", {})
+def _resolve_render_endpoint(render: dict[str, Any]) -> tuple[str, int]:
+    """Validate a connection endpoint without assuming a deployment topology."""
+    endpoint = render.get("endpoint", {})
     if not isinstance(endpoint, dict):
-        endpoint = {}
+        raise ValueError("render_config.endpoint must be an object")
     host = endpoint.get("host", "127.0.0.1")
-    if host not in LOCAL_RENDER_HOSTS:
-        raise ValueError("Render sidecar endpoint.host must be localhost, 127.0.0.1, or ::1")
+    if not isinstance(host, str) or not host or host != host.strip() or "://" in host:
+        raise ValueError("render_config.endpoint.host must be an IP address or hostname")
     port = endpoint.get("port", 8100)
     if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
-        raise ValueError("Render sidecar endpoint.port must be an integer between 1 and 65535")
+        raise ValueError("render_config.endpoint.port must be an integer between 1 and 65535")
     return host, port
+
+
+def _local_render_host(host: str) -> str:
+    """Require a loopback endpoint for a Coordinator sidecar."""
+    if host not in LOCAL_RENDER_HOSTS:
+        raise ValueError("Render endpoint.host must be localhost, 127.0.0.1, or ::1 for local deployment")
+    return "127.0.0.1" if host == "localhost" else host
 
 
 def render_listen_port(user_config: dict[str, Any]) -> int:
@@ -470,24 +485,38 @@ def resolve_render_image(user_config: dict[str, Any]) -> tuple[str, bool]:
     return image, use_cpu_image
 
 
-def resolve_render_launch_spec(user_config: dict[str, Any]) -> RenderLaunchSpec:
-    """Resolve the one Render launch contract consumed by K8s, Docker, and in-place execution."""
+def resolve_render_launch_spec(user_config: dict[str, Any], *, local: bool = False) -> RenderLaunchSpec:
+    """Resolve Render model, parameters, image and listener for this deployment."""
+    render = _render_config_section(user_config)
     if not is_render_enabled(user_config):
         raise ValueError("render_config.enable is false; cannot start Render")
-
-    render_config = _render_config_section(user_config)
-    _host, port = _resolve_render_endpoint(render_config)
-    engine_sections = _resolve_render_engine_sections(user_config)
-    model, served_model_names = _resolve_render_model(engine_sections)
+    host, port = _resolve_render_endpoint(render)
+    if local:
+        host = _local_render_host(host)
+    bind_host = "::" if ":" in host else "0.0.0.0"
+    engine_model, engine_names = resolve_render_model(user_config)
+    model = render.get("model", "")
+    if not isinstance(model, str):
+        raise ValueError("render_config.model must be a string")
+    model = model or engine_model
+    if not model.strip():
+        raise ValueError("render_config.model is required when Render is enabled")
+    served = render.get("served_model_name", [])
+    if not isinstance(served, (str, list)):
+        raise ValueError("render_config.served_model_name must be a string or list of strings")
+    if served and _normalize_served_model_names(served, "render_config.served_model_name") != engine_names:
+        raise ValueError("render_config.served_model_name must match the engine served_model_name")
+    launch_args = _resolve_launch_args(render, _resolve_render_engine_sections(user_config))
+    _serialize_launch_args(launch_args)
     image, use_cpu_image = resolve_render_image(user_config)
-    launch_args = _resolve_launch_args(render_config, engine_sections)
     return RenderLaunchSpec(
         image=image,
         use_cpu_image=use_cpu_image,
         model=model,
-        served_model_names=tuple(served_model_names),
+        served_model_names=tuple(engine_names),
         port=port,
         launch_args=launch_args,
+        bind_host=bind_host,
     )
 
 
@@ -521,6 +550,7 @@ def build_render_exec_argv(user_config: dict[str, Any]) -> list[str]:
         spec.served_model_names,
         spec.port,
         spec.launch_args,
+        spec.bind_host,
     )
     return [*command, *args]
 
@@ -535,6 +565,7 @@ def exec_render_in_place(user_config: dict[str, Any]) -> None:
         spec.served_model_names,
         spec.port,
         spec.launch_args,
+        spec.bind_host,
     )
     argv = [*command, *args]
     os.execvp(argv[0], argv)
@@ -557,6 +588,7 @@ def build_docker_render_run_argv(container_name: str, user_config: dict[str, Any
         spec.served_model_names,
         spec.port,
         spec.launch_args,
+        spec.bind_host,
     )
 
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
@@ -628,19 +660,20 @@ def configure_render_sidecar(pod_spec: dict[str, Any], user_config: dict[str, An
     if not is_render_enabled(user_config):
         return
 
-    spec = resolve_render_launch_spec(user_config)
+    spec = resolve_render_launch_spec(user_config, local=True)
     container = _build_render_container(
-        spec.image,
-        spec.use_cpu_image,
-        spec.model,
-        spec.served_model_names,
-        spec.port,
-        spec.launch_args,
+        spec.image, spec.use_cpu_image, spec.model, spec.served_model_names, spec.port, spec.launch_args, spec.bind_host
     )
+    input_paths = [spec.model, spec.launch_args.get("tokenizer"), spec.launch_args.get("chat_template")]
+    for mount in containers[0].get(C.VOLUME_MOUNTS, []):
+        if any(isinstance(path, str) and _path_is_mounted(path, [mount[C.MOUNT_PATH]]) for path in input_paths):
+            container.setdefault(C.VOLUME_MOUNTS, []).append({**mount, "readOnly": True})
+    destinations = [mount[C.MOUNT_PATH] for mount in container.get(C.VOLUME_MOUNTS, [])]
+    if not _path_is_mounted("/mnt", destinations):
+        _ensure_readonly_host_mount(pod_spec, container, "mnt", "/mnt")
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
     weight_mount_path = deploy_config.get(C.WEIGHT_MOUNT_PATH, C.DEFAULT_WEIGHT_MOUNT_PATH)
-    _ensure_readonly_host_mount(pod_spec, container, "mnt", "/mnt")
-    if weight_mount_path.rstrip("/") != "/mnt":
+    if weight_mount_path.rstrip("/") != "/mnt" and not _path_is_mounted(weight_mount_path, destinations):
         from lib.generator.engine import set_weight_mount
 
         set_weight_mount(pod_spec, container, weight_mount_path)

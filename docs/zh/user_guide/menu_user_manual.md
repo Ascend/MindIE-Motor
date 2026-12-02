@@ -33,6 +33,7 @@
     - [动态分桶调度](./features/inference_scheduling/dynamic_bucket.md)
     - [自定义选点插件快速接入](./features/inference_scheduling/scheduler_policy_plugin.md)
     - [KV Cache 亲和性调度](./features/inference_scheduling/kvcache_affinity.md)
+    - [Render 分词能力部署](./features/inference_scheduling/render.md)
     - [Agent Hint 会话亲和与调度](./features/inference_scheduling/agent_hint.md)
     - [KV 池化能力部署](./features/inference_scheduling/kv_cache_store/README.md)
     - [KV 池化迁移能力](./features/inference_scheduling/kv_cache_store/kv_migration.md)

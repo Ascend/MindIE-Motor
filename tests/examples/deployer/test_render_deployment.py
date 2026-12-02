@@ -9,6 +9,8 @@
 # See the Mulan PSL v2 for more details.
 
 import json
+import runpy
+import sys
 from pathlib import Path
 
 import pytest
@@ -140,6 +142,8 @@ def test_render_enable_defaults_to_prefill_kv_affinity(render_config, scheduler_
 
 def test_cpu_render_uses_dedicated_image_without_ascend_runtime():
     pod_spec = _pod_spec(stale_sidecar=True)
+    pod_spec[C.CONTAINERS][0][C.VOLUME_MOUNTS] = [{"name": "mnt", "mountPath": "/mnt"}]
+    pod_spec[C.VOLUMES].append({"name": "mnt", "hostPath": {"path": "/mnt"}})
     configure_render_sidecar(pod_spec, _user_config())
 
     container = _render_container(pod_spec)
@@ -148,7 +152,7 @@ def test_cpu_render_uses_dedicated_image_without_ascend_runtime():
     assert _render_arg(container, "--renderer-num-workers") == "4"
     assert json.loads(_render_arg(container, "--hf-overrides")) == {"quantization_config": None}
     assert {"name": "mnt", "mountPath": "/mnt", "readOnly": True} in container[C.VOLUME_MOUNTS]
-    assert {"name": "mnt", "hostPath": {"path": "/mnt", "type": "Directory"}} in pod_spec[C.VOLUMES]
+    assert {"name": "mnt", "hostPath": {"path": "/mnt"}} in pod_spec[C.VOLUMES]
     assert C.ASCEND_910_NPU_NUM not in container[C.RESOURCES][C.REQUESTS]
     assert container["command"] == ["vllm"]
     env = {item[C.NAME]: item[C.VALUE] for item in container[C.ENV]}
@@ -391,9 +395,9 @@ def test_render_rejects_invalid_image_name(image_name):
         configure_render_sidecar(_pod_spec(), config)
 
 
-def test_render_rejects_mismatched_prefill_and_decode_models():
+def test_render_rejects_mismatched_prefill_and_decode_service_names():
     config = _user_config()
-    config[C.MOTOR_ENGINE_DECODE_CONFIG][C.ENGINE_CONFIG]["model"] = "/mnt/weight/other"
+    config[C.MOTOR_ENGINE_DECODE_CONFIG][C.ENGINE_CONFIG]["served_model_name"] = "other"
     with pytest.raises(ValueError, match="must match"):
         configure_render_sidecar(_pod_spec(), config)
 
@@ -427,3 +431,108 @@ def test_render_uses_model_when_served_model_name_is_empty(name):
         config[key][C.ENGINE_CONFIG]["served_model_name"] = name
         config[key]["model_config"] = {"model_name": "legacy"}
     assert resolve_render_model(config) == ("/mnt/weight/qwen", ["/mnt/weight/qwen"])
+
+
+@pytest.mark.parametrize(("host", "bind"), [("localhost", "0.0.0.0"), ("127.0.0.1", "0.0.0.0"), ("::1", "::")])
+def test_sidecar_binds_for_endpoint_address_family(host, bind):
+    config = _user_config()
+    config[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG]["endpoint"]["host"] = host
+    pod = _pod_spec()
+    configure_render_sidecar(pod, config)
+    assert _render_arg(_render_container(pod), "--host") == bind
+
+
+def test_remote_docker_endpoint_does_not_relax_sidecar_policy():
+    config = _user_config()
+    config[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG]["endpoint"]["host"] = "10.1.2.3"
+    argv = build_docker_render_run_argv("render", config)
+    assert argv[argv.index("--host") + 1] == "0.0.0.0"
+    with pytest.raises(ValueError, match="localhost"):
+        configure_render_sidecar(_pod_spec(), config)
+
+
+def test_render_reuses_coordinator_mounts_without_adding_input_hostpaths():
+    config = _user_config()
+    config[C.MOTOR_ENGINE_PREFILL_CONFIG][C.ENGINE_CONFIG]["tokenizer"] = "/shared/tokenizer"
+    config[C.MOTOR_ENGINE_DECODE_CONFIG][C.ENGINE_CONFIG]["model"] = "/other-host/qwen"
+    render = config[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG]
+    render.update({"model": "/shared/qwen", "launch_args": {"chat_template": "/image/chat.jinja"}})
+    pod = _pod_spec()
+    mount = {"name": "shared-models", "mountPath": "/shared", "subPath": "models"}
+    pod[C.CONTAINERS][0][C.VOLUME_MOUNTS] = [mount]
+    pod[C.VOLUMES] = [{"name": "shared-models", "persistentVolumeClaim": {"claimName": "models"}}]
+    configure_render_sidecar(pod, config)
+    container = _render_container(pod)
+    assert {**mount, "readOnly": True} in container[C.VOLUME_MOUNTS]
+    assert mount.get("readOnly") is None
+    assert {volume["hostPath"]["path"] for volume in pod[C.VOLUMES] if "hostPath" in volume} == {"/mnt", "/mnt/weight"}
+    assert container["args"][2] == "/shared/qwen"
+    argv = build_docker_render_run_argv("render", config)
+    assert all(not arg.startswith(("/shared:", "/shared/", "/image/")) for arg in argv if ":ro" in arg)
+    render["served_model_name"] = "wrong-model"
+    with pytest.raises(ValueError, match="must match"):
+        configure_render_sidecar(_pod_spec(), config)
+
+
+@pytest.mark.parametrize(
+    ("names", "missing"),
+    [("qwen", None), (["qwen", "alias"], None), ("qwen", "model"), ("qwen", "served_model_name")],
+)
+def test_coordinator_only_requires_local_model_inputs(tmp_path, names, missing):
+    resolve_model = _coordinator_only_launcher(tmp_path)["resolve_model"]
+    render = {"model": str(tmp_path), "served_model_name": names}
+    config = {
+        "render_config": render,
+        "motor_engine_prefill_config": {
+            "engine_config": {"model": "/remote/model", "served_model_name": "remote"},
+        },
+    }
+    if missing:
+        del render[missing]
+        with pytest.raises(SystemExit) as error:
+            resolve_model(config)
+        assert error.value.code == 2
+    else:
+        assert resolve_model(config) == (str(tmp_path), [names] if isinstance(names, str) else names)
+
+
+def _coordinator_only_launcher(tmp_path):
+    script = (DEPLOYER_ROOT / "coordinator-only.sh").read_text(encoding="utf-8")
+    source = script.split("cat >\"$launcher\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    launcher = tmp_path / "render-launcher.py"
+    launcher.write_text(source, encoding="utf-8")
+    return runpy.run_path(str(launcher))
+
+
+@pytest.mark.parametrize(
+    ("render", "auto", "field"),
+    [
+        ({"enable": True}, False, "model"),
+        ({"enabled": True}, False, "enable"),
+        ({}, True, "model"),
+        ({"enable": False}, True, "enable"),
+    ],
+)
+def test_coordinator_only_resolves_enable_before_requiring_local_model(
+    tmp_path, monkeypatch, capsys, render, auto, field
+):
+    config = _user_config()
+    config[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG] = render
+    config[C.MOTOR_COORDINATOR_CONFIG]["scheduler_config"] = {
+        "prefill_scheduler_type": "kv_cache_affinity" if auto else "load_balance",
+    }
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["render-launcher", str(path)])
+    with pytest.raises(SystemExit) as error:
+        _coordinator_only_launcher(tmp_path)["main"]()
+    assert error.value.code == 2
+    assert f"render_config.{field}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", [123, 0, [123]])
+def test_render_invalid_service_name_identifies_render_config(name):
+    config = _user_config()
+    config[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG]["served_model_name"] = name
+    with pytest.raises(ValueError, match=r"render_config\.served_model_name"):
+        configure_render_sidecar(_pod_spec(), config)

@@ -28,7 +28,7 @@ KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选�
 - 先完成[PD分离部署](../../deployment/README.md#k8s-pd-disaggregation)或[PD混部部署](../../deployment/k8s/pd_aggregation_deployment.md)，确认基础推理正常。不部署 Controller / Node Manager 时，使用 [Coordinator独立部署](../../deployment/standalone.md)。
 - 本文配置示例面向 vLLM；SGLang 的基线及缓存开关见[PD分离服务部署（基于SGLang推理引擎）](../../deployment/README.md#k8s-pd-disaggregation-sglang)。
 - 引擎需要发布可用的 KV 事件，并具备对应的缓存复用能力。P/U 的事件端口需从 KV Conductor 所在网络可达。
-- Coordinator 必须能得到与引擎一致的 token IDs。默认从引擎配置推导 `model_path`，本地 tokenizer 需要可访问对应模型目录；Render 产生的 token IDs 可复用，配置见 [Coordinator组件说明](../../../developer_guide/components/coordinator.md)。Tokenizer、chat template、工具调用模板不一致都会影响前缀匹配。
+- Coordinator 必须能得到与引擎一致的 token IDs。默认从引擎配置推导 `model_path`，本地 tokenizer 需要可访问对应模型目录；Render 产生的 token IDs 可复用，配置见 [Render 分词能力部署](render.md)。Tokenizer、chat template、工具调用模板不一致都会影响前缀匹配。
 - 镜像中须能启动 KV Conductor，见下方组件检查方法。
 
 ### 使用样例

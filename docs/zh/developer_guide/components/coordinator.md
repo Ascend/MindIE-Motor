@@ -66,7 +66,7 @@ Coordinator 进程入口为 `motor/coordinator/main.py`：异步 `main()` 中构
 
 ### 路由前Token处理
 
-Render 启用后，Coordinator 在路由前优先使用本 Pod 的 vLLM Render Sidecar 处理 Chat Completions 和 Completions，并将 token ID 复用于 context budget、KV Cache 亲和调度和 P/D 路由。用户显式配置 `render_config.enable` 时以该值为准；未配置时，vLLM 部署的 Prefill 使用 `kv_cache_affinity` 调度会默认启用 Render。仅启用 Render 和 context budget 时，本地 tokenizer 延迟到 Render fallback 时加载；若同时启用 KV 亲和、动态分桶或配置了 Conductor 服务，则仍在初始化阶段加载本地 tokenizer。Render 不可用或响应无效时自动回退，不影响 Coordinator 启动。
+Render 启用后，Coordinator 在路由前优先使用配置的 vLLM Render 服务处理 Chat Completions 和 Completions，并将 token ID 复用于 context budget、KV Cache 亲和调度和 P/D 路由。用户显式配置 `render_config.enable` 时以该值为准；未配置时，vLLM 部署的 Prefill 使用 `kv_cache_affinity` 调度会默认启用 Render。仅启用 Render 和 context budget 时，本地 tokenizer 延迟到 Render fallback 时加载；若同时启用 KV 亲和、动态分桶或配置了 Conductor 服务，则仍在初始化阶段加载本地 tokenizer。Render 不可用或响应无效时自动回退，不影响 Coordinator 启动。配置和操作见 [Render 分词能力部署](../../user_guide/features/inference_scheduling/render.md)。
 
 普通文本请求在流式和非流式场景下均复用 Render token ID。`enable_token_only_decode=false` 时，Handoff 的 Prefill 使用 token-only 接口，Decode使用 vLLM 原生 OpenAI 响应；Trigger 的 P/D 两端都使用原生 OpenAI API，Prefill 在请求中注入 Render token ID，避免两端请求 ID 前缀不同而无法匹配完成通知。Union 也将 token ID 注入原生 OpenAI 请求。设置为 `true` 后，流式与非流式 Decode 均切换为 token-only + Derender。数据混淆要求开启 token-only Decode。流式 Derender 要求 vLLM >= 0.27.0。
 

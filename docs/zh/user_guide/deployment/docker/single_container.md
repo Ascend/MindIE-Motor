@@ -116,7 +116,7 @@
 
    **说明**：如果需要开启render、kv亲和、池化等功能，直接参照对应文档修改配置文件即可，部署单容器服务时功能将自动生效。
 
-   - render：[开启Render功能](./container/pd_disaggregation_deployment.md#准备服务启动脚本)
+   - render：[Render 分词能力部署](../../features/inference_scheduling/render.md)
    - kv亲和：[KV Cache 亲和性调度](../../features/inference_scheduling/kvcache_affinity.md)
    - 池化：[KV池化能力](../../features/inference_scheduling/kv_cache_store/README.md)
 
