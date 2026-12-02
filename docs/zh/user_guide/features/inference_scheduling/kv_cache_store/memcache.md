@@ -116,7 +116,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
     Motor 侧配置及验收见 [池化亲和配置](../kvcache_affinity.md#pool-affinity)。
 
     1. 开启 MetaService 广播。
-      解除examples/deployer/startup/roles/kv_store_backends/memcache/memcache_meta_service.py 中「KV events 广播」配置块的注释，并按需填写 kv_events_model_name / kv_events_block_size。（需与 kv_conductor_config 中注册的 model_path / block_size 一致，否则事件无法命中索引）
+      解除examples/deployer/startup/roles/kv_store_backends/memcache/memcache_meta_service.py 中「KV events 广播」配置块的注释，并按需填写 kv_events_model_name / kv_events_block_size。`kv_events_model_name` 填模型名（与 P/U 实例 `model_name` / 引擎 `served_model_name` 一致），不要填权重目录路径；`kv_events_block_size` 与 `kv_conductor_config.block_size` 一致，否则事件无法命中索引。
     2. 重启 kv_store。
     3. 配置订阅地址。
       在 kv_conductor_config.pool_endpoint 中配置 MetaService 的 kv_events 广播地址，如 "tcp://mindie-motor-kvs-master:5557"（端口须与脚本中 kv_events_endpoint 一致）。也可写作 "tcp://*:5557"，* 会自动替换为 K8s 注入的 KVS_MASTER_SERVICE 域名。Coordinator 启动注册时会把该地址告知 kv-conductor 并订阅。K8s Service mindie-motor-kvs-master 已默认暴露 kv-events: 5557 端口。
@@ -234,7 +234,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 **解决步骤**
 
 1. 确认 `kv_conductor_config.pool_endpoint` 中的端口与脚本中 `kv_events_endpoint` 一致。
-2. 确认 `kv_events_model_name` 和 `kv_events_block_size` 与 `kv_conductor_config` 中注册的 `model_path` / `block_size` 一致。
+2. 确认 `kv_events_model_name` 填写的是模型名（与 P/U 注册的 `model_name` 一致，不要填 `model_path` 权重目录），`kv_events_block_size` 与 `kv_conductor_config.block_size` 一致。
 3. 重启 kv_store 使配置生效。
 
 ### 使用 MultiConnector 时，KV events 无法订阅

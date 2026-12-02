@@ -193,10 +193,10 @@ KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选�
     | DeepSeek-V4-Pro A2 | 未固定（典配 Prefill 未显式配置，按镜像 vLLM 默认） | 先固定引擎值，再按 `4 ×` 配置 | 按当前 vLLM 默认 64 推得 256；不同镜像默认值可能不同，建议先在引擎显式固定 `--block-size`。 |
     | DeepSeek-V4.1-Flash（A2/A3/A5） | 128 | 128 | spec 直接使用 `cache_config.block_size`，`tokens_per_state` 不参与放大。 |
     | GLM-5 / 5.1 / 5.2 / 5.3 | 128（未显式配置时） | 128 | 标准 MLA。 |
-    | GLM-5.3-Flash（GLM-Next 混合稀疏+线性） | 由 hybrid 对齐决定 | 按引擎实际事件粒度 | 混合 attention 会把 block size 抬高，不能沿用 128；以引擎日志 `Setting attention block size to N tokens` 和 trace 为准。 |
-    | Qwen3.8-Flash-Next（GDN+QSA 混合） | 由 hybrid 对齐决定 | 按引擎实际事件粒度 | 典配启用 `mamba-cache-mode=align`；官方说明 block size 会被放大，不能沿用 128。 |
+    | GLM-5.3-Flash（GLM-Next 混合稀疏+线性） | 1152 | 1152 | Prefill 主组经 hybrid 对齐后为 1152，Conductor 同步配置 1152，不能沿用 128；Decode 可能不同，亲和对齐 Prefill。换 TP / DCP / 引擎后按[确认步骤](#confirm-block-size)复核。 |
+    | Qwen3.8-Flash-Next（GDN+QSA 混合） | 由 hybrid 对齐决定 | 按引擎实际事件粒度（[确认步骤](#confirm-block-size)） | 典配启用 `mamba-cache-mode=align`；官方说明 block size 会被放大，不能沿用 128。 |
     | Qwen3-235B | 128（未显式配置时） | 128 | 标准 GQA。 |
-    | 其他混合 KV / 新模型 | 按引擎 | 按 trace 或引擎日志确认 | 规则见下。 |
+    | 其他混合 KV / 新模型 | 按引擎 | 按[确认步骤](#confirm-block-size) | 表未覆盖或改过 DCP / mxfp8 / 引擎版本时，必须现场核对。 |
 
     **换算与核对规则**
 
@@ -208,7 +208,71 @@ KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选�
     - 混合 attention + linear/Mamba 模型（GLM-5.3-Flash、Qwen3.8-Flash-Next 等）的有效块大小由 hybrid cache manager 对 mamba 页对齐后决定，可能远大于 `--block-size`；不要直接沿用 128。
     - 未配置 `kv_conductor_config.block_size` 时，Motor 从引擎 `block-size` 推导（缺省 128），对混合模型可能不正确，建议显式配置。
 
-    **确认方法**：在引擎日志中检索 `Setting attention block size to`、`kv cache group sizes`、`kv lcm block sizes`；在 Conductor 侧短时设置 `RUST_LOG=info,kv_conductor=trace`，确认 `event_parsed` 中主注意力组的 `block_size` 与 `spec_kind`，并确认没有持续的 `block_size_mismatch`。
+    **确认方法**：表 4 已有固定推荐值、且未改 DCP / `--kv-cache-dtype mxfp8` / 引擎版本时，直接用表值。表未覆盖的模型、Qwen3.8-Flash-Next 等仍须现场确认的混合 KV 模型，以及上述条件变化后，按[表未覆盖模型的确认步骤](#confirm-block-size)用引擎日志和 Conductor `event_parsed` 核对主注意力组。
+
+    <a id="confirm-block-size"></a>
+    **表未覆盖模型的确认步骤**
+
+    Conductor 只对齐 **Prefill**（PD 混部为 Union）主注意力组（`mla_attention` / `full_attention`）的 `BlockStored.block_size`。Decode 因 TP / hybrid 对齐可能得到不同值，不要用 Decode 日志覆盖 Conductor。引擎 `--block-size`、`hash_block_size` 与事件字段可能互不相等，不能互相替代。mamba、KDA、DeepSeek-V4 的 C128 组事件被丢弃属预期。
+
+    **步骤 1：固定引擎 `--block-size`（建议）。** 在 Prefill / Union 的 `engine_config` 中显式填写，避免镜像默认值变化；单一注意力模型通常最终等于该值，混合模型只把它当作对齐起点：
+
+    ```json
+    {
+      "motor_engine_prefill_config": {
+        "engine_config": {
+          "block-size": 128
+        }
+      }
+    }
+    ```
+
+    **步骤 2：读 Prefill（或 Union）引擎日志，找出主组粒度。**
+
+    ```bash
+    # K8s：将 <prefill-pod> 换成实际 Prefill / Union Pod 名
+    kubectl -n <命名空间> logs <prefill-pod> --tail=300000 | \
+      grep -E "Setting kv cache block size to|Setting attention block size to|kv cache group sizes|kv lcm block sizes"
+
+    # 裸机 / 单容器
+    grep -E "Setting kv cache block size to|Setting attention block size to|kv cache group sizes|kv lcm block sizes" <vllm.log>
+    ```
+
+    | 日志 | 含义 | 是否写入 Conductor |
+    |------|------|--------------------|
+    | `Setting kv cache block size to X` | 后端偏好页大小，缺省常见 128 | 否，只是起点 |
+    | `Setting attention block size to N tokens` | hybrid 对齐后的有效注意力块 | 混合模型的候选值 |
+    | `kv cache group sizes` | 每个 KV group 的块大小 | 取 `mla_attention` / `full_attention` 主组 |
+    | `kv lcm block sizes` | 调度用的组间 LCM | 否，不要把 LCM 或非主组写入 Conductor |
+
+    单一注意力（标准 MLA / GQA / SFA）主组通常等于 `--block-size`。混合 attention + linear/Mamba 会被 hybrid cache manager 按 mamba 页对齐抬高，可能远大于 128，必须以主组日志为准。
+
+    **步骤 3：用 Conductor `event_parsed` 做最终确认。** 短时开启 trace 后，发送一条明显长于候选块的请求：
+
+    ```bash
+    # 仅排查时开启；K8s 下改 KV Conductor 容器环境变量 RUST_LOG 并重启 Pod
+    RUST_LOG=info,kv_conductor=trace python -m motor.kv_conductor
+    ```
+
+    ```bash
+    kubectl -n <命名空间> logs <kv-conductor-pod> --tail=300000 | \
+      grep -E "event_parsed|block_size_mismatch" | tail -50
+    ```
+
+    取 `spec_kind` 为主注意力组的 `block_size`。允许少量非主组 `block_size_mismatch`；同一主组持续 mismatch 说明取值不对，回到步骤 2。
+
+    **步骤 4：写入顶层配置并复验。** `kv_conductor_config` 在 `user_config.json` **顶层**，不要写进 `scheduler_config`。下面的 `512` 只是占位，必须换成步骤 3 读到的主组值：
+
+    ```json
+    {
+      "kv_conductor_config": {
+        "block_size": 512
+      }
+    }
+    ```
+
+    重启 Coordinator / KV Conductor 后，对同一长前缀连续发送两次请求：第二次 `scheduled` 应为 `policy=kv_cache_affinity` 且 `matched > 0`，主组 `block_size_mismatch` 不再增长。
+
 3. 部署服务。
 
     ```bash
@@ -266,7 +330,7 @@ curl --fail "$CONDUCTOR_URL/workers"
     ```
 
     `5557` 是示例广播端口，必须与 MetaService 的 `kv_events_endpoint` 和 Service 暴露端口一致。这里的 `*` 由 K8s 注入的 `KVS_MASTER_SERVICE` 替换；外接存储池时填写 KV Conductor 可访问的实际域名或 IP。`pool_endpoint` 填事件广播地址，存储服务的读写端口不能用于此项。
-4. 核对 MetaService 的 `kv_events_model_name` / `kv_events_block_size` 与 pool 注册使用的 `kv_conductor_config.model_path` / `block_size` 一致，同时确认 pool 与目标 P/U 注册的模型标识一致。后端事件携带的节点 IP 需能关联到目标 P/U 节点；MemCache 的 `backend_id` 按后端部署指导自动注入。
+4. 核对 MetaService 的 `kv_events_model_name` 填写模型名，与目标 P/U 注册的 `model_name` 一致，不要填 `kv_conductor_config.model_path` 权重目录；`kv_events_block_size` 与 `kv_conductor_config.block_size` 一致。后端事件携带的节点 IP 需能关联到目标 P/U 节点；MemCache 的 `backend_id` 按后端部署指导自动注入。
 5. 按[使用样例](#使用样例)应用Motor配置，再按下方[池化验收](#pool-affinity-validation)检查CPU的默认权重 `w_cpu=1.0`，无需额外配置评分开关。
 
 #### Mooncake / YuanRong：已有事件源时的 Motor 配置
@@ -329,7 +393,7 @@ curl --fail "$CONDUCTOR_URL/workers"
 
 **解决步骤**
 
-1. 先查[表 4](#model-block-size)中是否已有对应模型的推荐值；表中未覆盖时，短时启用 KV Conductor 的 `RUST_LOG=info,kv_conductor=trace`，查看 `event_parsed` 日志中的 `block_size` 和 `spec_kind`。
+1. 先查[表 4](#model-block-size)中是否已有对应模型的推荐值；表中未覆盖或混合 KV 模型按[表未覆盖模型的确认步骤](#confirm-block-size)，用引擎日志和 `RUST_LOG=info,kv_conductor=trace` 下的 `event_parsed` 核对主组 `block_size` / `spec_kind`。
 2. 以主注意力组（如 `mla_attention` / `full_attention`）的事件粒度为准，确认实际 `block_size`；它不一定等于引擎 `--block-size`。混合 attention + linear/Mamba 模型还会被 hybrid cache manager 对齐放大，不能只按 `--block-size` 推算。
 3. 按实际主组事件粒度修改配置。例如实际粒度为 512 时，在已有配置中合并以下增量；512 不是所有部署的固定值。
 
