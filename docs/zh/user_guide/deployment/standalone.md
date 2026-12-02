@@ -98,11 +98,81 @@ source /opt/motor-coord/venv/bin/activate
 ./examples/deployer/coordinator-only.sh --config /opt/motor-coord/coordinator.json
 ```
 
-脚本用 `CoordinatorConfig.from_json` 读同一份配置，不再另加开关。`render_config.enabled` 或 `render_config.enable` 为布尔值 true 时拉起 Render。Render 或 kv-conductor 因配置错误以退出码 2 结束时，脚本不再重启，并以该退出码退出。`kv_conductor_config.http_server_port` 若是 `tcp://地址:端口`，只取其中的端口；值为 0 时不拉起 kv-conductor，脚本继续启动其余进程。开启 Render 时 `render_config.endpoint` 必须是对象，`endpoint.host` 为 `127.0.0.1`、`localhost` 或 `::1`，进程按该地址监听，`localhost` 视为 `127.0.0.1`。`endpoint.port` 缺省为 8100，显式给出的值必须是 1 到 65535 的整数。Ascend `set_env.sh` 执行失败时脚本继续启动。管理端口或 kv 端口为 null 时按未配置处理，不会写成字符串 `None`。`kv_conductor_config.conductor_service` 经配置重定向后非空，且去掉端口后缀后的地址是本机回环地址时拉起 kv-conductor；空字符串表示不启用。探测用的地址和端口就是进程实际绑定的地址和端口，不另读一份环境变量。脚本中途失败时，会停掉本次已经拉起的进程。日志默认在 `/tmp/motor-coord/`（目录权限 700），可用 `MOTOR_LOG_PATH` 改目录。`-h` 只打印帮助，不创建日志目录。
+脚本用 `CoordinatorConfig.from_json` 读同一份配置（显式传 `--substitute-env` 时才用环境变量渲染 `${VAR}`），不再为 Render / kv-conductor 另加开关。`render_config.enabled` 或 `render_config.enable` 为布尔值 true 时拉起 Render。Render 或 kv-conductor 因配置错误以退出码 2 结束时，脚本不再重启，并以该退出码退出。`kv_conductor_config.http_server_port` 若是 `tcp://地址:端口`，只取其中的端口；值为 0 时不拉起 kv-conductor，脚本继续启动其余进程。开启 Render 时 `render_config.endpoint` 必须是对象，`endpoint.host` 为 `127.0.0.1`、`localhost` 或 `::1`，进程按该地址监听，`localhost` 视为 `127.0.0.1`。`endpoint.port` 缺省为 8100，显式给出的值必须是 1 到 65535 的整数。Ascend `set_env.sh` 执行失败时脚本继续启动。管理端口或 kv 端口为 null 时按未配置处理，不会写成字符串 `None`。`kv_conductor_config.conductor_service` 经配置重定向后非空，且去掉端口后缀后的地址是本机回环地址时拉起 kv-conductor；空字符串表示不启用。探测用的地址和端口就是进程实际绑定的地址和端口，不另读一份环境变量。脚本中途失败时，会停掉本次已经拉起的进程。日志默认在 `/tmp/motor-coord/`（目录权限 700），可用 `MOTOR_LOG_PATH` 改目录。`-h` 只打印帮助，不创建日志目录。
+
+### 配置模板与环境变量替换
+
+仓库提供含 `${VAR}` 占位符的模板 `examples/deployer/coordinator-only.json.template` 与对应的变量示例 `examples/deployer/coordinator-only.env.example`。**默认不替换**；需要显式传入 `--substitute-env`，脚本才会在加载配置前用以下 5 个环境变量渲染：
+
+`MODEL_NAME`、`MODEL_PATH`、`INFER_PORT`、`NPU_ENDPOINT`、`BLOCK_SIZE`
+
+方式一：直接使用 Linux 全局环境变量（不需要 `--env-file`）：
+
+```bash
+export MODEL_NAME=your-model
+export MODEL_PATH=/mnt/weight/models/your-model
+export INFER_PORT=1025
+export NPU_ENDPOINT=tcp://*:5557
+export BLOCK_SIZE=32
+
+cp examples/deployer/coordinator-only.json.template /opt/motor-coord/coordinator.json
+./examples/deployer/coordinator-only.sh \
+    --config /opt/motor-coord/coordinator.json \
+    --substitute-env
+```
+
+方式二：用 `--env-file` 集中管理（变量会导入当前进程后再渲染）：
+
+```bash
+cp examples/deployer/coordinator-only.env.example /opt/motor-coord/coordinator.env
+# 编辑 coordinator.env
+cp examples/deployer/coordinator-only.json.template /opt/motor-coord/coordinator.json
+./examples/deployer/coordinator-only.sh \
+    --config /opt/motor-coord/coordinator.json \
+    --env-file /opt/motor-coord/coordinator.env \
+    --substitute-env
+```
+
+- 开启 `--substitute-env` 时，上述 5 个变量缺任意一个都会报错并列出缺失项；
+- 未开启 `--substitute-env` 时配置文件按原样使用；若其中仍有 `${...}`，脚本打印 warning 提示；
+- 整值数值占位符（如 `"block_size": "${BLOCK_SIZE}"`）渲染为 JSON 数字，其余占位符渲染为字符串；
+- 未定义或为空的变量直接报错退出，不会把空值写入配置；
+- 模板把引擎 `block-size`、`kv_conductor_config.block_size` 和 Prefill 的 `kv-events-config.endpoint` 分别绑定到 `${BLOCK_SIZE}`、`${NPU_ENDPOINT}`，避免手动漏配导致亲和命中率为 0；
+- 渲染结果写入 `$MOTOR_LOG_PATH/coordinator.rendered.json`（权限 0600），不覆盖原模板；
+- `--env-file` 中的变量覆盖调用进程的同名环境变量；
+- 不使用 `${...}` 且不传 `--env-file` 时，行为与原有部署一致。
+
+> `BLOCK_SIZE` 必须与 Prefill 引擎主注意力的 KV event block size 一致，`NPU_ENDPOINT` 必须与引擎 `--kv-events-config` 的监听地址一致，否则亲和命中率恒为 0。
+
+### 自动注册 P/D 实例
+
+传入 `--prefill` / `--decode`（可重复），或使用 `PREFILL_ENDPOINTS` / `DECODE_ENDPOINTS`。每个 `;` 分隔的节点是一个实例，节点格式为 `IP:PORTS`：
+
+- `PORTS` 可以是单个端口、逗号列表或闭区间；
+- 端口连续时用 `-` 顺序展开（`7100-7103`），不连续时用 `,` 列举（`7100,7101,7102,7103`），也可混用（`7100-7102,7200`）；
+- 多个 IP 之间用 `;` 分隔。
+
+```bash
+./examples/deployer/coordinator-only.sh \
+    --config /opt/motor-coord/coordinator.json \
+    --env-file /opt/motor-coord/coordinator.env \
+    --substitute-env \
+    --prefill "10.0.0.1:7100-7103;10.0.0.2:7100,7101,7102,7103" \
+    --decode  "10.0.0.3:7100-7107"
+```
+
+上例会把每个 IP 注册为一个实例，节点内的每个端口作为该实例的一个 DP endpoint；使用 `PREFILL_ENDPOINTS` 时整个值需加引号。
+
+- 注册失败按 `REGISTER_RETRY_INTERVAL`（默认 10s）重试，最多 `REGISTER_MAX_RETRIES`（默认 36000 次），成功即停止；
+- 每次探测 Coordinator liveness 的超时由 `REGISTER_LIVENESS_TIMEOUT`（默认 5s）控制；
+- 全部重试失败时脚本以非零码退出，并停掉本次已拉起的进程；
+- `--no-register` 关闭自动注册，退回手工注册流程；
+- 配置了管理面 API Key 时，用 `MGMT_API_KEY_FILE` 传入密钥文件，`MODEL_NAME` 可显式指定注册的模型名；
+- 注册日志写入 `$MOTOR_LOG_PATH/register.log`。
 
 ## 注册 P/D 实例
 
-各引擎已 `vllm serve` / `python3 -m sglang.launch_server` 且可达。一个 `--prefill` / `--decode` = 一个原生实例；**每个原生实例登记一个业务 HTTP 端点**（单 DP 只写一个 `IP:PORT`）。当前独立部署只支持基础 PD 转发，多 DP 的 KV 亲和限制见下文。首次部署用默认 `set` 覆盖全表；之后增删查见 [附录C：实例增删查](#附录-c实例增删查)。
+已在启动时通过 `--prefill` / `--decode`（或 `PREFILL_ENDPOINTS` / `DECODE_ENDPOINTS`）自动注册时，可跳过本节。手工注册时，各引擎需已 `vllm serve` 且可达。一个 `--prefill` / `--decode` = 一个实例；同一实例的多个 DP endpoint 用逗号连接（单 DP 只写一个 `IP:PORT`）。首次部署用默认 `set` 覆盖全表；之后增删查见 [附录 C](#附录-c实例增删查)。
 
 ```bash
 python3 -m motor.coordinator.register \

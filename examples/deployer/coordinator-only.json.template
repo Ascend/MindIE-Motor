@@ -1,0 +1,51 @@
+{
+  "version": "v2.0",
+  "motor_coordinator_config": {
+    "scheduler_config": {
+      "prefill_scheduler_type": "kv_cache_affinity",
+      "decode_scheduler_type": "load_balance",
+      "kv_conductor_config": {
+        "conductor_service": "127.0.0.1",
+        "http_server_port": 13333,
+        "store_backend": "Mooncake",
+        "block_size": "${BLOCK_SIZE}",
+        "engine_type": "vLLM",
+        "model_path": "${MODEL_PATH}",
+        "npu_endpoint": "${NPU_ENDPOINT}"
+      },
+      "kv_affinity": {
+        "w_npu": 1.0,
+        "w_cpu": 1.0,
+        "w_disk": 0.0
+      }
+    },
+    "api_config": {
+      "coordinator_api_host": "0.0.0.0",
+      "coordinator_api_infer_port": "${INFER_PORT}"
+    },
+    "render_config": {
+      "enable": false
+    }
+  },
+  "motor_engine_prefill_config": {
+    "engine_config": {
+      "model_path": "${MODEL_PATH}",
+      "model": "${MODEL_PATH}",
+      "served_model_name": "${MODEL_NAME}",
+      "model_name": "${MODEL_NAME}",
+      "max_model_len": 1048576,
+      "block-size": "${BLOCK_SIZE}",
+      "kv-events-config": {
+        "endpoint": "${NPU_ENDPOINT}"
+      }
+    }
+  },
+  "motor_engine_decode_config": {
+    "engine_config": {
+      "model": "${MODEL_PATH}",
+      "served_model_name": "${MODEL_NAME}",
+      "max_model_len": 1048576,
+      "block-size": "${BLOCK_SIZE}"
+    }
+  }
+}

@@ -1,0 +1,304 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+# MindIE is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#         http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
+
+"""Tests for coordinator-only.sh config rendering, endpoint expansion and PD registration retry."""
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from lib.config_render import RenderError, render_file, render_text
+from lib.endpoint_expand import EndpointSpecError, expand_spec
+
+pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash is required")
+
+DEPLOYER_ROOT = Path(__file__).resolve().parents[3] / "examples" / "deployer"
+SCRIPT = DEPLOYER_ROOT / "coordinator-only.sh"
+
+
+def _script_function(name: str) -> str:
+    lines = SCRIPT.read_text(encoding="utf-8").splitlines(keepends=True)
+    start = next(i for i, line in enumerate(lines) if line.startswith(f"{name}()"))
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].rstrip() == "}")
+    return "".join(lines[start : end + 1])
+
+
+def test_render_text_replaces_placeholders_and_keeps_json_numbers():
+    text = '{"block_size": "${BLOCK_SIZE}", "model": "${MODEL_PATH}"}'
+    rendered = render_text(text, {"BLOCK_SIZE": "32", "MODEL_PATH": "/models/demo"})
+    assert json.loads(rendered) == {"block_size": 32, "model": "/models/demo"}
+
+
+def test_render_text_rejects_missing_or_empty_variable():
+    with pytest.raises(RenderError, match="BLOCK_SIZE"):
+        render_text('{"block_size": "${BLOCK_SIZE}"}', {})
+    with pytest.raises(RenderError, match="BLOCK_SIZE"):
+        render_text('{"block_size": "${BLOCK_SIZE}"}', {"BLOCK_SIZE": ""})
+
+
+def test_render_file_writes_0600_and_rejects_symlink(tmp_path):
+    source = tmp_path / "config.template"
+    source.write_text('{"model": "${MODEL_PATH}"}', encoding="utf-8")
+    destination = tmp_path / "config.json"
+
+    render_file(source, destination, {"MODEL_PATH": "/models/demo"})
+
+    assert json.loads(destination.read_text(encoding="utf-8")) == {"model": "/models/demo"}
+    assert destination.stat().st_mode & 0o777 == 0o600
+
+    link = tmp_path / "link.json"
+    link.symlink_to(destination)
+    with pytest.raises(RenderError, match="symlink"):
+        render_file(source, link, {"MODEL_PATH": "/models/demo"})
+
+
+def test_render_file_rejects_invalid_json(tmp_path):
+    source = tmp_path / "config.template"
+    source.write_text('{"model": "${MODEL_PATH}"', encoding="utf-8")
+    with pytest.raises(RenderError, match="valid JSON"):
+        render_file(source, tmp_path / "config.json", {"MODEL_PATH": "/models/demo"})
+
+
+def test_render_file_reads_process_environment(tmp_path, monkeypatch):
+    source = tmp_path / "config.template"
+    source.write_text(
+        '{"model": "${MODEL_PATH}", "name": "${MODEL_NAME}", "port": "${INFER_PORT}",'
+        ' "endpoint": "${NPU_ENDPOINT}", "block": "${BLOCK_SIZE}"}',
+        encoding="utf-8",
+    )
+    for name, value in {
+        "MODEL_NAME": "demo",
+        "MODEL_PATH": "/models/demo",
+        "INFER_PORT": "1025",
+        "NPU_ENDPOINT": "tcp://*:5557",
+        "BLOCK_SIZE": "32",
+    }.items():
+        monkeypatch.setenv(name, value)
+    destination = tmp_path / "config.json"
+
+    render_file(source, destination)
+
+    assert json.loads(destination.read_text(encoding="utf-8")) == {
+        "model": "/models/demo",
+        "name": "demo",
+        "port": 1025,
+        "endpoint": "tcp://*:5557",
+        "block": 32,
+    }
+
+
+def test_template_keeps_block_size_and_kv_events_consistent(tmp_path):
+    destination = tmp_path / "config.json"
+    render_file(
+        DEPLOYER_ROOT / "coordinator-only.json.template",
+        destination,
+        {
+            "MODEL_NAME": "demo",
+            "MODEL_PATH": "/models/demo",
+            "INFER_PORT": "1025",
+            "NPU_ENDPOINT": "tcp://*:5557",
+            "BLOCK_SIZE": "32",
+        },
+    )
+    config = json.loads(destination.read_text(encoding="utf-8"))
+    prefill = config["motor_engine_prefill_config"]["engine_config"]
+    decode = config["motor_engine_decode_config"]["engine_config"]
+    conductor = config["motor_coordinator_config"]["scheduler_config"]["kv_conductor_config"]
+    assert prefill["block-size"] == 32
+    assert decode["block-size"] == 32
+    assert conductor["block_size"] == 32
+    assert prefill["kv-events-config"]["endpoint"] == "tcp://*:5557"
+    assert prefill["kv-events-config"]["endpoint"] == conductor["npu_endpoint"]
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        (
+            "10.0.0.1:7100-7103;10.0.0.2:7100,7101,7102,7103",
+            [
+                "10.0.0.1:7100,10.0.0.1:7101,10.0.0.1:7102,10.0.0.1:7103",
+                "10.0.0.2:7100,10.0.0.2:7101,10.0.0.2:7102,10.0.0.2:7103",
+            ],
+        ),
+        (
+            "10.0.0.3:7100-7107",
+            [",".join(f"10.0.0.3:{port}" for port in range(7100, 7108))],
+        ),
+        ("10.0.0.4:7100-7102,7200", ["10.0.0.4:7100,10.0.0.4:7101,10.0.0.4:7102,10.0.0.4:7200"]),
+        ("[::1]:7100-7101", ["[::1]:7100,[::1]:7101"]),
+        ("10.0.0.1:8000,10.0.0.2:8000", ["10.0.0.1:8000,10.0.0.2:8000"]),
+    ],
+)
+def test_expand_spec(spec, expected):
+    assert expand_spec(spec) == expected
+
+
+@pytest.mark.parametrize(
+    "spec",
+    ["10.0.0.1:0", "10.0.0.1:70000", "10.0.0.1:7102-7100", "10.0.0.1:abc", "10.0.0.1:", "", ";"],
+)
+def test_expand_spec_rejects_invalid_input(spec):
+    with pytest.raises(EndpointSpecError):
+        expand_spec(spec)
+
+
+def test_help_documents_new_options():
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--help"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0
+    for option in ("--substitute-env", "--env-file", "--prefill", "--decode", "--no-register"):
+        assert option in result.stdout
+
+
+def _run_check_substitute_vars(tmp_path: Path, values: dict[str, str]) -> tuple[int, str]:
+    harness = tmp_path / "harness.sh"
+    harness.write_text(
+        "set -euo pipefail\n"
+        "die() { printf 'ERROR: %s\\n' \"$*\"; exit 1; }\n"
+        "REQUIRED_SUBSTITUTE_VARS=(MODEL_NAME MODEL_PATH INFER_PORT NPU_ENDPOINT BLOCK_SIZE)\n"
+        + _script_function("check_substitute_vars")
+        + "\ncheck_substitute_vars\n",
+        encoding="utf-8",
+    )
+    env = {"PATH": os.environ.get("PATH", "")} | values
+    result = subprocess.run(
+        ["bash", str(harness)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        check=False,
+        env=env,
+    )
+    return result.returncode, result.stdout + result.stderr
+
+
+def test_check_substitute_vars_accepts_all_five(tmp_path):
+    code, output = _run_check_substitute_vars(
+        tmp_path,
+        {
+            "MODEL_NAME": "demo",
+            "MODEL_PATH": "/models/demo",
+            "INFER_PORT": "1025",
+            "NPU_ENDPOINT": "tcp://*:5557",
+            "BLOCK_SIZE": "32",
+        },
+    )
+    assert code == 0
+    assert output == ""
+
+
+def test_check_substitute_vars_lists_missing(tmp_path):
+    code, output = _run_check_substitute_vars(tmp_path, {"MODEL_NAME": "demo", "BLOCK_SIZE": "32"})
+    assert code == 1
+    for name in ("MODEL_PATH", "INFER_PORT", "NPU_ENDPOINT"):
+        assert name in output
+
+
+def test_script_expands_cli_endpoint_specs(tmp_path):
+    harness = tmp_path / "harness.sh"
+    harness.write_text(
+        "set -euo pipefail\n"
+        f'SCRIPT_DIR="{DEPLOYER_ROOT}"\n'
+        + _script_function("expand_endpoint_specs")
+        + '\nexpand_endpoint_specs prefill "10.0.0.1:7100-7101;10.0.0.2:7100,7102"\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["bash", str(harness)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stdout.splitlines() == [
+        "10.0.0.1:7100,10.0.0.1:7101",
+        "10.0.0.2:7100,10.0.0.2:7102",
+    ]
+
+
+def _run_retry(
+    tmp_path: Path, max_retries: int | str, succeed_on: int | None, interval: int | str = 1
+) -> tuple[int, int, str]:
+    """Source the retry function and run a fake register command."""
+    counter = tmp_path / "counter"
+    register = tmp_path / "register.sh"
+    register.write_text(
+        "#!/bin/bash\n"
+        f"count=$(( $(cat '{counter}' 2>/dev/null || echo 0) + 1 ))\n"
+        f"echo $count > '{counter}'\n"
+        f"if [[ $count -eq {succeed_on or 0} ]]; then exit 0; fi\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    register.chmod(0o755)
+    log = tmp_path / "register.log"
+    harness = tmp_path / "harness.sh"
+    harness.write_text(
+        "set -euo pipefail\n"
+        "log() { printf '%s\\n' \"$*\"; }\n"
+        "die() { printf 'ERROR: %s\\n' \"$*\"; exit 1; }\n"
+        "sleep() { :; }\n"
+        + _script_function("register_instances_with_retry")
+        + f'\nregister_instances_with_retry {max_retries} {interval} "{log}" bash "{register}"\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["bash", str(harness)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        check=False,
+    )
+    attempts = int(counter.read_text(encoding="utf-8")) if counter.exists() else 0
+    return result.returncode, attempts, result.stdout + result.stderr
+
+
+def test_register_retry_stops_on_first_success(tmp_path):
+    code, attempts, output = _run_retry(tmp_path, max_retries=5, succeed_on=3)
+    assert code == 0
+    assert attempts == 3
+    assert "succeeded on attempt 3" in output
+
+
+def test_register_retry_returns_failure_after_max_attempts(tmp_path):
+    code, attempts, output = _run_retry(tmp_path, max_retries=3, succeed_on=None)
+    assert code == 1
+    assert attempts == 3
+    assert "failed after 3 attempts" in output
+
+
+@pytest.mark.parametrize("max_retries", ["0", "abc"])
+def test_register_retry_rejects_invalid_max_retries(tmp_path, max_retries):
+    code, attempts, output = _run_retry(tmp_path, max_retries=str(max_retries), succeed_on=1)
+    assert code == 1
+    assert attempts == 0
+    assert "REGISTER_MAX_RETRIES" in output
+
+
+@pytest.mark.parametrize("interval", ["0", "abc"])
+def test_register_retry_rejects_invalid_interval(tmp_path, interval):
+    code, attempts, output = _run_retry(tmp_path, max_retries=2, succeed_on=1, interval=interval)
+    assert code == 1
+    assert attempts == 0
+    assert "REGISTER_RETRY_INTERVAL" in output

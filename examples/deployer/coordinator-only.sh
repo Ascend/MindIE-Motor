@@ -3,22 +3,42 @@
 # MindIE is licensed under Mulan PSL v2.
 #
 # Start an already-installed Coordinator. Render and kv-conductor are started
-# only when CoordinatorConfig says they are enabled. This script does not
-# install Motor and does not register Prefill/Decode instances.
+# only when CoordinatorConfig says they are enabled. Prefill/Decode instances
+# are registered automatically unless --no-register is given. This script does
+# not install Motor.
 
 set -Eeuo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 USER_CONFIG_PATH=${USER_CONFIG_PATH:-}
+ENV_FILE=${ENV_FILE:-}
 MOTOR_LOG_PATH=${MOTOR_LOG_PATH:-/tmp/motor-coord}
 MOTOR_START_LOG=${MOTOR_START_LOG:-$MOTOR_LOG_PATH/coord-only.log}
 MOTOR_KVC_LOG=${MOTOR_KVC_LOG:-$MOTOR_LOG_PATH/kv-conductor.log}
 MOTOR_COORD_LOG=${MOTOR_COORD_LOG:-$MOTOR_LOG_PATH/coordinator.main.log}
 MOTOR_RENDER_LOG=${MOTOR_RENDER_LOG:-$MOTOR_LOG_PATH/render.log}
+MOTOR_REGISTER_LOG=${MOTOR_REGISTER_LOG:-$MOTOR_LOG_PATH/register.log}
 KV_CONDUCTOR_HOST=${KV_CONDUCTOR_HOST:-}
 KV_CONDUCTOR_PORT=${KV_CONDUCTOR_PORT:-13333}
 COORDINATOR_HOST=${COORDINATOR_HOST:-127.0.0.1}
 COORDINATOR_MGMT_PORT=${COORDINATOR_MGMT_PORT:-1026}
 RENDER_PORT=${RENDER_PORT:-8100}
+PREFILL_ENDPOINTS=${PREFILL_ENDPOINTS:-}
+DECODE_ENDPOINTS=${DECODE_ENDPOINTS:-}
+REGISTER_MAX_RETRIES=${REGISTER_MAX_RETRIES:-36000}
+REGISTER_RETRY_INTERVAL=${REGISTER_RETRY_INTERVAL:-10}
+REGISTER_LIVENESS_TIMEOUT=${REGISTER_LIVENESS_TIMEOUT:-5}
+MODEL_NAME=${MODEL_NAME:-}
+MGMT_API_KEY_FILE=${MGMT_API_KEY_FILE:-}
+ENABLE_REGISTER=true
+ENABLE_CONFIG_SUBSTITUTE=false
+REQUIRED_SUBSTITUTE_VARS=(MODEL_NAME MODEL_PATH INFER_PORT NPU_ENDPOINT BLOCK_SIZE)
+PREFILL_SPECS=()
+DECODE_SPECS=()
+PREFILL_GROUPS=()
+DECODE_GROUPS=()
+REGISTER_CMD=()
 
 usage() {
   cat <<'EOF'
@@ -26,7 +46,9 @@ Usage:
   coordinator-only.sh [options]
 
 Starts Coordinator. Motor must already be installed.
-Does not install packages, probe health, or register Prefill/Decode instances.
+Does not install packages or probe health. Prefill/Decode instances are
+registered automatically when --prefill/--decode (or PREFILL_ENDPOINTS /
+DECODE_ENDPOINTS) are given.
 
 Options:
   --config FILE            coordinator.json / user_config.json. Exported as USER_CONFIG_PATH.
@@ -36,7 +58,29 @@ Options:
                            kv_conductor_config.http_server_port,
                            render_config.enabled or render_config.enable,
                            and a local kv_conductor_config.conductor_service.
+  --substitute-env         Render ${VAR} placeholders in --config from the process
+                           environment (or --env-file). Requires MODEL_NAME,
+                           MODEL_PATH, INFER_PORT, NPU_ENDPOINT, BLOCK_SIZE.
+                           Disabled by default.
+  --env-file FILE          Source FILE before rendering the config and starting
+                           processes. Optional when the variables are already
+                           exported in the Linux environment.
+  --prefill ENDPOINTS      Register Prefill nodes. Repeatable. Each node is one
+                           instance: IP:PORTS, where PORTS is one port, a list
+                           (7100,7101) or an inclusive range (7100-7103). Separate
+                           nodes with ';', e.g.
+                           "10.0.0.1:7100-7103;10.0.0.2:7100,7101,7102,7103".
+  --decode ENDPOINTS       Register Decode nodes. Same format as --prefill.
+  --no-register            Do not register Prefill/Decode instances.
   -h, --help               Show this help.
+
+Environment:
+  PREFILL_ENDPOINTS / DECODE_ENDPOINTS   Same format as --prefill/--decode.
+  REGISTER_MAX_RETRIES                   Registration attempts (default: 36000).
+  REGISTER_RETRY_INTERVAL                Seconds between attempts (default: 10).
+  REGISTER_LIVENESS_TIMEOUT              Seconds per Coordinator liveness probe (default: 5).
+  MODEL_NAME                             Optional value for register --model-name.
+  MGMT_API_KEY_FILE                      Optional register --mgmt-api-key-file.
 EOF
 }
 
@@ -49,9 +93,41 @@ log() {
   printf '[coord-only] %s\n' "$*" | tee -a "$MOTOR_START_LOG"
 }
 
+check_substitute_vars() {
+  local missing=()
+  local name
+  for name in "${REQUIRED_SUBSTITUTE_VARS[@]}"; do
+    if [[ -z "${!name:-}" ]]; then
+      missing+=("$name")
+    fi
+  done
+  if ((${#missing[@]})); then
+    die "missing required environment variable(s) for --substitute-env: ${missing[*]}"
+  fi
+}
+
+expand_endpoint_specs() {
+  local role=$1
+  shift
+  local spec expanded
+  for spec in "$@"; do
+    [[ -n "$spec" ]] || continue
+    expanded=$(python3 "$SCRIPT_DIR/lib/endpoint_expand.py" "$spec") || {
+      printf '[coord-only] ERROR: invalid %s endpoint spec: %s\n' "$role" "$spec" >&2
+      return 1
+    }
+    printf '%s\n' "$expanded"
+  done
+}
+
 while (($#)); do
   case "$1" in
     --config) USER_CONFIG_PATH=${2:?missing value for --config}; shift 2 ;;
+    --substitute-env) ENABLE_CONFIG_SUBSTITUTE=true; shift ;;
+    --env-file) ENV_FILE=${2:?missing value for --env-file}; shift 2 ;;
+    --prefill) PREFILL_SPECS+=("${2:?missing value for --prefill}"); shift 2 ;;
+    --decode) DECODE_SPECS+=("${2:?missing value for --decode}"); shift 2 ;;
+    --no-register) ENABLE_REGISTER=false; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; printf '[coord-only] ERROR: unknown argument: %s\n' "$1" >&2; exit 1 ;;
   esac
@@ -70,18 +146,65 @@ if [[ -L "$MOTOR_LOG_PATH" || ! -O "$MOTOR_LOG_PATH" ]]; then
   printf '[coord-only] ERROR: log directory is not owned by the current user: %s\n' "$MOTOR_LOG_PATH" >&2
   exit 1
 fi
-for _log_file in "$MOTOR_START_LOG" "$MOTOR_KVC_LOG" "$MOTOR_COORD_LOG" "$MOTOR_RENDER_LOG"; do
+for _log_file in "$MOTOR_START_LOG" "$MOTOR_KVC_LOG" "$MOTOR_COORD_LOG" "$MOTOR_RENDER_LOG" "$MOTOR_REGISTER_LOG"; do
   if [[ -L "$_log_file" ]]; then
     printf '[coord-only] ERROR: log path is a symlink: %s\n' "$_log_file" >&2
     exit 1
   fi
 done
 unset _log_file
-touch "$MOTOR_START_LOG" "$MOTOR_KVC_LOG" "$MOTOR_COORD_LOG" "$MOTOR_RENDER_LOG"
+touch "$MOTOR_START_LOG" "$MOTOR_KVC_LOG" "$MOTOR_COORD_LOG" "$MOTOR_RENDER_LOG" "$MOTOR_REGISTER_LOG"
+
+if [[ -n "$ENV_FILE" ]]; then
+  [[ -f "$ENV_FILE" ]] || die "env file not found: $ENV_FILE"
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+  log "loaded environment from $ENV_FILE"
+fi
 
 if [[ -n "$USER_CONFIG_PATH" && ! -f "$USER_CONFIG_PATH" ]]; then
   die "config not found: $USER_CONFIG_PATH"
 fi
+
+if [[ "$ENABLE_CONFIG_SUBSTITUTE" == "true" ]]; then
+  [[ -n "$USER_CONFIG_PATH" ]] || die "--substitute-env requires --config"
+  check_substitute_vars
+  RENDERED_CONFIG_PATH="$MOTOR_LOG_PATH/coordinator.rendered.json"
+  if [[ -L "$RENDERED_CONFIG_PATH" ]]; then
+    die "rendered config path is a symlink: $RENDERED_CONFIG_PATH"
+  fi
+  python3 "$SCRIPT_DIR/lib/config_render.py" "$USER_CONFIG_PATH" "$RENDERED_CONFIG_PATH" \
+    || die "failed to render config $USER_CONFIG_PATH; check the referenced environment variables"
+  USER_CONFIG_PATH=$RENDERED_CONFIG_PATH
+  log "rendered config with environment variables: $USER_CONFIG_PATH"
+elif [[ -n "$USER_CONFIG_PATH" ]] && grep -qF '${' "$USER_CONFIG_PATH"; then
+  log 'warning: config contains ${VAR} placeholders but --substitute-env is not set; using it as-is'
+fi
+
+if [[ -n "$PREFILL_ENDPOINTS" ]]; then
+  PREFILL_SPECS+=("$PREFILL_ENDPOINTS")
+fi
+if [[ -n "$DECODE_ENDPOINTS" ]]; then
+  DECODE_SPECS+=("$DECODE_ENDPOINTS")
+fi
+
+if ((${#PREFILL_SPECS[@]})); then
+  _expanded=$(expand_endpoint_specs prefill ${PREFILL_SPECS[@]+"${PREFILL_SPECS[@]}"}) \
+    || die "invalid Prefill endpoint specification"
+  while IFS= read -r _endpoint_group; do
+    [[ -n "$_endpoint_group" ]] && PREFILL_GROUPS+=("$_endpoint_group")
+  done <<<"$_expanded"
+fi
+if ((${#DECODE_SPECS[@]})); then
+  _expanded=$(expand_endpoint_specs decode ${DECODE_SPECS[@]+"${DECODE_SPECS[@]}"}) \
+    || die "invalid Decode endpoint specification"
+  while IFS= read -r _endpoint_group; do
+    [[ -n "$_endpoint_group" ]] && DECODE_GROUPS+=("$_endpoint_group")
+  done <<<"$_expanded"
+fi
+unset _expanded _endpoint_group
 
 export ROLE=coordinator MOTOR_LOG_PATH
 if [[ -n "$USER_CONFIG_PATH" ]]; then
@@ -474,6 +597,72 @@ confirm_supervisor() {
   log "$name supervisor pid=$pid"
 }
 
+build_registration_command() {
+  # COORDINATOR_HOST follows coordinator_api_host from the loaded config; probe_host
+  # is the same address used for the startup probe, so registration targets it too.
+  local host=${probe_host:-}
+  if [[ -z "$host" ]]; then
+    host=$(coordinator_probe_host "$COORDINATOR_HOST")
+  fi
+  if [[ "$host" == *:* ]]; then
+    host="[$host]"
+  fi
+  REGISTER_CMD=(python3 -m motor.coordinator.register set)
+  local group
+  for group in ${PREFILL_GROUPS[@]+"${PREFILL_GROUPS[@]}"}; do
+    REGISTER_CMD+=(--prefill "$group")
+  done
+  for group in ${DECODE_GROUPS[@]+"${DECODE_GROUPS[@]}"}; do
+    REGISTER_CMD+=(--decode "$group")
+  done
+  REGISTER_CMD+=(
+    --coordinator "http://$host"
+    --mgmt-port "$COORDINATOR_MGMT_PORT"
+    --timeout "$REGISTER_LIVENESS_TIMEOUT"
+  )
+  if [[ -n "${MODEL_NAME:-}" ]]; then
+    REGISTER_CMD+=(--model-name "$MODEL_NAME")
+  fi
+  if [[ -n "$MGMT_API_KEY_FILE" ]]; then
+    REGISTER_CMD+=(--mgmt-api-key-file "$MGMT_API_KEY_FILE")
+  fi
+}
+
+register_instances_with_retry() {
+  local max_retries=$1
+  local interval=$2
+  local logfile=$3
+  shift 3
+  local -a cmd=("$@")
+  local attempt rc
+
+  if [[ ! "$max_retries" =~ ^[0-9]+$ ]] || ((10#$max_retries < 1)); then
+    die "REGISTER_MAX_RETRIES must be a positive integer: $max_retries"
+  fi
+  if [[ ! "$interval" =~ ^[0-9]+$ ]] || ((10#$interval < 1)); then
+    die "REGISTER_RETRY_INTERVAL must be a positive integer (at least 1s): $interval"
+  fi
+  if ((${#cmd[@]} == 0)); then
+    log "registration command is empty; skipping"
+    return 0
+  fi
+  for ((attempt = 1; attempt <= max_retries; attempt++)); do
+    if "${cmd[@]}" >>"$logfile" 2>&1; then
+      log "PD registration succeeded on attempt $attempt"
+      return 0
+    else
+      rc=$?
+    fi
+    if ((attempt == max_retries)); then
+      log "PD registration failed after $max_retries attempts (last rc=$rc); log=$logfile"
+      return 1
+    fi
+    log "PD registration attempt $attempt failed (rc=$rc); retrying in ${interval}s"
+    sleep "$interval"
+  done
+  return 1
+}
+
 STARTED_PIDS=()
 
 record_started() {
@@ -540,8 +729,8 @@ start_kv_conductor() {
     return
   fi
   log "starting kv-conductor; log=$MOTOR_KVC_LOG"
-  nohup env KV_HOST="$KV_CONDUCTOR_HOST" KV_PORT="$KV_CONDUCTOR_PORT" \
-    bash -c 'while true; do python3 -m motor.kv_conductor --host "$KV_HOST" --port "$KV_PORT"; rc=$?; if [[ "$rc" -eq 2 ]]; then echo "[supervise] kv-conductor failed with a configuration error (rc=2); giving up" >&2; exit 2; fi; echo "[supervise] kv-conductor exited rc=$rc; restarting in 3s"; sleep 3; done' \
+  export KV_HOST="$KV_CONDUCTOR_HOST" KV_PORT="$KV_CONDUCTOR_PORT"
+  nohup bash -c 'while true; do python3 -m motor.kv_conductor --host "$KV_HOST" --port "$KV_PORT"; rc=$?; if [[ "$rc" -eq 2 ]]; then echo "[supervise] kv-conductor failed with a configuration error (rc=2); giving up" >&2; exit 2; fi; echo "[supervise] kv-conductor exited rc=$rc; restarting in 3s"; sleep 3; done' \
     >>"$MOTOR_KVC_LOG" 2>&1 &
   record_started "$!"
   confirm_supervisor kv-conductor "$!" "$MOTOR_KVC_LOG"
@@ -595,5 +784,19 @@ else
 fi
 
 log "processes started; health is left to Coordinator"
+
+if [[ "$ENABLE_REGISTER" == "true" ]]; then
+  if ((${#PREFILL_GROUPS[@]} + ${#DECODE_GROUPS[@]} == 0)); then
+    log "no Prefill/Decode endpoints given; skipping registration"
+  else
+    build_registration_command
+    log "registering Prefill/Decode instances (max retries=$REGISTER_MAX_RETRIES, interval=${REGISTER_RETRY_INTERVAL}s); log=$MOTOR_REGISTER_LOG"
+    register_instances_with_retry "$REGISTER_MAX_RETRIES" "$REGISTER_RETRY_INTERVAL" "$MOTOR_REGISTER_LOG" \
+      ${REGISTER_CMD[@]+"${REGISTER_CMD[@]}"} || die "PD registration failed; see $MOTOR_REGISTER_LOG"
+  fi
+else
+  log "registration disabled by --no-register"
+fi
+
 log "from CoordinatorConfig: render=$CONFIG_RENDER_ENABLE kv-conductor=$START_KV conductor_service=${CONDUCTOR_SERVICE:-<empty>}"
-log "logs: $MOTOR_START_LOG $MOTOR_COORD_LOG $MOTOR_KVC_LOG $MOTOR_RENDER_LOG"
+log "logs: $MOTOR_START_LOG $MOTOR_COORD_LOG $MOTOR_KVC_LOG $MOTOR_RENDER_LOG $MOTOR_REGISTER_LOG"
