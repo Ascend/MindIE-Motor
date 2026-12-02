@@ -17,7 +17,7 @@ import tempfile
 from dataclasses import asdict, dataclass, field, is_dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from motor.common.http.key_encryption import set_default_key_encryption_by_name
 from motor.common.logger import get_logger
@@ -237,7 +237,7 @@ class SchedulerType(Enum):
     DYNAMIC_BUCKET = "dynamic_bucket"
 
     @classmethod
-    def from_string(cls, value: str) -> Optional["SchedulerType"]:
+    def from_string(cls, value: str) -> "SchedulerType | None":
         """Convert string to SchedulerType enum."""
         try:
             return cls[value.upper()]
@@ -1312,6 +1312,8 @@ class CoordinatorConfig:
                 if section_name in cfg:
                     update_config_from_dict(config_obj, cfg[section_name], special_handlers)
 
+            config._apply_pd_fallback_guard(raw)
+
             render_config_data = cfg.get("render_config")
             render_enable_is_explicit = isinstance(render_config_data, dict) and "enable" in render_config_data
             if not render_enable_is_explicit:
@@ -1354,6 +1356,40 @@ class CoordinatorConfig:
         except Exception as e:
             logger.error("Failed to create configuration instance: %s", e)
             raise
+
+    def _apply_pd_fallback_guard(self, raw: dict[str, Any]) -> None:
+        """Disable PD degradation when an engine cannot safely run both stages."""
+        if not self.scheduler_config.enable_pd_separation_fallback_to_hybrid:
+            return
+        conflicts = []
+        for role in ("prefill", "decode"):
+            section = raw.get(f"motor_engine_{role}_config")
+            if not isinstance(section, dict):
+                continue
+            resolver = ConfigResolver(section)
+            pp_size = resolver.get_parallel_config().get("pp_size", 1)
+            if int(pp_size) > 1:
+                conflicts.append(f"{role} pp_size={pp_size}")
+            if role != "decode":
+                continue
+            additional = resolver.engine_config.get("additional_config") or {}
+            if isinstance(additional, str):
+                additional = normalize_keys(json.loads(additional))
+            if not isinstance(additional, dict):
+                continue
+            scheduler = additional.get("scheduler_config", {})
+            sources = [additional, scheduler] if isinstance(scheduler, dict) else [additional]
+            if any(
+                str(source.get("recompute_scheduler_enable", False)).strip().lower() == "true" for source in sources
+            ):
+                conflicts.append("decode recompute_scheduler_enable=true")
+        if conflicts:
+            self.scheduler_config.enable_pd_separation_fallback_to_hybrid = False
+            logger.warning(
+                "Automatically disabled scheduler_config.enable_pd_separation_fallback_to_hybrid: "
+                "incompatible engine features (%s). PD separation without a usable P/D pair will return 503.",
+                ", ".join(conflicts),
+            )
 
     def _obfuscation_model_path_issue(self, explicit_model_path: str) -> str:
         """Describe why model-side obfuscation params cannot be auto-resolved ('' when they can).

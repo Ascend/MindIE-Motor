@@ -719,6 +719,63 @@ def test_from_json_maps_pd_fallback_switch_from_scheduler_config(_temp_json_file
     assert config.scheduler_config.enable_pd_separation_fallback_to_hybrid is False
 
 
+@pytest.mark.parametrize(
+    ("role", "section", "expected"),
+    [
+        ("prefill", {"engine_config": {"pipeline_parallel_size": 2}}, False),
+        ("decode", {"engine_config": {"pipeline-parallel-size": 2}}, False),
+        ("prefill", {"model_config": {"parallel_config": {"pp_size": 2}}}, False),
+        ("decode", {"engine_config": {"additional_config": {"recompute_scheduler_enable": True}}}, False),
+        (
+            "decode",
+            {"engine_config": {"additional-config": {"scheduler_config": {"recompute_scheduler_enable": "True"}}}},
+            False,
+        ),
+        (
+            "decode",
+            {"engine_config": {"additional_config": '{"scheduler_config": {"recompute_scheduler_enable": true}}'}},
+            False,
+        ),
+        ("decode", {"engine_config": {"additional_config": {"recompute_scheduler_enable": "False"}}}, True),
+        (
+            "decode",
+            {"engine_config": {"additional_config": {"scheduler_config": {"recompute_scheduler_enable": False}}}},
+            True,
+        ),
+        ("prefill", {"engine_config": {"additional_config": {"recompute_scheduler_enable": True}}}, True),
+        ("union", {"engine_config": {"pipeline_parallel_size": 2}}, True),
+        ("decode", {"engine_config": {"pipeline_parallel_size": 1}}, True),
+        ("decode", {}, True),
+    ],
+)
+def test_pd_fallback_is_disabled_for_incompatible_engine_features(tmp_path, role, section, expected):
+    """PP on either PD leg or Decode recompute must override even an explicit opt-in."""
+    scheduler = {"enable_pd_separation_fallback_to_hybrid": True}
+    data = {"motor_coordinator_config": {"scheduler_config": scheduler}, f"motor_engine_{role}_config": section}
+    path = tmp_path / "user_config.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    config = CoordinatorConfig.from_json(str(path))
+
+    assert config.scheduler_config.enable_pd_separation_fallback_to_hybrid is expected
+    assert json.loads(path.read_text(encoding="utf-8")) == data
+
+
+def test_pd_fallback_guard_is_reapplied_on_reload(tmp_path):
+    path = tmp_path / "user_config.json"
+    data = {"motor_coordinator_config": {}, "motor_engine_prefill_config": {"engine_config": {}}}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    config = CoordinatorConfig.from_json(str(path))
+    assert config.scheduler_config.enable_pd_separation_fallback_to_hybrid
+
+    for pp_size in (2, 1):
+        data["motor_engine_prefill_config"]["engine_config"]["pipeline_parallel_size"] = pp_size
+        path.write_text(json.dumps(data), encoding="utf-8")
+        config.last_modified = 0
+        assert config.reload()
+        assert config.scheduler_config.enable_pd_separation_fallback_to_hybrid is (pp_size == 1)
+
+
 def test_from_json_with_invalid_json(_temp_json_file):
     """Test loading configuration from invalid JSON file"""
     with open(_temp_json_file, "w", encoding="utf-8") as f:
