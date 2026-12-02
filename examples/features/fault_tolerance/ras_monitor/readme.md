@@ -72,6 +72,8 @@ RBG 整组重新部署应先通过 TUI 删除，或执行
 
 2、若在 ras_monitor 监控过程中客户有修改配置的诉求，若在执行 `bash delete` 删除服务后，客户未终止ras_monitor 进程，ras_monitor 作为自动化脚本可能会误判认为服务异常，执行重拉。因此，建议在 `bash delete` 执行后，手动停止ras_monitor 进程以防止误重启。
 
+3、首次拉起服务时如果出现 NodePort 端口冲突，ras_monitor 在后台静默运行，重拉时会直接卡死或挂掉，无法拉起服务。请手动修改 `user_config.json` 里 `motor_deploy_config` 的 `coordinator_infer_node_port`、`coordinator_obs_node_port`、`controller_observability_node_port`，改成集群中未被占用的端口（范围 `30000-32767`）后再部署。
+
 ### 实例状态故障判定
 
 ras_monitor 通过 Coordinator Observability 端口的 `GET /instances` 查询实例状态。容器内或
