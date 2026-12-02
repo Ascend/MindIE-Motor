@@ -190,6 +190,7 @@ spec:
           type: NodePort
       - name: mindie-motor-coordinator-mgmt
         spec:
+          publishNotReadyAddresses: true
           ports:
           - port: 1026
             protocol: TCP

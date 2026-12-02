@@ -153,6 +153,9 @@ metadata:
   name: mindie-motor-coordinator-mgmt
   namespace: mindie
 spec:
+  # Controller refreshes instances through this Service. Keep it reachable while
+  # the Pod is NotReady, otherwise a strict readiness probe deadlocks registration.
+  publishNotReadyAddresses: true
   ports:
     - port: 1026
       protocol: TCP

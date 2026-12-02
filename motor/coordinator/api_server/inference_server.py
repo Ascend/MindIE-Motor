@@ -34,7 +34,10 @@ from motor.common.resources.instance import PDRole
 from motor.config.coordinator import CoordinatorConfig, RateLimitConfig
 from motor.coordinator.api_server.app_builder import AppBuilder
 from motor.coordinator.api_server.base_server import BaseCoordinatorServer
-from motor.coordinator.api_server.count_tokens import COUNT_TOKENS_PATH, CountTokensProxy
+from motor.coordinator.api_server.count_tokens import (
+    COUNT_TOKENS_PATH,
+    CountTokensProxy,
+)
 from motor.coordinator.domain.agent_hint import (
     AgentStatusHint,
     agent_hint_implies_manage_request,
@@ -43,10 +46,7 @@ from motor.coordinator.domain.agent_session_status import (
     AgentSessionStateMachine,
 )
 from motor.coordinator.domain.request_manager import RequestManager
-from motor.coordinator.domain.scheduling import (
-    InstanceReadiness,
-    has_decode_colocation_candidate,
-)
+from motor.coordinator.domain.routing_availability import evaluate_routing_availability
 from motor.coordinator.middleware.fastapi_middleware import (
     RateLimitConfigHolder,
     SimpleRateLimitMiddleware,
@@ -68,7 +68,9 @@ from motor.coordinator.render.vllm_render_client import VLLMRenderClient
 from motor.coordinator.router.dispatch import handle_metaserver_request, handle_request
 from motor.coordinator.scheduler.policy.kv_cache_affinity import TokenizerManager
 from motor.coordinator.scheduler.runtime import SchedulerConnectionManager
-from motor.coordinator.scheduler.runtime.agent_hint_lifecycle import AgentHintLifecycleManager
+from motor.coordinator.scheduler.runtime.agent_hint_lifecycle import (
+    AgentHintLifecycleManager,
+)
 from motor.coordinator.scheduler.runtime.agent_hint_metrics import KvcMetricsShmWriter
 from motor.coordinator.metrics.request_lifecycle_metrics import (
     DEFAULT_REQ_LIFECYCLE_SHM_NAME,
@@ -373,7 +375,10 @@ class InferenceServer(BaseCoordinatorServer):
         central_host = str(api_cfg.coordinator_api_host)
         if central_host in ("0.0.0.0", "::", ""):
             central_host = "127.0.0.1"
-        self._central_agent_status_endpoint = (central_host, str(api_cfg.coordinator_obs_port))
+        self._central_agent_status_endpoint = (
+            central_host,
+            str(api_cfg.coordinator_obs_port),
+        )
         self._kvc_lifecycle = (
             AgentHintLifecycleManager(
                 enabled=True,
@@ -413,7 +418,10 @@ class InferenceServer(BaseCoordinatorServer):
         @app.get("/metrics")
         async def policy_metrics():
             client = self._get_scheduler_client()
-            return Response(client.policy_metrics_text() if client else "", media_type="text/plain; version=0.0.4")
+            return Response(
+                client.policy_metrics_text() if client else "",
+                media_type="text/plain; version=0.0.4",
+            )
 
         @app.post("/v1/metaserver")
         async def metaserver(request: Request):
@@ -500,7 +508,10 @@ class InferenceServer(BaseCoordinatorServer):
                         self.coordinator_config.engine_model_paths,
                     )
                     app.state.token_obfuscation_service = TokenObfuscationService(token_config)
-                    logger.info("Token data obfuscation is enabled vocab_size_source=%s", vocab_source)
+                    logger.info(
+                        "Token data obfuscation is enabled vocab_size_source=%s",
+                        vocab_source,
+                    )
                 image_obfuscation_service = None
                 if obfuscation_config.enable and obfuscation_config.image_config.enable:
                     image_config, geometry_source = resolve_image_obfuscation_config(
@@ -599,7 +610,11 @@ class InferenceServer(BaseCoordinatorServer):
                 self._inference_app.add_middleware(OlcFastAPIAdapter, adapter_config)
                 logger.info("Olc limit setup succeeded, config path: %s", path)
             except Exception as e:
-                logger.error("Using simple rate limit, Failed to create olc limit middleware: %s", e, exc_info=True)
+                logger.error(
+                    "Using simple rate limit, Failed to create olc limit middleware: %s",
+                    e,
+                    exc_info=True,
+                )
                 self.build_simple_rate_limit(rate_limit_config)
         else:
             self.build_simple_rate_limit(rate_limit_config)
@@ -798,7 +813,10 @@ class InferenceServer(BaseCoordinatorServer):
         try:
             raw = await request.body()
             if not raw:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Request body cannot be empty")
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Request body cannot be empty",
+                )
             body = json.loads(raw.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as e:
             # A non-UTF-8 body raises UnicodeDecodeError before json.loads ever
@@ -809,7 +827,10 @@ class InferenceServer(BaseCoordinatorServer):
                 detail=f"Invalid JSON format: {str(e)}",
             ) from e
         if not isinstance(body, dict):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Request body must be a JSON object")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Request body must be a JSON object",
+            )
         session = body.get("session")
         status_data = body.get("agent_status")
         if not isinstance(session, dict) or not isinstance(status_data, dict):
@@ -1003,17 +1024,12 @@ class InferenceServer(BaseCoordinatorServer):
         return client
 
     async def _is_available(self) -> bool:
-        """Whether instances are available (Worker reads SchedulerClient cache).
-        PD mode: decode-only is available when hybrid fallback is enabled.
-        """
+        """Whether the worker's scheduler view can route a request right now."""
         client = self._scheduler_connection.get_client()
         if client is None:
             return False
-        readiness = await client.has_required_instances()
-        if readiness == InstanceReadiness.ONLY_DECODE:
-            fallback_enabled = self.coordinator_config.scheduler_config.enable_pd_separation_fallback_to_hybrid
-            return fallback_enabled and await has_decode_colocation_candidate(client)
-        return readiness.is_run()
+        decision = await evaluate_routing_availability(client, self.coordinator_config)
+        return decision.available
 
     def _register_routes(self) -> None:
         @self._inference_app.post("/v1/completions")
@@ -1109,17 +1125,26 @@ class InferenceServer(BaseCoordinatorServer):
         except (ValueError, RecursionError) as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid JSON request") from exc
         if not isinstance(data, dict) or not isinstance(data.get("model"), str):
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "A JSON object with a model name is required")
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "A JSON object with a model name is required",
+            )
         _validate_anthropic_request(data, require_max_tokens=False)
         state = request.app.state
         if is_obfuscation_enabled(
-            getattr(state, "token_obfuscation_service", None), getattr(state, "image_obfuscation_service", None)
+            getattr(state, "token_obfuscation_service", None),
+            getattr(state, "image_obfuscation_service", None),
         ):
             raise HTTPException(
-                status.HTTP_501_NOT_IMPLEMENTED, "Obfuscation does not support Anthropic token counting"
+                status.HTTP_501_NOT_IMPLEMENTED,
+                "Obfuscation does not support Anthropic token counting",
             )
         return await self._count_tokens_proxy.forward(
-            self._scheduler_connection.get_client(), self.coordinator_config, data["model"], body, request.headers
+            self._scheduler_connection.get_client(),
+            self.coordinator_config,
+            data["model"],
+            body,
+            request.headers,
         )
 
     async def _handle_anthropic_request(

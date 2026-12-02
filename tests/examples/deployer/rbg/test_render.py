@@ -860,4 +860,8 @@ def test_standby_roles_are_separate_single_pod_instances_with_isolated_services(
                 selector = service["spec"]["selector"]
                 assert selector[C.RBG_GROUP_LABEL] == bundle["rbg"]["metadata"]["name"]
                 assert selector[C.RBG_ROLE_LABEL] == component
-                assert not service["spec"].get("publishNotReadyAddresses", False)
+                ports = [entry.get("port") for entry in service["spec"].get("ports", [])]
+                if component == "coordinator" and 1026 in ports:
+                    assert service["spec"].get("publishNotReadyAddresses") is True
+                else:
+                    assert not service["spec"].get("publishNotReadyAddresses", False)
