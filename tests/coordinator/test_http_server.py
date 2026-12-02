@@ -169,6 +169,20 @@ class _TestServerShell:
         return _openai_is_stream(body_json)
 
 
+def _available_routable_pd_pair(role: PDRole | None = None) -> dict[int, Instance]:
+    """Return one compatible Prefill and Decode for HTTP readiness fixtures.
+
+    Empty engine type and dispatch capabilities stay compatible, matching the
+    routability decision used by ``/readiness``.
+    """
+    prefill = Instance(job_name="prefill", model_name="model", id=1, role=PDRole.ROLE_P)
+    decode = Instance(job_name="decode", model_name="model", id=2, role=PDRole.ROLE_D)
+    instances = {prefill.id: prefill, decode.id: decode}
+    if role is None:
+        return instances
+    return {instance_id: instance for instance_id, instance in instances.items() if instance.role == role}
+
+
 class TestCoordinatorServer:
     """Mock test class for Coordinator server"""
 
@@ -358,7 +372,8 @@ class TestCoordinatorServer:
         assert data["ready"] is False
 
     def test_readiness_endpoints_fail_when_instance_manager_ready(self):
-        """Test readiness when instance manager reports ready (default mock)."""
+        """Readiness is true when the management pool has a routable P/D pair."""
+        self.coordinator_server.instance_manager.get_available_instances.side_effect = _available_routable_pd_pair
         start_render_health = MagicMock()
         self.coordinator_server._mgmt._start_render_health_observer = start_render_health
 
@@ -413,7 +428,8 @@ class TestCoordinatorServer:
         assert data["detail"] == "Coordinator is not master"
 
     def test_readiness_endpoints_fail_when_enable_standby_is_master(self):
-        """Test readiness endpoints"""
+        """A master with a routable P/D pair is ready and reports the master message."""
+        self.coordinator_server.instance_manager.get_available_instances.side_effect = _available_routable_pd_pair
         self.coordinator_config.standby_config.enable_master_standby = True
         self.coordinator_server._mgmt._readiness_probe._enable_master_standby = True
         standby_manager = StandbyManager(self.coordinator_config)

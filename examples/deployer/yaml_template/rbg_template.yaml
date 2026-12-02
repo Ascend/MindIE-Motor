@@ -1273,6 +1273,8 @@ metadata:
   labels:
     motor-deployer/template-role: coordinator
 spec:
+  # Controller refreshes instances through this Service while the Pod may be NotReady.
+  publishNotReadyAddresses: true
   ports:
   - port: 1026
     protocol: TCP

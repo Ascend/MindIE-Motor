@@ -26,20 +26,33 @@ from typing import Any
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, status
 
-from motor.common.resources.http_msg_spec import EventType, ExternalInsEventMsg, InsEventMsg
+from motor.common.resources.http_msg_spec import (
+    EventType,
+    ExternalInsEventMsg,
+    InsEventMsg,
+)
 from motor.common.http.cert_util import CertUtil
 from motor.common.logger import get_logger
 from motor.common.logger.rate_limited_logger import RateLimitedLogger
 from motor.common.http.security_utils import sanitize_error_message, log_audit_event
-from motor.config.coordinator import CoordinatorConfig, DEFAULT_SCHEDULER_PROCESS_CONFIG, MGMT_API_KEY_HEADER
+from motor.config.coordinator import (
+    CoordinatorConfig,
+    DEFAULT_SCHEDULER_PROCESS_CONFIG,
+    MGMT_API_KEY_HEADER,
+)
 from motor.coordinator.models.response import RequestResponse
 from motor.coordinator.api_server.base_server import BaseCoordinatorServer
 from motor.coordinator.api_server.app_builder import AppBuilder
 from motor.coordinator.scheduler.runtime.scheduler_server import AsyncSchedulerServer
 from motor.coordinator.api_client.conductor_api_client import ConductorApiClient
 from motor.coordinator.api_client.native_engine_api_client import NativeEngineApiClient
-from motor.coordinator.domain.instance_manager import InstanceIdConflictError, InstanceManager, TYPE_MGMT
+from motor.coordinator.domain.instance_manager import (
+    InstanceIdConflictError,
+    InstanceManager,
+    TYPE_MGMT,
+)
 from motor.coordinator.domain.instance_status import build_instance_status_response
+from motor.coordinator.domain.routing_availability import PoolRoutingView
 from motor.coordinator.domain.probe import (
     DaemonLivenessProvider,
     LivenessProbe,
@@ -151,11 +164,16 @@ class ManagementServer(BaseCoordinatorServer):
             frontend_address=DEFAULT_SCHEDULER_PROCESS_CONFIG.frontend_address,
             instance_manager=self._instance_manager,
         )
+        self._routing_view = PoolRoutingView(
+            self._instance_manager,
+            lambda: self._control_plane.circuit_breaker_manager,
+        )
         self._readiness_probe = ReadinessProbe(
             self._daemon_liveness,
             self._instance_manager,
             enable_master_standby=self.coordinator_config.standby_config.enable_master_standby,
-            allow_decode_only=(self.coordinator_config.scheduler_config.enable_pd_separation_fallback_to_hybrid),
+            routing_view=self._routing_view,
+            config_getter=lambda: self.coordinator_config,
         )
         self._app_builder = AppBuilder(self.coordinator_config)
         self.management_app = self._app_builder.create_management_app(lifespan=self._lifespan)
@@ -177,6 +195,9 @@ class ManagementServer(BaseCoordinatorServer):
         """Allow tests to inject a custom instance manager."""
         self._instance_manager = value
         self._readiness_probe.instance_manager = value
+        routing_view = getattr(self, "_routing_view", None)
+        if routing_view is not None:
+            routing_view.instance_manager = value
         control = getattr(self, "_control_plane", None)
         if control is not None:
             control.instance_manager = value
@@ -241,7 +262,10 @@ class ManagementServer(BaseCoordinatorServer):
             # Fallback to legacy prefill_kv_event_config for backward compatibility
             interval = self.coordinator_config.prefill_kv_event_config.re_register_interval_sec
         if interval <= 0:
-            logger.info("KV instance re-register timer is disabled (re_register_interval_sec=%s)", interval)
+            logger.info(
+                "KV instance re-register timer is disabled (re_register_interval_sec=%s)",
+                interval,
+            )
             return
         logger.info("Starting KV instance re-register timer (interval=%ss)", interval)
         self._re_register_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="re-register")
@@ -330,7 +354,6 @@ class ManagementServer(BaseCoordinatorServer):
         self._mgmt_ssl_config = new_config.mgmt_tls_config
         self._mgmt_api_key_config = new_mgmt_api_key_config
         self._mgmt_api_key = new_mgmt_api_key
-        self._readiness_probe.allow_decode_only = new_config.scheduler_config.enable_pd_separation_fallback_to_hybrid
 
     def _load_mgmt_api_key(self) -> str:
         if not self._mgmt_api_key_config.enable_api_key:
@@ -347,7 +370,10 @@ class ManagementServer(BaseCoordinatorServer):
                 detail=f"Missing {MGMT_API_KEY_HEADER} header",
             )
         if not secrets.compare_digest(api_key.encode("utf-8"), self._mgmt_api_key.encode("utf-8")):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid management API key")
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invalid management API key",
+            )
 
     def _log_configuration(self) -> None:
         super()._log_configuration()
@@ -633,7 +659,11 @@ class ManagementServer(BaseCoordinatorServer):
         except json.JSONDecodeError as e:
             logger.error("Failed to parse request body as JSON: %s", e)
             preview = raw_body.decode("utf-8", errors="ignore")[:_REQUEST_BODY_PREVIEW_LENGTH] if raw_body else "empty"
-            logger.error("Request body (first %s chars): %s", _REQUEST_BODY_PREVIEW_LENGTH, preview)
+            logger.error(
+                "Request body (first %s chars): %s",
+                _REQUEST_BODY_PREVIEW_LENGTH,
+                preview,
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Invalid JSON format: {str(e)}",

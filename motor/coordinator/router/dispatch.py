@@ -31,7 +31,6 @@ from fastapi import HTTPException, Request, status
 from fastapi.responses import Response
 
 from motor.config.coordinator import CoordinatorConfig
-from motor.common.resources.dispatch import DispatchPlan
 from motor.common.resources.instance import PDRole
 from motor.coordinator.models.constants import OpenAIField
 from motor.coordinator.models.cache_identity import resolve_request_cache_identity
@@ -56,7 +55,7 @@ from motor.coordinator.router.adapters.pd_protocol import trim_vllm_engine_reque
 from motor.coordinator.router.dispatch_session import AttemptContext
 from motor.coordinator.router.token_only import parse_token_only_request_id
 from motor.coordinator.router.strategies.base import BaseRouter
-from motor.coordinator.domain.scheduling import has_decode_colocation_candidate
+from motor.coordinator.domain.routing_availability import evaluate_routing_availability
 from motor.coordinator.router.strategies.pd_hybrid import PDHybridRouter
 from motor.coordinator.router.strategies.unified_pd import UnifiedPDRouter
 from motor.coordinator.scheduler.policy.kv_cache_affinity import adapt_context_budget
@@ -77,7 +76,9 @@ from motor.common.utils.error import RequestCancelledError
 from motor.coordinator.metrics.request_lifecycle_metrics import (
     get_tracker_from_request,
 )
-from motor.coordinator.scheduler.runtime.scheduling_obs_metrics import get_scheduling_obs_metrics
+from motor.coordinator.scheduler.runtime.scheduling_obs_metrics import (
+    get_scheduling_obs_metrics,
+)
 
 logger = get_logger(__name__)
 
@@ -200,8 +201,12 @@ def _attach_hint_block_offsets(req_info: RequestInfo, request_json: dict) -> Non
     them, and KVC logs the reason).
     """
     try:
-        from motor.coordinator.domain.block_offset_translator import attach_block_offsets
-        from motor.coordinator.scheduler.policy.kv_cache_affinity import TokenizerManager
+        from motor.coordinator.domain.block_offset_translator import (
+            attach_block_offsets,
+        )
+        from motor.coordinator.scheduler.policy.kv_cache_affinity import (
+            TokenizerManager,
+        )
 
         tokenizer = getattr(TokenizerManager(), "tokenizer", None)
         attach_block_offsets(
@@ -220,49 +225,24 @@ def _attach_hint_block_offsets(req_info: RequestInfo, request_json: dict) -> Non
         logger.warning("manage-request block offset translation failed, skipping: %s", e)
 
 
-def _is_pd_hybrid_deploy(config: CoordinatorConfig | None) -> bool:
-    deploy_config = getattr(config, "deploy_config", None)
-    return getattr(deploy_config, "hybrid_instances_num", None) is not None
-
-
-def _is_pd_separation_fallback_to_hybrid_enabled(config: CoordinatorConfig | None) -> bool:
-    scheduler_config = getattr(config, "scheduler_config", None)
-    return bool(getattr(scheduler_config, "enable_pd_separation_fallback_to_hybrid", True))
-
-
-async def _has_compatible_unblocked_pd_pair(scheduler) -> bool:
-    """Return whether the live P/D pools contain a protocol-compatible pair."""
-    get_unblocked = getattr(scheduler, "get_unblocked_instances", None)
-    if get_unblocked is None:
-        return True
-    unblocked_p = set(await get_unblocked(PDRole.ROLE_P))
-    unblocked_d = set(await get_unblocked(PDRole.ROLE_D))
-    if not unblocked_p or not unblocked_d:
-        return False
-
-    get_local = getattr(scheduler, "get_local_instances", None)
-    if get_local is None:
-        return True
-    prefill_instances = await get_local(PDRole.ROLE_P)
-    decode_instances = await get_local(PDRole.ROLE_D)
-    for prefill_id, prefill in prefill_instances.items():
-        if prefill_id not in unblocked_p:
-            continue
-        prefill_engine = str(getattr(prefill, "engine_type", "") or "").strip().lower()
-        prefill_caps = set(getattr(prefill, "dispatch_capabilities", None) or [])
-        for decode_id, decode in decode_instances.items():
-            if decode_id not in unblocked_d:
-                continue
-            decode_engine = str(getattr(decode, "engine_type", "") or "").strip().lower()
-            decode_caps = set(getattr(decode, "dispatch_capabilities", None) or [])
-            if not prefill_engine or not decode_engine or not prefill_caps or not decode_caps:
-                return True
-            shared_coordination_caps = prefill_caps.intersection(decode_caps).difference(
-                {DispatchPlan.DECODE_COLOCATION.value}
-            )
-            if prefill_engine == decode_engine and shared_coordination_caps:
-                return True
-    return False
+def _apply_routing_decision_side_effects(decision, req_info: RequestInfo | None, started_at: float) -> None:
+    """Log, trace, and count a routing decision. Readiness probes must not call this."""
+    emit_warning = decision.warning is not None and (req_info is not None or not decision.warning_requires_request)
+    if emit_warning:
+        logger.warning("%s", decision.warning)
+    if req_info is not None and decision.trace_message:
+        req_info.trace_obj.set_trace_error_message(decision.trace_message)
+        if decision.route_degradation:
+            req_info.trace_obj.route_degradation = decision.route_degradation
+    emit_degradation = decision.degradation_reason is not None and (
+        req_info is not None or not decision.degradation_requires_request
+    )
+    if emit_degradation:
+        get_scheduling_obs_metrics().record_degradation(
+            PDRole.ROLE_D if decision.degradation_reason == "pd_to_decode_colocation" else PDRole.ROLE_U,
+            decision.degradation_reason,
+            time.perf_counter() - started_at,
+        )
 
 
 async def select_router_class(
@@ -275,98 +255,18 @@ async def select_router_class(
     Routing is derived from the live roles and circuit-breaker state. Native protocol
     selection happens inside UnifiedPDRouter from the selected instance engine_type.
     Shared by user traffic and the internal precision probe so both route identically.
+    Readiness and inference availability use the same evaluate_routing_availability result.
 
     Raises HTTPException(503) when no routable topology is available.
     """
-    t0 = time.perf_counter()
-    roles = await scheduler.get_available_instance_roles()
-    has_pd_roles = PDRole.ROLE_P in roles and PDRole.ROLE_D in roles
-    has_routable_pd_pair = has_pd_roles
-    if has_pd_roles:
-        has_routable_pd_pair = await _has_compatible_unblocked_pd_pair(scheduler)
-
-    if has_routable_pd_pair:
+    started_at = time.perf_counter()
+    decision = await evaluate_routing_availability(scheduler, config)
+    _apply_routing_decision_side_effects(decision, req_info, started_at)
+    if decision.router_name == "unified_pd":
         return UnifiedPDRouter
-
-    # Degrade to hybrid mode if any unblocked instance is available. Note: a
-    # decode-only (D) instance is deliberately counted here -- with decode
-    # co-location support it can still be served by PDHybridRouter, and the
-    # exact routability check happens below (decode_colocation_available).
-    get_unblocked = getattr(scheduler, "get_unblocked_instances", None)
-    has_unblocked = False
-    unblocked_by_role: dict[PDRole, bool] = {}
-    if get_unblocked is not None:
-        for role in (PDRole.ROLE_U, PDRole.ROLE_P, PDRole.ROLE_D):
-            unblocked_by_role[role] = bool(await get_unblocked(role))
-            if unblocked_by_role[role]:
-                has_unblocked = True
-    else:
-        has_unblocked = PDRole.ROLE_U in roles or PDRole.ROLE_P in roles or PDRole.ROLE_D in roles
-
-    if not has_unblocked:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="No routable inference topology is currently available: all instances are circuit-broken or absent",
-        )
-
-    fallback_enabled = _is_pd_separation_fallback_to_hybrid_enabled(config)
-    is_hybrid_deploy = _is_pd_hybrid_deploy(config)
-    if not fallback_enabled and not is_hybrid_deploy:
-        if has_pd_roles:
-            message = "PD separate service has no circuit-breaker-available P/D pair and fallback is disabled"
-        else:
-            message = "PD separate service is unavailable and fallback to hybrid is disabled"
-        if req_info is not None:
-            req_info.trace_obj.set_trace_error_message(message)
-        logger.warning("PD separate service cannot route request because hybrid fallback is disabled: %s", message)
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=message)
-
-    decode_colocation_available = (
-        PDRole.ROLE_D in roles and fallback_enabled and await has_decode_colocation_candidate(scheduler)
-    )
-    if PDRole.ROLE_U in roles or PDRole.ROLE_P in roles or decode_colocation_available:
-        degradation_reason: str | None = None
-        if has_pd_roles and not has_routable_pd_pair and PDRole.ROLE_U in roles:
-            message = "P/D instances are unavailable; falling back to PDHybridRouter via union instances"
-            degradation_reason = "pd_to_hybrid"
-            if req_info is not None:
-                req_info.trace_obj.set_trace_error_message(message)
-            logger.warning(message)
-        elif has_pd_roles and not has_routable_pd_pair and req_info is not None:
-            if decode_colocation_available and not any(
-                unblocked_by_role.get(role, False) for role in (PDRole.ROLE_U, PDRole.ROLE_P)
-            ):
-                error_message = "PD separate service degraded to decode co-location"
-                req_info.trace_obj.route_degradation = "decode_co_location"
-                degradation_reason = "pd_to_decode_colocation"
-            else:
-                error_message = "PD separate service degraded to hybrid: no compatible unblocked P/D pair"
-                degradation_reason = "pd_to_hybrid"
-            req_info.trace_obj.set_trace_error_message(error_message)
-            logger.warning(error_message)
-        elif req_info is not None and PDRole.ROLE_U not in roles:
-            if decode_colocation_available and not any(
-                unblocked_by_role.get(role, False) for role in (PDRole.ROLE_U, PDRole.ROLE_P)
-            ):
-                error_message = "PD separate service degraded to decode co-location"
-                req_info.trace_obj.route_degradation = "decode_co_location"
-                degradation_reason = "pd_to_decode_colocation"
-            else:
-                error_message = "PD separate service degraded to hybrid: only prefill instances available"
-                degradation_reason = "pd_to_hybrid"
-            req_info.trace_obj.set_trace_error_message(error_message)
-            logger.warning(error_message)
-        if degradation_reason is not None:
-            get_scheduling_obs_metrics().record_degradation(
-                PDRole.ROLE_D if degradation_reason == "pd_to_decode_colocation" else PDRole.ROLE_U,
-                degradation_reason,
-                time.perf_counter() - t0,
-            )
+    if decision.router_name == "hybrid":
         return PDHybridRouter
-    raise HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="No routable inference topology is currently available",
-    )
+    raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=decision.detail)
 
 
 @with_cancellation
@@ -529,7 +429,10 @@ async def handle_request(
 def _parse_trigger_attempt_seq(raw_request: Request) -> int:
     raw_value = raw_request.query_params.get("attempt")
     if raw_value is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing attempt query parameter")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing attempt query parameter",
+        )
     try:
         return int(raw_value)
     except (TypeError, ValueError) as exc:
@@ -572,20 +475,38 @@ async def handle_metaserver_request(
     if not isinstance(attempt, AttemptContext):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trigger attempt not found")
     if attempt.attempt_seq != attempt_seq:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Stale trigger attempt callback")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Stale trigger attempt callback",
+        )
     if id_attempt_seq is not None and id_attempt_seq != attempt_seq:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Stale trigger attempt callback")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Stale trigger attempt callback",
+        )
     plan = attempt.render_plan
     if generation is not None and (plan is None or generation != plan.generation):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Stale trigger generation callback")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Stale trigger generation callback",
+        )
     if plan is None:
         if prompt_index is not None:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invalid trigger prompt callback")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Invalid trigger prompt callback",
+            )
     else:
         if prompt_index is None or not 0 <= prompt_index < len(plan.prompts):
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invalid trigger prompt callback")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Invalid trigger prompt callback",
+            )
         if engine_request_id != plan.prompts[prompt_index].engine_request_id:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invalid trigger prompt callback")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Invalid trigger prompt callback",
+            )
 
     if scheduler is None:
         raise HTTPException(
@@ -653,7 +574,8 @@ async def __create_request_info(
             cache_identity = resolve_request_cache_identity(req_data, config.request_model_map)
         except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid cache identity fields"
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid cache identity fields",
             ) from exc
     # The engine view gets a private agent_hint dict: the spec cache_control is
     # translated for the engine here, while request_json stays header-only for

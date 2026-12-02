@@ -102,3 +102,4 @@
 | 2026-11-04 | coordinator | Messages 空 KV 参数未终止重试与混部兜底 | [messages-null-kv-terminal.md](coordinator/messages-null-kv-terminal.md) | coordinator, messages, kv_transfer_params, terminal, hybrid fallback |
 | 2026-11-04 | coordinator | Count Tokens 被误送进 PD Handoff | [anthropic-count-tokens-handoff.md](coordinator/anthropic-count-tokens-handoff.md) | count_tokens, KV handoff, recovery_paused, deadline, HTTPX |
 | 2026-11-14 | coordinator | 单例实例级 monkeypatch 残留遮蔽类级 patch 致跨文件闪挂 | [pool-singleton-monkeypatch-residue.md](coordinator/pool-singleton-monkeypatch-residue.md) | HTTPClientPool, monkeypatch, singleton 残留, 测试隔离, xdist |
+| 2026-12-02 | coordinator | Coordinator 就绪只看角色在池里，和真实能否路由不一致 | [routing-availability-readiness.md](coordinator/routing-availability-readiness.md) | Coordinator, /readiness, evaluate_routing_availability, 熔断, 降混布 |

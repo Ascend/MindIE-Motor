@@ -16,22 +16,26 @@ import asyncio
 import os
 import struct
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from multiprocessing import shared_memory as shm_mod
 from typing import Protocol
 
 from motor.common.logger import get_logger
-from motor.common.resources.dispatch import is_decode_colocation_instance
-from motor.common.resources.instance import PDRole
 from motor.config.coordinator import (
     ROLE_HEARTBEAT_STALE_SEC,
     ROLE_SHM_ISOLATED,
     ROLE_SHM_MASTER,
     ROLE_SHM_NAME,
     ROLE_SHM_SIZE,
+    CoordinatorConfig,
 )
 from motor.coordinator.domain.instance_manager import InstanceManager
+from motor.coordinator.domain.routing_availability import (
+    PoolRoutingView,
+    evaluate_routing_availability,
+)
 from motor.coordinator.domain.scheduling import InstanceReadiness
 
 logger = get_logger(__name__)
@@ -117,17 +121,30 @@ class RoleShmDaemonLivenessProvider(DaemonLivenessProvider):
         if self._daemon_pid:
             ppid = os.getppid()
             if ppid != self._daemon_pid:
-                logger.warning("Mgmt orphaned (parent not Daemon): ppid=%s daemon_pid=%s", ppid, self._daemon_pid)
-                return RoleHeartbeatResult(is_master=False, heartbeat_stale=False, orphaned=True, isolated=False)
+                logger.warning(
+                    "Mgmt orphaned (parent not Daemon): ppid=%s daemon_pid=%s",
+                    ppid,
+                    self._daemon_pid,
+                )
+                return RoleHeartbeatResult(
+                    is_master=False,
+                    heartbeat_stale=False,
+                    orphaned=True,
+                    isolated=False,
+                )
             logger.debug(
-                "Mgmt parent check: ppid=%s daemon_pid=%s role_shm=%s", ppid, self._daemon_pid, self._role_shm_name
+                "Mgmt parent check: ppid=%s daemon_pid=%s role_shm=%s",
+                ppid,
+                self._daemon_pid,
+                self._role_shm_name,
             )
 
         try:
             shm = shm_mod.SharedMemory(name=self._role_shm_name, create=False)
         except FileNotFoundError:
             logger.warning(
-                "Role shm not found: name=%s (Daemon may not have created it yet) -> standby", self._role_shm_name
+                "Role shm not found: name=%s (Daemon may not have created it yet) -> standby",
+                self._role_shm_name,
             )
         except Exception as e:
             logger.warning("Read role shm %s failed: %s, treat as standby", self._role_shm_name, e)
@@ -174,7 +191,11 @@ class RoleShmDaemonLivenessProvider(DaemonLivenessProvider):
         if age_ns < 0:
             return False
         if age_ns <= stale_threshold_ns:
-            logger.debug("Heartbeat OK: age_sec=%.1f stale_sec=%.1f", age_ns / 1e9, self._stale_sec)
+            logger.debug(
+                "Heartbeat OK: age_sec=%.1f stale_sec=%.1f",
+                age_ns / 1e9,
+                self._stale_sec,
+            )
             return False
         logger.warning(
             "Daemon heartbeat stale: last_ns=%s age_sec=%.1f stale_sec=%.1f",
@@ -208,12 +229,14 @@ class ReadinessProbe:
         daemon_liveness: DaemonLivenessProvider,
         instance_manager: InstanceManager,
         enable_master_standby: bool,
-        allow_decode_only: bool = False,
+        routing_view: PoolRoutingView | None = None,
+        config_getter: Callable[[], CoordinatorConfig | None] | None = None,
     ):
         self._daemon = daemon_liveness
         self._instance_manager = instance_manager
         self._enable_master_standby = enable_master_standby
-        self._allow_decode_only = allow_decode_only
+        self._routing_view = routing_view or PoolRoutingView(instance_manager)
+        self._config_getter = config_getter
 
     @property
     def instance_manager(self) -> InstanceManager:
@@ -224,26 +247,14 @@ class ReadinessProbe:
     def instance_manager(self, value: InstanceManager) -> None:
         """Allow callers (e.g. ManagementServer tests) to inject a custom instance manager."""
         self._instance_manager = value
-
-    @property
-    def allow_decode_only(self) -> bool:
-        """Whether decode-only topology can serve through hybrid fallback."""
-        return self._allow_decode_only
-
-    @allow_decode_only.setter
-    def allow_decode_only(self, value: bool) -> None:
-        """Apply a hot-reloaded decode co-location policy."""
-        self._allow_decode_only = value
+        self._routing_view.instance_manager = value
 
     async def check(self) -> ReadinessProbeOutput:
         readiness = await asyncio.to_thread(
             self._instance_manager.get_required_instances_status,
         )
-        if readiness == InstanceReadiness.ONLY_DECODE:
-            decode_instances = self._instance_manager.get_available_instances(PDRole.ROLE_D).values()
-            is_run = self._allow_decode_only and any(is_decode_colocation_instance(item) for item in decode_instances)
-        else:
-            is_run = readiness.is_run()
+        config = self._config_getter() if self._config_getter is not None else None
+        topology_ready = (await evaluate_routing_availability(self._routing_view, config)).available
 
         r = self._daemon.read_role_and_heartbeat()
         if r.orphaned:
@@ -262,5 +273,5 @@ class ReadinessProbe:
         else:
             result = ReadinessResult.OK_STANDBY
         # Only report ready when result is OK_*; otherwise force False (orphaned/heartbeat_stale/not_master).
-        out_ready = (result in (ReadinessResult.OK_MASTER, ReadinessResult.OK_STANDBY)) and is_run
+        out_ready = (result in (ReadinessResult.OK_MASTER, ReadinessResult.OK_STANDBY)) and topology_ready
         return ReadinessProbeOutput(result, out_ready, readiness)
