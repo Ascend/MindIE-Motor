@@ -87,7 +87,7 @@
 
 这里只叠加RBG专属字段。必须保留所选模型及机型典配中的`hardware_type`、每Pod NPU数、实例Pod数、引擎并行参数和MF Store配置，不能统一改成示例值。省略`gang_scheduling`和`scheduler_name`时，首次部署默认启用Volcano Gang Scheduling。RBG会创建Controller、Coordinator、Prefill、Decode和MF Store等Role。
 
-当前SGLang示例使用A3（`800I_A3`）。RBG会生成`sp-block`硬件调度注解，因此必须使用`scheduler_name: volcano`，不能改成`default-scheduler`。当前不支持选择超节点亲和调度策略；如需将Prefill或Decode部署到指定节点，可分别通过`prefill_node_selector`或`decode_node_selector`配置Kubernetes `nodeSelector`。若后续使用A2或A5典配，同样应保留对应目录下的机型资源和网络参数；A5也必须使用Volcano。
+当前SGLang示例使用Atlas 800I A3超节点服务器（`800I_A3`）。RBG会生成`sp-block`硬件调度注解，因此必须使用`scheduler_name: volcano`，不能改成`default-scheduler`。当前不支持选择超节点亲和调度策略；如需将Prefill或Decode部署到指定节点，可分别通过`prefill_node_selector`或`decode_node_selector`配置Kubernetes `nodeSelector`。若后续使用A2或950典配，同样应保留对应目录下的机型资源和网络参数；Ascend 950PR&950DT系列产品也必须使用Volcano。
 
 RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用的Role须使用相同的scheduler，且不能配置Role依赖。完整前置条件和限制参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。
 

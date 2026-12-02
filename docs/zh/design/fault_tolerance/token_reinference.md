@@ -104,7 +104,7 @@ EngineCore 重建恢复所需的通信组，并协调 Ascend Worker 恢复设备
 
 `engine_config` 映射 vLLM 原生启动参数，上例对应 `--enable-fault-tolerance --fault-tolerance-config '{"request_failure_policy":"recompute"}'`。这里的 `fault_tolerance_config` 属于 vLLM；Controller 的同名配置段控制 Motor 恢复策略，NodeManager 的同名配置段控制引擎状态轮询，两者均不接受请求重算策略配置。配置命名空间见[配置参考](../../user_guide/configuration/config_reference.md)。
 
-Controller 根据灵衢故障码 `0x00F1FEF5` / `0x08520003` 选择 Token 重推策略。A5 Pod 自验环境中，DevicePlugin 无法感知灵衢故障码，因此根据引擎 UNHEALTHY 进入 `GenericFastRecoveryStrategy`，使用相同的请求恢复机制完成重推。
+Controller 根据灵衢故障码 `0x00F1FEF5` / `0x08520003` 选择 Token 重推策略。Ascend 950PR&950DT系列产品自验环境中，DevicePlugin 无法感知灵衢故障码，因此根据引擎 UNHEALTHY 进入 `GenericFastRecoveryStrategy`，使用相同的请求恢复机制完成重推。
 
 跨机链路故障验证采用一个 Decode 实例跨两机部署：两个 Pod 分别位于不同节点，DP=2、TP=2、PP=1，并开启 EP，使推理通信覆盖待注入故障的链路。
 
@@ -118,7 +118,7 @@ Token 重推与无故障码快恢以全部 DP HEALTHY 为引擎恢复成功条�
 
 ## 验证方法
 
-向跨机 Decode 实例发送长请求，在持续生成期间注入链路故障：A3 关闭 L1 交换机对应的 400G 端口；A5 Pod 关闭 NPU 对应 1213 设备的一个出框口。
+向跨机 Decode 实例发送长请求，在持续生成期间注入链路故障：Atlas 800I A3超节点服务器关闭 L1 交换机对应的 400G 端口；Ascend 950PR&950DT系列产品关闭 NPU 对应 1213 设备的一个出框口。
 
 按业务请求 ID 和恢复 `request_id` 检查以下结果：
 

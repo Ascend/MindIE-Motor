@@ -145,20 +145,20 @@ helm upgrade --install rbgs "$RBG_SOURCE_DIR/deploy/helm/rbgs" \
 实例数、NPU 数量、硬件类型和节点标签，并按实际环境填写 `envConfig`。示例中的空运行镜像不能直接用于部署。
 
 RBG 示例使用 `hardware_type: "800I_A3"`，P/D 均为每实例单 Pod、每 Pod 16 NPU。
-该 A3 示例不是 A5 DeepSeek-V4.1-Flash 配置。使用 A5 时应采用
+该Atlas 800I A3超节点服务器示例不是Ascend 950PR&950DT系列产品 DeepSeek-V4.1-Flash 配置。使用Ascend 950PR&950DT系列产品时应采用
 `model_configs/vllm/models/deepseek_v4.1_flash/A5/`：`hardware_type: Ascend950`、P/D 1/1、
 每实例单 Pod、每 Pod 8 NPU、P/D 的 DP×TP×PP 为 8×1×1、KV memcache inprocess、P/D
-`HCCL_OP_EXPANSION_MODE=CCU_SCHED`，不能只把 A3 示例的 `hardware_type` 改成 A5。
-使用 A2/A5 或其他模型时，应将内嵌 JSON 换为对应模型、硬件的配置，再按
-[A2/A3/A5 配置调整](../deployer/lib/rbg/README.md#a2a3a5-配置调整)与
-[A5 参数表](../deployer/lib/rbg/README.md#a5-deepseek-v41-flash-部署参数)修改 RBG 字段。
+`HCCL_OP_EXPANSION_MODE=CCU_SCHED`，不能只把Atlas 800I A3超节点服务器示例的 `hardware_type` 改成 A5。
+使用Atlas 800I A2推理服务器/Ascend 950PR&950DT系列产品或其他模型时，应将内嵌 JSON 换为对应模型、硬件的配置，再按
+[服务器配置调整](../deployer/lib/rbg/README.md#服务器配置调整)与
+[Ascend 950PR&950DT系列产品 DeepSeek-V4.1-Flash 部署参数](../deployer/lib/rbg/README.md#ascend-950pr950dt系列产品-deepseek-v41-flash-部署参数)修改 RBG 字段。
 Helm 修改 `userConfig` / `envConfig`；纯 kubectl 修改 `k8s/configmap-user-config-rbg.yaml` 中
 `data` 下的 `user_config.json` / `env.json`。当前适配器不支持 `*-sp` 超节点亲和，默认组调度也不支持
-活动角色使用不同的硬件调度策略组合。MindCluster 支持 A3/A5 超节点调度，上述限制属于当前 Motor
-RBG 适配器。A3 的 `sp-block` 定义逻辑超节点块，A5 默认 `chip8-node8` 则是节点内互联策略；
+活动角色使用不同的硬件调度策略组合。MindCluster 支持Atlas 800I A3超节点服务器/Ascend 950PR&950DT系列产品超节点调度，上述限制属于当前 Motor
+RBG 适配器。Atlas 800I A3超节点服务器的 `sp-block` 定义逻辑超节点块，Ascend 950PR&950DT系列产品默认 `chip8-node8` 则是节点内互联策略；
 P/D 注解一致不能证明硬件调度已经生效。相同的真实超节点成员 selector 可以限制节点范围，
 但不能补齐调度接入。迁移前需检查 [调度规格限制](../deployer/lib/rbg/README.md#调度规格限制)，
-并核对 A2 多 Pod 实例的 Gang 计数和 A3 MultiConnector 配置问题。
+并核对Atlas 800I A2推理服务器多 Pod 实例的 Gang 计数和Atlas 800I A3超节点服务器 MultiConnector 配置问题。
 RBG 还不支持 P2D 和容器快照。[完整 rbg_config 示例](../deployer/lib/rbg/README.md#完整-rbg_config-示例)
 说明各字段、默认值和更新限制；资源提交后还需按 [部署后验收](../deployer/lib/rbg/README.md#部署后验收)
 确认工作负载就绪和实际推理成功。

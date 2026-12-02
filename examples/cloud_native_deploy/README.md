@@ -126,23 +126,23 @@ paths, `job_id`, instance counts, NPU counts, hardware type, node selectors, and
 your environment. The sample's empty runtime image must be filled in before deployment.
 
 The RBG samples use `hardware_type: "800I_A3"`, one Pod per P/D instance, and 16 NPUs per Pod.
-This A3 sample is not the A5 DeepSeek-V4.1-Flash configuration. For A5, use
+This Atlas 800I A3 sample is not the Ascend 950PR&950DT products DeepSeek-V4.1-Flash configuration. For Ascend 950PR&950DT products, use
 `model_configs/vllm/models/deepseek_v4.1_flash/A5/`: `hardware_type: Ascend950`, P/D 1/1, one Pod
 per instance, 8 NPUs per Pod, P/D DP×TP×PP of 8×1×1, KV memcache inprocess, and P/D
-`HCCL_OP_EXPANSION_MODE=CCU_SCHED`. Do not only change `hardware_type` in the A3 sample.
-For A2/A5 or another model, replace the embedded JSON with the matching model/hardware configuration,
-then apply the [A2/A3/A5 field changes](../deployer/lib/rbg/README.md#a2a3a5-配置调整) and the
-[A5 parameter table](../deployer/lib/rbg/README.md#a5-deepseek-v41-flash-部署参数).
+`HCCL_OP_EXPANSION_MODE=CCU_SCHED`. Do not only change `hardware_type` in the Atlas 800I A3 sample.
+For Atlas 800I A2/Ascend 950PR&950DT products or another model, replace the embedded JSON with the matching model/hardware configuration,
+then apply the [Server configuration adjustments](../deployer/lib/rbg/README.md#服务器配置调整) and the
+[Ascend 950PR&950DT products parameter table](../deployer/lib/rbg/README.md#ascend-950pr950dt系列产品-deepseek-v41-flash-部署参数).
 Edit `userConfig` and `envConfig` for Helm; for plain kubectl, edit `data.user_config.json` and
 `data.env.json` in `k8s/configmap-user-config-rbg.yaml`. The adapter rejects `*-sp` supernode affinity,
 and default gang scheduling rejects different hardware policy combinations across active roles.
-MindCluster supports A3/A5 supernode scheduling; the restrictions above belong to the current Motor
-RBG adapter. A3 `sp-block` defines logical supernode blocks, while the default A5 `chip8-node8`
+MindCluster supports Atlas 800I A3/Ascend 950PR&950DT products supernode scheduling; the restrictions above belong to the current Motor
+RBG adapter. Atlas 800I A3 `sp-block` defines logical supernode blocks, while the default Ascend 950PR&950DT products `chip8-node8`
 selects a node-local interconnect policy. Matching P/D annotations do not prove that the hardware
 policy is active. A shared real supernode member selector can constrain placement, but does not
 complete the scheduling integration. Review the
-[scheduling limits](../deployer/lib/rbg/README.md#调度规格限制), including the A2 multi-Pod gang count
-and A3 MultiConnector configuration issues, before migration.
+[scheduling limits](../deployer/lib/rbg/README.md#调度规格限制), including the Atlas 800I A2 multi-Pod gang count
+and Atlas 800I A3 MultiConnector configuration issues, before migration.
 RBG also rejects P2D and container snapshots. The
 [complete rbg_config example](../deployer/lib/rbg/README.md#完整-rbg_config-示例) explains fields,
 defaults, and update restrictions; the [acceptance checks](../deployer/lib/rbg/README.md#部署后验收)

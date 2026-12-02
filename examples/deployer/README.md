@@ -6,7 +6,7 @@
 
 本目录提供部署所需的脚本与示例配置。正式部署前，请按[部署入口](#部署入口)中对应环境的指南完成环境准备与配置。其他部署方案见[部署方式说明](../../docs/zh/user_guide/deployment/README.md)。
 
-Ascend 950PR&950DT系列产品的 RoCE 现场改法见 **[950系列服务器跨超节点场景memcache池化后端服务部署指导](../../docs/zh/user_guide/features/inference_scheduling/kv_cache_store/memcache_950.md)**。按文件清单改部署副本，不直接合入主干。
+Ascend 950PR&950DT系列产品的 RoCE 现场改法见 **[Ascend 950PR&950DT系列产品服务器跨超节点场景memcache池化后端服务部署指导](../../docs/zh/user_guide/features/inference_scheduling/kv_cache_store/memcache_950.md)**。按文件清单改部署副本，不直接合入主干。
 
 ## 部署入口
 
@@ -233,11 +233,11 @@ MOTOR_DEPLOY_MODE=rbg bash ../cloud_native_deploy/cleanup.sh "$NAMESPACE"
 限制：
 
 - 当前 Motor RBG 适配器拒绝 `huawei.com/schedule_policy: *-sp`，关闭组调度也会被拒绝；
-  这不代表 MindCluster 不支持 A3/A5 超节点调度。
+  这不代表 MindCluster 不支持Atlas 800I A3超节点服务器/Ascend 950PR&950DT系列产品超节点调度。
 - 默认组调度不支持带硬件调度注解的活动角色使用不同的 `(sp-block, huawei.com/schedule_policy)` 组合。
-  DeepSeek-V4.1-Flash A3/A5 的 P/D 均为单 Pod，`sp-block` 分别为 `16/16`、`8/8`，默认组调度下
-  硬件策略一致；其他典配（例如 DeepSeek-V3.1 A3 的 P=1、D=2，`sp-block` 为 `16/32`）可能不一致。
-  A3 的 `sp-block` 定义逻辑超节点块，A5 默认的 `chip8-node8` 是节点内互联策略；
+  DeepSeek-V4.1-Flash Atlas 800I A3超节点服务器/Ascend 950PR&950DT系列产品的 P/D 均为单 Pod，`sp-block` 分别为 `16/16`、`8/8`，默认组调度下
+  硬件策略一致；其他典配（例如 DeepSeek-V3.1 Atlas 800I A3超节点服务器的 P=1、D=2，`sp-block` 为 `16/32`）可能不一致。
+  Atlas 800I A3超节点服务器的 `sp-block` 定义逻辑超节点块，Ascend 950PR&950DT系列产品默认的 `chip8-node8` 是节点内互联策略；
   P/D 注解一致不能证明组级硬件策略已经生效。若需 P/D 位于同一指定超节点，可以用相同的真实
   成员标签限制 `prefill_node_selector` / `decode_node_selector`，但静态选择不能补齐调度接入。
   规格与源码依据见 [调度规格限制](lib/rbg/README.md#调度规格限制)。
@@ -251,16 +251,16 @@ MOTOR_DEPLOY_MODE=rbg bash ../cloud_native_deploy/cleanup.sh "$NAMESPACE"
   修改组调度、调度器、`scheduling_queue`，或活动引擎角色的实例形态、每实例 Pod 数及重启策略，
   需要先清理原部署，再按新配置部署；这些变更不能通过两个更新参数完成。
 
-A2/A3/A5 的 `user_config.json` 修改位置、现有典配数值及生成器自动处理的硬件字段，见
-[硬件配置调整](lib/rbg/README.md#a2a3a5-配置调整)。DeepSeek-V4.1-Flash A3 的 P/D `sp-block` 一致（`16/16`），
+Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器/Ascend 950PR&950DT系列产品 的 `user_config.json` 修改位置、现有典配数值及生成器自动处理的硬件字段，见
+[硬件配置调整](lib/rbg/README.md#服务器配置调整)。DeepSeek-V4.1-Flash A3 的 P/D `sp-block` 一致（`16/16`），
 只说明不会触发 Motor 的 P/D 策略不一致校验；仍需核实组级 NPU 识别和硬件注解传递。
-A2 多 Pod 实例还存在 RBG v0.8.0 组成员计数限制；A3 Prefill 必须先修正
-[MultiConnector 层级](lib/rbg/README.md#a3-deepseek-v41-flash-的-multiconnector-检查)，不能仅改部署模式就视为可用。
-A5 DeepSeek-V4.1-Flash 应使用 `model_configs/vllm/models/deepseek_v4.1_flash/A5/` 的完整典配：
+Atlas 800I A2推理服务器多 Pod 实例还存在 RBG v0.8.0 组成员计数限制；Atlas 800I A3超节点服务器 Prefill 必须先修正
+[MultiConnector 层级](lib/rbg/README.md#atlas-800i-a3超节点服务器-deepseek-v41-flash-的-multiconnector-检查)，不能仅改部署模式就视为可用。
+Ascend 950PR&950DT系列产品 DeepSeek-V4.1-Flash 应使用 `model_configs/vllm/models/deepseek_v4.1_flash/A5/` 的完整典配：
 `Ascend950`、P/D 各 1 实例、每实例 1 Pod、每 Pod 8 NPU，P/D 的 DP×TP×PP 均为 8×1×1，
 KV 为 memcache inprocess，P/D 的 `HCCL_OP_EXPANSION_MODE` 均为 `CCU_SCHED`。
-完整引擎、量化、KV 端口及环境参数见 [A5 部署参数](lib/rbg/README.md#a5-deepseek-v41-flash-部署参数)，
-不能只修改 A3 示例的 `hardware_type`。资源提交后还需按
+完整引擎、量化、KV 端口及环境参数见 [Ascend 950PR&950DT系列产品部署参数](lib/rbg/README.md#ascend-950pr950dt系列产品-deepseek-v41-flash-部署参数)，
+不能只修改Atlas 800I A3超节点服务器示例的 `hardware_type`。资源提交后还需按
 [部署后验收](lib/rbg/README.md#部署后验收)确认工作负载就绪和实际推理成功。
 
 ### 安全预检
@@ -437,7 +437,7 @@ python3 deploy.py --config_dir ../../model_configs/vllm --config /path/to/custom
 
 #### 方式四：从 vLLM 部署脚本生成 Motor 配置
 
-按 [Motor 配置自动生成指南](../../model_configs/vllm/models/README.md)准备 vLLM 部署脚本后，执行以下命令生成配置（以 A2 PD 分离为例）：
+按 [Motor 配置自动生成指南](../../model_configs/vllm/models/README.md)准备 vLLM 部署脚本后，执行以下命令生成配置（以Atlas 800I A2推理服务器 PD 分离为例）：
 
 ```bash
 python3 deploy.py --mode general_config --deploy-scenario separate --hardware-type A2

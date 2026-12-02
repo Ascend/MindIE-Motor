@@ -67,7 +67,7 @@ flowchart LR
 
 | 维度 | 说明 |
 | --- | --- |
-| 硬件 | 无额外硬件限制，已验证适配以下产品：<ul><li>Atlas 800I A2 推理服务器</li><li>Atlas 800I A3 超节点服务器</li><li>Ascend 950PR&amp;DT 系列产品</li></ul> |
+| 硬件 | 无额外硬件限制，已验证适配以下产品：<ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li><li>Ascend 950PR&950DT系列产品</li></ul> |
 | 部署场景 | 作用在 Coordinator 推理面；PD 分离、PD 混部、Coordinator 独立部署均可用。 |
 | 引擎 | 本阶段 hint 只影响调度与亲和，不下发引擎、不改变引擎 KV 驱逐策略。 |
 | 特性互斥 | 无，可在既有基线上增量开启。 |

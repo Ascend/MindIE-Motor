@@ -73,20 +73,20 @@ Controller、Coordinator、Engine、KV Pool 和 KV Conductor 等运行时资源�
    不推荐作为 RBG 的实例恢复入口。`kubectl delete pod` 只补建单个 Pod，也不能替代整实例重建。详见
    [ras_monitor 说明](../../features/fault_tolerance/ras_monitor/readme.md)。
 
-   该 RBG 示例为 A3（`800I_A3`），P/D 均为每实例单 Pod、每 Pod 16 NPU。
-   该 A3 示例不是 A5 DeepSeek-V4.1-Flash 配置。使用 A5 时应采用
+   该 RBG 示例为Atlas 800I A3超节点服务器（`800I_A3`），P/D 均为每实例单 Pod、每 Pod 16 NPU。
+   该Atlas 800I A3超节点服务器示例不是Ascend 950PR&950DT系列产品 DeepSeek-V4.1-Flash 配置。使用Ascend 950PR&950DT系列产品时应采用
    `model_configs/vllm/models/deepseek_v4.1_flash/A5/`：`hardware_type: Ascend950`、P/D 1/1、
    每实例单 Pod、每 Pod 8 NPU、P/D 的 DP×TP×PP 为 8×1×1、KV memcache inprocess、P/D
-   `HCCL_OP_EXPANSION_MODE=CCU_SCHED`，不能只把 A3 示例的 `hardware_type` 改成 A5。
-   使用 A2/A5 或其他模型时，在 `userConfig` JSON 字符串中替换相应典配，并配置对应的 `envConfig`，
-   具体字段见 [A2/A3/A5 配置调整](../../deployer/lib/rbg/README.md#a2a3a5-配置调整)与
-   [A5 参数表](../../deployer/lib/rbg/README.md#a5-deepseek-v41-flash-部署参数)。
+   `HCCL_OP_EXPANSION_MODE=CCU_SCHED`，不能只把Atlas 800I A3超节点服务器示例的 `hardware_type` 改成 A5。
+   使用Atlas 800I A2推理服务器/Ascend 950PR&950DT系列产品或其他模型时，在 `userConfig` JSON 字符串中替换相应典配，并配置对应的 `envConfig`，
+   具体字段见 [服务器配置调整](../../deployer/lib/rbg/README.md#服务器配置调整)与
+   [Ascend 950PR&950DT系列产品参数表](../../deployer/lib/rbg/README.md#ascend-950pr950dt系列产品-deepseek-v41-flash-部署参数)。
    迁移前需检查 [调度规格限制](../../deployer/lib/rbg/README.md#调度规格限制)：`*-sp` 超节点亲和会被拒绝，
-   默认组调度也不支持活动角色使用不同的硬件调度策略组合。MindCluster 支持 A3/A5 超节点调度，
-   上述限制属于当前 Motor RBG 适配器。A3 的 `sp-block` 定义逻辑超节点块，A5 默认 `chip8-node8`
+   默认组调度也不支持活动角色使用不同的硬件调度策略组合。MindCluster 支持Atlas 800I A3超节点服务器/Ascend 950PR&950DT系列产品超节点调度，
+   上述限制属于当前 Motor RBG 适配器。Atlas 800I A3超节点服务器的 `sp-block` 定义逻辑超节点块，Ascend 950PR&950DT系列产品默认 `chip8-node8`
    则是节点内互联策略；P/D 注解一致不能证明硬件调度已经生效。相同的真实超节点成员 selector
-   可以限制节点范围，但不能补齐调度接入。还需按 [硬件配置调整](../../deployer/lib/rbg/README.md#a2a3a5-配置调整)
-   核对 A2 多 Pod 实例的 Gang 计数和 A3 MultiConnector 配置问题。
+   可以限制节点范围，但不能补齐调度接入。还需按 [硬件配置调整](../../deployer/lib/rbg/README.md#服务器配置调整)
+   核对Atlas 800I A2推理服务器多 Pod 实例的 Gang 计数和Atlas 800I A3超节点服务器 MultiConnector 配置问题。
    `motor_deploy_config.scheduling_queue` 会写入 RBG 注解
    `rbg.workloads.x-k8s.io/group-gang-scheduling-volcano-queue`，与 RBG v0.8.0 读取的键一致，
    启用组调度时作用于 RBG 组队列；使用前需确认队列存在且 `scheduler_name` 为 `volcano`，

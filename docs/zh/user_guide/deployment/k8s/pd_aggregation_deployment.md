@@ -207,7 +207,7 @@ motor_deploy_config字段下的参数主要用于部署与资源相关配置，�
 
 这里只叠加RBG专属字段。必须保留原配置中的`hardware_type`、`hybrid_pod_npu_num`、`single_hybrid_instance_pod_num`及引擎并行参数，不能统一改成示例值。省略`gang_scheduling`和`scheduler_name`时，首次部署默认启用Volcano Gang Scheduling。
 
-使用A3（`800I_A3`）或A5（`Ascend950`）时，RBG会生成`sp-block`硬件调度注解，必须使用`scheduler_name: volcano`。当前不支持选择超节点亲和调度策略，Union角色也不提供自定义`nodeSelector`配置入口。A2可使用默认Volcano；如集群不使用Gang Scheduling，可显式配置`gang_scheduling: false`和`scheduler_name: default-scheduler`。
+使用Atlas 800I A3超节点服务器（`800I_A3`）或Ascend 950PR&950DT系列产品（`Ascend950`）时，RBG会生成`sp-block`硬件调度注解，必须使用`scheduler_name: volcano`。当前不支持选择超节点亲和调度策略，Union角色也不提供自定义`nodeSelector`配置入口。A2可使用默认Volcano；如集群不使用Gang Scheduling，可显式配置`gang_scheduling: false`和`scheduler_name: default-scheduler`。
 
 `rbg_config.name`和`logical_service_name`必须是长度不超过63的Kubernetes DNS label，未配置时默认使用`vllm`。`hybrid_instances_num`映射为union Role的`replicas`，`single_hybrid_instance_pod_num`表示每个RoleInstance包含的Pod数量。
 
