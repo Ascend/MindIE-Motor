@@ -262,7 +262,6 @@ class VLLMProgressMonitor:
         exit.
         """
         if self._use_tqdm:
-            print("")
             print("━" * SEPARATOR_WIDTH)
 
         thread_list = []
@@ -420,5 +419,10 @@ def start_monitor(name_space: str, pod_num: int, rbg_name: str | None = None) ->
         print("No running vLLM pods found")
         return
 
+    print()
+    print(
+        'Note: err:N in the progress line is the number of log lines containing "ERROR" seen so far '
+        "(it does not necessarily mean the pod failed); see the full logs for details."
+    )
     monitor = VLLMProgressMonitor(use_tqdm=True)
     monitor.start(list_pod, name_space)
