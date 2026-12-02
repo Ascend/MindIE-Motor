@@ -24,7 +24,7 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
 - **P2P 直传**：支持 Prefill 到 Decode 的 KV 直接传输（MooncakeConnectorV1），不经过存储池，降低传输延迟。
 - **自动驱逐**：支持基于水位的自动驱逐机制（eviction_high_watermark_ratio / eviction_ratio），当池化空间使用率达到阈值时自动驱逐旧数据。
 - **多服务共享**：支持通过 target_job_id 配置跨服务共享 KV 存储池。
-- **多硬件适配**：支持 Ascend 950PR系列产品、Atlas 800I A3超节点服务器、Atlas 800I A2推理服务器等多种硬件平台。
+- **多硬件适配**：支持 Atlas 800I A2推理服务器、Atlas 800I A3超节点服务器以及 Atlas 850风冷超节点、Atlas 850E风冷超节点等Ascend 950PR&950DT系列产品。
 
 ### 约束与限制
 
@@ -32,7 +32,7 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
 
 | 硬件 | 依赖 | 说明 |
 |------|------|------|
-| Ascend 950PR系列产品 | <ul><li>HDK >= 25.6</li><li>mooncake >= v0.3.11</li><li>CANN >= 9.1.0</li></ul>  | 需根据实际通信协议配置 UBOE 或 UB 环境变量。 |
+| Ascend 950PR&950DT系列产品 | <ul><li>HDK >= 25.6</li><li>mooncake >= v0.3.11</li><li>CANN >= 9.1.0</li></ul>  | 需根据实际通信协议配置 UBOE 或 UB 环境变量。 |
 | Atlas 800I A3超节点服务器 | <ul><li>HDK >= 26.0 或（HDK >= 25.5 且 mooncake >= v0.3.11）</li><li>CANN >= 9.1.0</li><li>灵衢算力网络 >= 1.5</li></ul> | 推荐启用统一内存地址直传方案。 |
 | Atlas 800I A2推理服务器 | <ul><li>HDK >= 25.5</li><li>CANN >= 9.1.0</li></ul> | 无需额外环境变量，通用必配项即可。 |
 
@@ -70,7 +70,7 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
 
 | 硬件 | 环境变量 | 说明 |
 |------|-------|------|
-| Ascend 950PR系列产品 | <ul><li>使用 UBOE 协议时：ASCEND_GLOBAL_RESOURCE_CONFIG={"comm_resource_config.protocol_desc":["uboe:device"]}</li><li>使用 UB 协议时：ASCEND_LOCAL_COMM_RES={"version":"1.3"}</li></ul> | UBOE / UB 二选一，按实际使用的通信协议配置。 |
+| Ascend 950PR&950DT系列产品 | <ul><li>使用 UBOE 协议时：ASCEND_GLOBAL_RESOURCE_CONFIG={"comm_resource_config.protocol_desc":["uboe:device"]}</li><li>使用 UB 协议时：ASCEND_LOCAL_COMM_RES={"version":"1.3"}</li></ul> | UBOE / UB 二选一，按实际使用的通信协议配置。 |
 | Atlas 800I A3超节点服务器 | ASCEND_ENABLE_USE_FABRIC_MEM=1 | **推荐方案**。<br>启用统一内存地址直传方案。若开启 SSD offload，相关内存大小需按 1GB 对齐，详情请参见 [Fabric memory size alignment](https://docs.vllm.ai/projects/ascend/en/latest/user_guide/feature_guide/kv_cache_pool_ascend_store.html#issue-3-fabric-memory-misalignment-causing-allocation-failure)。 |
 | Atlas 800I A3超节点服务器 | ASCEND_BUFFER_POOL=4:8 | 当[表 1](#table001)依赖列软件版本不满足时，使用该方案。<br>配置 NPU Device 上用于聚合与 KV 传输的 buffer 个数与大小（例如 `4:8` 表示 4 个 8MB buffer）。 |
 | Atlas 800I A2推理服务器 | — | 无需额外环境变量，通用必配项即可。 |
@@ -272,12 +272,12 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
     >[!NOTE] 说明
     >
     >- store 进程的配置文件由 NodeManager 自动生成在引擎配置同目录（mooncake_store_config.json），local_hostname 取 POD_IP，master 地址取 KVS_MASTER_SERVICE。
-    >- store 进程的通信环境同样由 NodeManager 自动配置，无需手工干预：store 独占 HIXL comm_resource_config.listen_port=26666（写入 ranktable 的 device_port，与同卡引擎 worker 区分，避免 HCCL EI0014），HCCL socket 端口段相对引擎偏移（Atlas 800I A2推理服务器：HCCL_NPU_SOCKET_PORT_RANGE=16700-16800；Ascend 950PR系列产品：host socket 段 +2000），避免与引擎的 16666/RA socket 冲突（EI0020）。
+    >- store 进程的通信环境同样由 NodeManager 自动配置，无需手工干预：store 独占 HIXL comm_resource_config.listen_port=26666（写入 ranktable 的 device_port，与同卡引擎 worker 区分，避免 HCCL EI0014），HCCL socket 端口段相对引擎偏移（Atlas 800I A2推理服务器：HCCL_NPU_SOCKET_PORT_RANGE=16700-16800；Ascend 950PR&950DT系列产品：host socket 段 +2000），避免与引擎的 16666/RA socket 冲突（EI0020）。
 
 <!-- npu="950" id1 -->
-#### 场景三：Ascend 950PR系列产品额外配置
+#### 场景三：Ascend 950PR&950DT系列产品额外配置
 
-在 Ascend 950PR系列产品上使用 Mooncake 后端时，需确保 Pod 能访问宿主机侧 UB 相关网卡（ipourma*），任选以下方式之一。
+在 Ascend 950PR&950DT系列产品上使用 Mooncake 后端时，需确保 Pod 能访问宿主机侧 UB 相关网卡（ipourma*），任选以下方式之一。
 
 **方式一：使用 host 网络**
 
@@ -299,8 +299,8 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
    >[!NOTE] 说明
    >若 user_config.json 中 motor_deploy_config.deploy_mode 为multi_deployment，则修改 examples/deployer/yaml_template/engine_template.yaml：在引擎 Pod 的 spec.template.spec 下增加与上述相同的字段（hostNetwork: true、dnsPolicy: ClusterFirstWithHostNet）。
 
-2. 补充Ascend 950PR系列产品引擎环境变量。
-   编辑 examples/deployer/startup/common.sh 中的 set_a5_engine_env（由 roles/engine.sh 在 Ascend 950PR系列产品场景调用），补齐示例如下：
+2. 补充Ascend 950PR&950DT系列产品引擎环境变量。
+   编辑 examples/deployer/startup/common.sh 中的 set_a5_engine_env（由 roles/engine.sh 在 Ascend 950PR&950DT系列产品场景调用），补齐示例如下：
 
    ```bash
    set_a5_engine_env() {

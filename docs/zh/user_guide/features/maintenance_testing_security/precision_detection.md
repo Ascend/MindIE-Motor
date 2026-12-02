@@ -24,7 +24,7 @@ Prefill 可以带同一份检测器配置。本特性只消费 Decode 的计数�
 
 | 约束维度 | 要求 |
 |----------|------|
-| 硬件 | <ul><li>Atlas 800I A2 推理服务器</li><li>Atlas 800I A3 超节点服务器</li><li>Ascend 950 PR 系列产品</li></ul> |
+| 硬件 | <ul><li>Atlas 800I A2 推理服务器</li><li>Atlas 800I A3 超节点服务器</li><li>Atlas 850风冷超节点等Ascend 950PR系列产品</li></ul> |
 | 部署场景 | 经过 Coordinator 管理的 Decode 实例。直连引擎不经过本特性。 |
 | 引擎 | vLLM，且已安装带 Runtime Guard 的 vLLM-Ascend。检测器配置写在 `motor_engine_decode_config.engine_config.additional_config`，修改后重启 Decode 和 Coordinator 生效。 |
 | 告警粒度 | Decode 实例。端口只写在附加信息里，用于定位 endpoint。 |

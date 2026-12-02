@@ -33,7 +33,7 @@ MindIE Motor中的PD分离调度与实例角色能力，由Coordinator统一编�
 
 | 约束维度 | 要求 |
 |----------|------|
-| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li><li>Ascend 950PR&950DT系列产品</li></ul> |
+| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li><li>Ascend 950PR&950DT系列产品，例如<ul><li>Atlas 850风冷超节点</li><li>Atlas 850E风冷超节点</li><li>Atlas 950 SuperPoD液冷超节点</li><li>Atlas 950 SuperPoD Flex液冷超节点</li></ul></li></ul> |
 | 部署场景 | 支持K8s、Docker两种部署形态。 |
 | 引擎 | 支持vLLM与SGLang。 |
 | 特性互斥 | <ul><li>K8s部署支持当前代码仓所有特性。</li><li>Docker only仅支持整服务级RAS监控、虚推健康探测、引擎重拉、PD分离降级混部、D2D权重直传、故障请求重调度、故障实例熔断、精度异常检测等RAS特性。</li></ul> |

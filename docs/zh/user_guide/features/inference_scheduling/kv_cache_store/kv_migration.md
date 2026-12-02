@@ -30,7 +30,7 @@ KV 池化迁移能力用于在推理实例被主动缩容或故障重配置前�
 
 | 约束维度 | 要求 |
 |----------|------|
-| 硬件 | 建议使用 Atlas 800I A3超节点服务器。Atlas 800I A2推理服务器与 Ascend 950PR系列产品运行时会强制 `inprocess`，不满足 standalone 前提，暂不推荐使用。 |
+| 硬件 | 建议使用 Atlas 800I A3超节点服务器。Atlas 800I A2推理服务器与 Ascend 950PR&950DT系列产品运行时会强制 `inprocess`，不满足 standalone 前提，暂不推荐使用。 |
 | 部署方式 | 仅支持 K8s 部署。`single_container` 形态将所有实例部署在同一个 Pod 内，无法启用跨 Pod 的主动缩容迁移。 |
 | 部署场景 | 除待迁出实例外，至少还有一个模型、引擎和并行配置相同且处于 ACTIVE 的实例。没有兼容目标时，重配置与缩容都会跳过迁移，继续原有的停止或退出流程。 |
 | 存储后端 | 仅支持 `kv_cache_store_config.backend` 为 `memcache`，且 `local_service_mode` 必须为 `standalone`。部署器在 `enable_kv_drain_on_scale_in` 开启时会校验这两项，不满足直接报错。 |

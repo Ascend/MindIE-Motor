@@ -59,7 +59,7 @@
 
 | 维度 | 说明 |
 | --- | --- |
-| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li><li>Ascend 950PR&950DT系列产品</li></ul>               |
+| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li><li>Ascend 950PR&950DT系列产品，例如<ul><li>Atlas 850风冷超节点</li><li>Atlas 850E风冷超节点</li><li>Atlas 950 SuperPoD液冷超节点</li><li>Atlas 950 SuperPoD Flex液冷超节点</li></ul></li></ul>               |
 | 部署场景 | <ul><li>PD分离服务部署</li><li>PD混部服务部署</li></ul>   |
 | 引擎 | 支持vLLM、SGLang引擎   |
 | 特性互斥 | 无 |

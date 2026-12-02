@@ -20,10 +20,10 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 
 | 约束维度 | 要求 |
 |----------|------|
-| 硬件 | 支持 Atlas 800I A2推理服务器、Ascend 950PR系列产品、Atlas 800I A3超节点服务器。 |
+| 硬件 | 支持 Atlas 800I A2推理服务器、Atlas 800I A3超节点服务器，以及 Atlas 850风冷超节点、Atlas 850E风冷超节点等 Ascend 950PR&950DT系列产品。 |
 | 部署场景 | 仅支持 PD 分离部署场景。 |
 | 引擎 | 仅支持 vLLM 推理引擎。 |
-| 部署模式 | Atlas 800I A3 保持 `standalone`。Atlas 800I A2 与 Ascend 950PR 的运行时会强制 `inprocess`，在 `user_config.json` 里写成 `standalone` 也不会按独立进程拉起。 |
+| 部署模式 | Atlas 800I A2推理服务器和 Ascend 950PR&950DT系列产品固定使用 `inprocess`。Atlas 800I A3超节点服务器支持 `inprocess` 和 `standalone`，启用独立 LocalService 时须显式设置为 `standalone`。 |
 | 特性互斥 | <ul><li>请勿将 `"backend"` 配置为 `"ucm"`，UCM 不通过 `AscendStoreConnector` 的 backend 机制接入。</li><li>`AscendStoreConnector` 与 `kv_cache_store_config` 必须配置一致，且均为 `"memcache"`。</li><li>`MooncakeConnectorV1` / `MooncakeHybridConnector` 等属于 P/D 实时传输层，与 MemCache 池化后端不是同一层配置，切勿混淆。</li></ul> |
 | 软件依赖 | 基础能力开箱即用，无需额外安装（memcache_hybrid 已预装）。开启 KV events 时，memcache_hybrid 版本需包含 KvEvent 功能（**MemCache Hybrid v1.2.0 及以后版本**，对应 memcache PR #334）；若使用 `MultiConnector`，则需应用 `vllm_ascend_multi_connector_kv_events.patch` 补丁。 |
 | 其他限制 | <ul><li>SSD 需要独占块设备。已经带文件系统的整盘不要分区、不要格式化。</li><li>`ubsio.disk.path` 填写容器内路径 `/dev/memcache-ubsio0`，不要填写宿主机 `/dev/nvme*` 或 `/dev/loop*`。</li><li>`ubsio.standalone.device_count` 的合法范围是 0～16，等于本节点上 `dram.size` 大于 0 的 LocalService 进程数。standalone 填 `1`。它不等于 vLLM worker 数，填 32 会在启动时被 UBSIO 拒绝。</li><li>入池粒度是 128 token。短于 128 token 的 prompt 不会 put，也不会在 SSD 上留下对应写入。</li><li>新 put 必须先在 DRAM 分配连续 blob。SSD 盘剩余空间很大时，DRAM 碎片仍会使这次 put 返回 -1。</li><li>`MooncakeConnectorV1` 的 P2P 失败不能当成 SSD 失败，二者不是同一层。</li></ul> |
@@ -71,7 +71,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
     | 配置项 | 类型 | 取值范围 | 必填/选填 | 默认值 | 说明 |
     |--------|------|----------|-----------|--------|------|
     | backend | 字符串 | "memcache" | 必填 | — | 指定后端类型为 memcache |
-    | local_service_mode | 字符串 | "inprocess" / "standalone" | 选填 | <ul><li>Atlas 800I A2推理服务器/Ascend 950PR系列产品：inprocess；</li><li>Atlas 800I A3超节点服务器：standalone</li></ul> | LocalService 部署模式。A2/A5 运行时强制 inprocess |
+    | local_service_mode | 字符串 | "inprocess" / "standalone" | 选填 | — | Atlas 800I A2推理服务器和 Ascend 950PR&950DT系列产品固定使用 `inprocess`。Atlas 800I A3超节点服务器支持 `inprocess` 和 `standalone`，启用独立 LocalService 时须显式设置为 `standalone`。 |
     | target_job_id| 字符串 | 目标服务的 `motor_deploy_config.job_id` | 选填 | — | 复用其他推理服务的 kv_store。未配置、与自身 `job_id` 相同、或目标 kv_store 不可用时，在本 namespace 新建 kv_store。详见 [KV 池化 README — 多套服务共享 kv_store](README.md#step3) |
 
     >[!NOTE] 说明
@@ -108,7 +108,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
     - `inprocess`：vLLM 进程内分配 DRAM，部署简单，资源占用少。
     - `standalone`：独立 LocalService 进程，NodeManager 自动拉起并监控，内存隔离更好，LocalService 崩溃不影响 vLLM。
 
-    Atlas 800I A3推理服务器 使用 standalone。如需覆盖 Atlas 800I A2推理服务器与Ascend 950PR系列产品 以外的默认值，在 `user_config.json` 中显式配置 `local_service_mode`。两种模式的差异和部署示例详见 [MemCache 分离部署方案](https://gitcode.com/Ascend/memcache/wiki/MemCache+vLLM+A3分离部署方案.md)。
+    仓内 Atlas 800I A3超节点服务器典配使用 `standalone`。在该机型上可通过 `user_config.json` 的 `kv_cache_store_config.local_service_mode` 选择部署模式。两种模式的差异和部署示例详见 [MemCache 分离部署方案](https://gitcode.com/Ascend/memcache/wiki/MemCache+vLLM+A3分离部署方案.md)。
 
 5. （可选）开启 KV events 广播。<a id="kv-events-affinity"></a>
 
@@ -129,7 +129,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 
 6. （可选）启用 SSD 三级缓存。
 
-    块设备准备以 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM+%20SSD%20多级池化%20Kubernetes%20配置示例.md) 为准。下面是按该示例，用 `examples/deployer/deploy.py` 启用 MemCache SSD 的步骤。`kv_cache_store_config.backend` 为 `memcache`。Atlas 800I A2 与 Ascend 950PR 使用 `inprocess`，Atlas 800I A3 使用 `standalone`。
+    块设备准备以 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM+%20SSD%20多级池化%20Kubernetes%20配置示例.md) 为准。下面是按该示例，用 `examples/deployer/deploy.py` 启用 MemCache SSD 的步骤。`kv_cache_store_config.backend` 为 `memcache`。Atlas 800I A2 与 Ascend 950PR&950DT系列产品使用 `inprocess`，以下 Atlas 800I A3 的配置示例使用 `standalone`。
 
     >[!NOTE] 说明
     >- 标准 attention 的 `connectors[0]` 使用 `MooncakeConnectorV1` 或 `MooncakeConnectorV2`，`connectors[1]` 使用 `AscendStoreConnector` 且 `"backend": "memcache"`。混合 attention 的 `connectors[0]` 使用 `MooncakeHybridConnector`。选型见 [P/D传输Connector选型](README.md#table_Connector)。

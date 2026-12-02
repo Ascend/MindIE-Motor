@@ -24,7 +24,7 @@
 
 | 约束维度 | 要求 |
 | --- | --- |
-| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li><li>Ascend 950PR系列产品</li></ul> |
+| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li><li>Ascend 950PR&950DT系列产品中的 950PR 机型，如 Atlas 850风冷超节点</li></ul> |
 | 部署场景 | 支持P/D分离路由和P/D混部路由。故障发生后必须仍有满足调度条件的健康实例，否则请求无法完成重调度。 |
 | 推理引擎 | 仅支持vLLM推理引擎。<br>流式请求已输出内容后的Token续推，还要求引擎支持`return_token_ids`，并在响应中返回`prompt_token_ids`和`choices[].token_ids`。Chat Completions续推还要求引擎的`/v1/completions`接口支持以Token ID列表作为`prompt`。 |
 | 请求类型 | 输出后的续推仅适用于流式请求。<ul><li>支持普通文本的Completions请求，以及可转换为Completions格式的Chat Completions请求。</li><li>并行采样参数`n`必须为`1`。</li><li>当前续推实现依赖`choices[].token_ids`。</li><li>不适用于不返回该结构的原生SSE事件，例如`/v1/responses`的流式事件。</li></ul> |

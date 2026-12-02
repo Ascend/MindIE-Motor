@@ -59,7 +59,7 @@ Coordinator 会将该请求的 `max_tokens` 修改为 `14688` 后再进行调度
 
 | 维度 | 约束说明 |
 |------|---------|
-| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li><li>Ascend 950PR系列产品</li></ul> |
+| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li><li>Ascend 950PR&950DT系列产品<ul><li>950PR 机型，如 Atlas 850风冷超节点</li><li>Atlas 850E风冷超节点</li></ul></li></ul> |
 | 部署场景 | 支持 PD 分离（Prefill 与 Decode 引擎分离）与 PD 混部（Union 引擎）部署。 |
 | 引擎 | 仅支持vLLM |
 | 特性互斥 | 无 |

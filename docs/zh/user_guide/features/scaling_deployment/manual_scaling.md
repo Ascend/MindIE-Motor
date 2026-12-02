@@ -8,7 +8,7 @@
 
 | 约束维度 | 要求 |
 |----------|------|
-| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li></ul>手动扩缩容无额外硬件限制，与已部署服务使用的机型一致。 |
+| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li><li>Atlas 850风冷超节点</li><li>Atlas 850E风冷超节点</li></ul>手动扩缩容无额外硬件限制，与已部署服务使用的机型一致。 |
 | 部署场景 | 支持PD分离（修改`p_instances_num`、`d_instances_num`）、PD混部（修改`hybrid_instances_num`）；RBG还支持已创建Encode Role的拓扑（修改`e_instances_num`）。 |
 | 特性互斥 | 静态扩缩容与动态扩缩容互斥，不能叠加使用。 |
 | 引擎 | 支持vLLM和SGLang；扩缩容不切换引擎，须与已部署服务的`engine_type`保持一致。 |

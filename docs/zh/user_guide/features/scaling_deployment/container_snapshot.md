@@ -15,7 +15,7 @@
 
 | 维度 | 约束内容 |
 |------|----------|
-| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li></ul>Atlas 800I A2推理服务器容器的快照只能在相同芯片代际的机器间共享。 |
+| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li></ul>Ascend 950PR&950DT系列产品暂不支持容器快照。Atlas 800I A2推理服务器容器的快照只能在相同芯片代际的机器间共享。 |
 | 自动管理模式 | 仅支持使用 containerd 容器运行时的默认 K8s + MindCluster CRD 部署模式。 |
 | 推理引擎 | 必须支持 Device 快照保存与恢复，并提供 suspend 和 resume 接口，目前仅支持vLLM。 |
 | 特性互斥 | 启用容器快照后不支持与 Node Manager 配置热更新、[DP域缩容](../fault_tolerance/dp_scale_down.md)、KV 池化、P2P 权重直传特性叠加。 |

@@ -47,7 +47,7 @@ HPA（Horizontal Pod Autoscaler）通过External Metrics Adaptor或Prometheus + 
 
 | 约束维度 | 要求 |
 |----------|------|
-| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li></ul> |
+| 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li><li>Atlas 850风冷超节点</li><li>Atlas 850E风冷超节点</li></ul> |
 | 部署场景 | 支持`infer_service_set`和`rbg`部署模式。<ul><li>Infer Operator：在角色模板中配置`scalingPolicy`，或使用`user_config.json`顶层的`scaling_policy`；</li><li>RBG：使用`user_config.json`顶层的`scaling_policy`，deployer生成HPA和CoordinatedPolicy，并启用对应Role的ScalingAdapter；</li><li>PD分离：为`prefill`、`decode`角色分别配置；含Encode角色的RBG拓扑也可为`encode`配置；</li><li>PD混部：为`union`角色配置，且必须显式指定`metric`；`encode`同样没有默认指标，启用时必须显式指定`metric`；</li><li>`multi_deployment`、`single_container`不支持本文自动扩缩容。</li></ul>Controller、Coordinator不在扩缩容范围内。 |
 | 特性互斥 | 静态扩缩容与动态扩缩容互斥，不能叠加使用。 |
 | 软件依赖 | Infer Operator后端要求Infer Operator ≥ 26.1.0并支持角色级`scalingPolicy`；RBG后端要求集群已安装`workloads.x-k8s.io/v1alpha2`相关CRD及控制器，具体前置条件参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。两种后端的指标接入均可选择External Metrics Adaptor或Prometheus + Prometheus Adapter。 |
