@@ -2143,3 +2143,24 @@ def test_kv_metrics_auto_enabled_with_scrape_target(monkeypatch):
         {"kv_cache_store_config": {"backend": "mooncake", "master_server_address": "etcd://a:2379;b:2379"}},
     )
     assert cfg["prometheus_metrics_config"]["enable_kv_store_metrics"] is True
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_render_local_model_fields_roundtrip(tmp_path, wrapped):
+    render = {"enable": True, "model": str(tmp_path), "served_model_name": ["qwen", "alias"]}
+    data = {"render_config": render}
+    if wrapped:
+        data = {"motor_coordinator_config": data}
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    config = CoordinatorConfig.from_json(str(path))
+    assert config.render_config.model == str(tmp_path)
+    assert config.to_dict()["render_config"]["served_model_name"] == ["qwen", "alias"]
+
+
+@pytest.mark.parametrize(("field", "value"), [("model", []), ("served_model_name", [1])])
+def test_render_rejects_invalid_local_model_fields(field, value):
+    config = CoordinatorConfig()
+    setattr(config.render_config, field, value)
+    with pytest.raises(ValueError, match=f"render_config.{field}"):
+        config.validate_config()

@@ -221,6 +221,8 @@
       },
       "timeout_ms": 5000,
       "image_name": "",
+      "model": "",
+      "served_model_name": [],
       "launch_args": {
         "renderer_num_workers": 4
       }

@@ -56,7 +56,7 @@ Options:
                            api_config.coordinator_api_host,
                            api_config.coordinator_api_mgmt_port,
                            kv_conductor_config.http_server_port,
-                           render_config.enabled or render_config.enable,
+                           render_config.enable (including its automatic default),
                            and a local kv_conductor_config.conductor_service.
   --substitute-env         Render ${VAR} placeholders in --config from the process
                            environment (or --env-file). Requires MODEL_NAME,
@@ -232,7 +232,7 @@ from motor.config.coordinator import CoordinatorConfig
 path = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else None
 config = CoordinatorConfig.from_json(path)
 render = config.render_config
-render_on = getattr(render, "enable", False) is True or getattr(render, "enabled", False) is True
+render_on = render.enable is True
 kv = config.scheduler_config.kv_conductor_config
 service = (getattr(kv, "conductor_service", "") or "").strip()
 kv_port = getattr(kv, "http_server_port", "")
@@ -362,6 +362,8 @@ import json
 import os
 import sys
 
+from motor.config.config_utils import resolve_render_enabled
+
 CPU_SITECUSTOMIZE = """\
 import importlib.util
 
@@ -403,41 +405,16 @@ def coordinator_section(config):
 
 
 def resolve_model(config):
-    roots = []
-    if isinstance(config, dict):
-        roots.append(config)
-        wrapped = config.get("motor_coordinator_config")
-        if isinstance(wrapped, dict):
-            roots.append(wrapped)
-    for root in roots:
-        if "motor_engine_union_config" in root:
-            section_name = "motor_engine_union_config"
-        elif "motor_engine_prefill_config" in root:
-            section_name = "motor_engine_prefill_config"
-        else:
-            continue
-        section = root.get(section_name, {})
-        if not isinstance(section, dict):
-            section = {}
-        engine = section.get("engine_config", {})
-        legacy = section.get("model_config", {})
-        if not isinstance(engine, dict):
-            engine = {}
-        if not isinstance(legacy, dict):
-            legacy = {}
-        model = engine.get("model") or legacy.get("model_path")
-        if "served_model_name" in engine:
-            served = engine.get("served_model_name") or model
-        else:
-            served = legacy.get("model_name") or model
-        if not isinstance(model, str) or not model:
-            fail(f"{section_name}.engine_config.model is required when Render is enabled")
-        if isinstance(served, str) and served:
-            served = [served]
-        if not (isinstance(served, list) and served and all(isinstance(item, str) and item for item in served)):
-            fail("served_model_name must be a non-empty string or list of strings")
-        return model, served
-    fail("motor_engine_prefill_config.engine_config.model is required when Render is enabled")
+    render = coordinator_section(config).get("render_config") or {}
+    model = render.get("model")
+    served = render.get("served_model_name")
+    if not isinstance(model, str) or not os.path.isdir(model):
+        fail("render_config.model must be an accessible local directory")
+    if isinstance(served, str) and served.strip():
+        served = [served]
+    if not (isinstance(served, list) and served and all(isinstance(item, str) and item.strip() for item in served)):
+        fail("render_config.served_model_name must be a non-empty string or list of strings")
+    return model, served
 
 
 def serialize(launch_args):
@@ -482,8 +459,8 @@ def main():
     render = coordinator_section(config).get("render_config") or {}
     if not isinstance(render, dict):
         render = {}
-    if render.get("enabled") is not True and render.get("enable") is not True:
-        fail("render_config.enabled/enable is not true")
+    if not resolve_render_enabled(config):
+        fail("render_config.enable is not true and automatic enablement does not apply")
     endpoint = render.get("endpoint") or {}
     if not isinstance(endpoint, dict):
         fail("render_config.endpoint must be an object")
@@ -520,6 +497,9 @@ def main():
     if not isinstance(workers, int) or isinstance(workers, bool) or workers <= 0:
         fail("render_config.launch_args.renderer_num_workers must be a positive integer")
     model, served = resolve_model(config)
+    hf_overrides = launch_args.get("hf_overrides", {})
+    if isinstance(hf_overrides, dict):
+        launch_args["hf_overrides"] = {"quantization_config": None, **hf_overrides}
     argv = [
         "launch",
         "render",
