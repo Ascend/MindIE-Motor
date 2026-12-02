@@ -1,0 +1,225 @@
+{
+  "version": "v2.0",
+  "motor_deploy_config": {
+    "p_instances_num": 1,
+    "d_instances_num": 1,
+    "single_p_instance_pod_num": 1,
+    "single_d_instance_pod_num": 1,
+    "p_pod_npu_num": 4,
+    "d_pod_npu_num": 4,
+    "image_name": "<请按实际情况填写镜像名称>",
+    "job_id": "mindie-motor",
+    "hardware_type": "Ascend950",
+    "weight_mount_path": "<请按实际情况填写模型权重文件的访问路径>",
+    "dshm_size": "500Gi"
+  },
+  "motor_controller_config": {},
+  "motor_coordinator_config": {
+    "scheduler_config": {
+      "enable_pd_separation_fallback_to_hybrid": false
+    }
+  },
+  "motor_engine_prefill_config": {
+    "engine_type": "vllm",
+    "engine_config": {
+      "data_parallel_size": 1,
+      "tensor_parallel_size": 4,
+      "pipeline_parallel_size": 1,
+      "data_parallel_rpc_port": 9000,
+      "served_model_name": "qwen",
+      "model": "<请按实际情况填写模型权重文件的访问路径>",
+      "enable_expert_parallel": true,
+      "max-model-len": 1010000,
+      "max-num-batched-tokens": 4096,
+      "max-num-seqs": 16,
+      "async-scheduling": true,
+      "enable-prefix-caching": true,
+      "trust-remote-code": true,
+      "gpu_memory_utilization": 0.9,
+      "quantization": "ascend",
+      "tool-call-parser": "qwen3_coder",
+      "enable-auto-tool-choice": true,
+      "reasoning-parser": "qwen3",
+      "speculative-config": {
+        "method": "qwen3_5_mtp",
+        "num_speculative_tokens": 3,
+        "enforce_eager": true
+      },
+      "additional-config": {
+        "enable_shared_expert_dp": true,
+        "enable_flashcomm1": true,
+        "enable_cpu_binding": true,
+        "ascend_compilation_config": {
+          "fuse_norm_quant": false
+        }
+      },
+      "kv_transfer_config": {
+        "kv_connector": "MultiConnector",
+        "kv_role": "kv_producer",
+        "kv_connector_extra_config": {
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_producer",
+              "kv_port": "32470",
+              "kv_connector_extra_config": {
+                "prefill": {
+                  "dp_size": 1,
+                  "tp_size": 4
+                },
+                "decode": {
+                  "dp_size": 1,
+                  "tp_size": 4
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_producer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "lookup_rpc_port": "0",
+                "use_layerwise": false
+              }
+            }
+          ]
+        },
+        "engine_id": "0",
+        "kv_port": "32470"
+      },
+      "mamba-cache-mode": "align",
+      "mamba-ssm-cache-dtype": "bfloat16",
+      "engram-config": {
+        "cpu_offload": true,
+        "dp_shared_memory": false
+      },
+      "compilation-config": {
+        "cudagraph_mode": "NONE"
+      },
+      "hf-overrides": {
+        "text_config": {
+          "rope_parameters": {
+            "mrope_interleaved": true,
+            "mrope_section": [
+              11,
+              11,
+              10
+            ],
+            "rope_type": "yarn",
+            "rope_theta": 10000000,
+            "partial_rotary_factor": 0.25,
+            "factor": 4.0,
+            "original_max_position_embeddings": 262144
+          }
+        }
+      }
+    }
+  },
+  "motor_engine_decode_config": {
+    "engine_type": "vllm",
+    "engine_config": {
+      "data_parallel_size": 1,
+      "tensor_parallel_size": 4,
+      "pipeline_parallel_size": 1,
+      "data_parallel_rpc_port": 9000,
+      "served_model_name": "qwen",
+      "model": "<请按实际情况填写模型权重文件的访问路径>",
+      "enable_expert_parallel": true,
+      "max-model-len": 1010000,
+      "max-num-batched-tokens": 4096,
+      "max-num-seqs": 16,
+      "async-scheduling": true,
+      "trust-remote-code": true,
+      "tool-call-parser": "qwen3_coder",
+      "enable-auto-tool-choice": true,
+      "reasoning-parser": "qwen3",
+      "gpu_memory_utilization": 0.9,
+      "quantization": "ascend",
+      "compilation-config": {
+        "cudagraph_mode": "FULL_DECODE_ONLY"
+      },
+      "speculative-config": {
+        "method": "qwen3_5_mtp",
+        "num_speculative_tokens": 3,
+        "enforce_eager": false
+      },
+      "additional-config": {
+        "enable_cpu_binding": true,
+        "multistream_overlap_shared_expert": true,
+        "ascend_compilation_config": {
+          "enable_npugraph_ex": true,
+          "enable_static_kernel": true,
+          "fuse_norm_quant": false,
+          "enable_super_kernel": false
+        },
+        "enable_flashcomm1": true,
+        "scheduler_config": {
+          "recompute_scheduler_enable": true
+        }
+      },
+      "kv_transfer_config": {
+        "kv_connector": "MultiConnector",
+        "kv_role": "kv_consumer",
+        "kv_connector_extra_config": {
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_consumer",
+              "kv_port": "32480",
+              "kv_connector_extra_config": {
+                "prefill": {
+                  "dp_size": 1,
+                  "tp_size": 4
+                },
+                "decode": {
+                  "dp_size": 1,
+                  "tp_size": 4
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_consumer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "lookup_rpc_port": "1",
+                "use_layerwise": false
+              }
+            }
+          ]
+        },
+        "engine_id": "1",
+        "kv_port": "32480"
+      },
+      "enable-prefix-caching": true,
+      "mamba-cache-mode": "align",
+      "mamba-ssm-cache-dtype": "bfloat16",
+      "engram-config": {
+        "cpu_offload": true,
+        "dp_shared_memory": false
+      },
+      "hf-overrides": {
+        "text_config": {
+          "rope_parameters": {
+            "mrope_interleaved": true,
+            "mrope_section": [
+              11,
+              11,
+              10
+            ],
+            "rope_type": "yarn",
+            "rope_theta": 10000000,
+            "partial_rotary_factor": 0.25,
+            "factor": 4.0,
+            "original_max_position_embeddings": 262144
+          }
+        }
+      }
+    }
+  },
+  "kv_cache_store_config": {
+    "backend": "memcache",
+    "port": 50088,
+    "local_service_mode": "inprocess"
+  }
+}
