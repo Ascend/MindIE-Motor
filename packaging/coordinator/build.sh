@@ -10,10 +10,7 @@ python3 -m venv "$work/build-env"
 export PATH="$work/build-env/bin:$PATH"
 python -m pip install 'grpcio-tools==1.82.1' 'protobuf>=7.35.1,<8' 'setuptools>=68' wheel
 mkdir -p "$stage/scripts"
-tar --exclude=__pycache__ --exclude=target --exclude='*.so' --exclude='*_pb2.py' --exclude='*_pb2_grpc.py' \
-    -cf - motor/__init__.py motor/{common,config,coord,coordinator} | tar -xf - -C "$stage"
-# The standalone distribution has its own release version.
-sed -i '/^__version__ = /c\from importlib.metadata import version\n\n__version__ = version("mindie-motor-coord")' "$stage/motor/__init__.py"
+python packaging/coordinator/stage_package.py "$stage"
 cp scripts/generate_proto.sh "$stage/scripts/"
 cp packaging/coordinator/pyproject.toml LICENSE.md "$stage/"
 bash "$stage/scripts/generate_proto.sh"
@@ -33,23 +30,29 @@ else
     cargo build --release --manifest-path "$crate/Cargo.toml" --target-dir "$native_target"
     install -Dm755 "$native_target/release/$lib" "$native"
 fi
-install -Dm755 "$native" "$stage/$crate/lib/$lib"
+install -Dm755 "$native" "$stage/coord/coordinator/workload_shm_rs/lib/$lib"
 arch=$(uname -m)
 printf '[bdist_wheel]\nplat_name = linux_%s\n' "$arch" > "$stage/setup.cfg"
 python3 -m pip wheel --no-deps --no-build-isolation --wheel-dir "$stage/wheels" "$stage"
 wheel=("$stage"/wheels/mindie_motor_coord-*.whl)
 python3 - "${wheel[0]}" "$arch" <<'PY'
 from email import message_from_bytes
+from pathlib import Path
 import sys
 from zipfile import ZipFile
 
 path, arch = sys.argv[1:]
 with ZipFile(path) as wheel:
+    roots = {name.split("/", 1)[0] for name in wheel.namelist()}
+    if roots != {"coord", Path(path).name.split("-py3-")[0] + ".dist-info"}:
+        sys.exit(f"Unexpected wheel contents: {sorted(roots)}")
+    for member in ("coord/__init__.py", "coord/__main__.py", "coord/bootstrap.py"):
+        wheel.getinfo(member)
     for proto in ("auth", "kv", "rpc"):
         for suffix in ("_pb2.py", "_pb2_grpc.py"):
-            if not wheel.getinfo(f"motor/common/etcd/proto/{proto}{suffix}").file_size:
+            if not wheel.getinfo(f"coord/common/etcd/proto/{proto}{suffix}").file_size:
                 sys.exit(f"Empty generated module: {proto}{suffix}")
-    elf = wheel.read("motor/coordinator/workload_shm_rs/lib/libmindie_workload_shm.so")
+    elf = wheel.read("coord/coordinator/workload_shm_rs/lib/libmindie_workload_shm.so")
     machine = {"aarch64": 183, "x86_64": 62}.get(arch)
     if (machine is None or elf[:6] != b"\x7fELF\x02\x01"
             or int.from_bytes(elf[18:20], "little") != machine):

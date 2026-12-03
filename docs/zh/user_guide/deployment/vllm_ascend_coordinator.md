@@ -2,6 +2,8 @@
 
 如果 vLLM Ascend 镜像已预装 `mindie-motor-coord`，可以用一条命令启动 Coordinator 并注册已有的 Prefill（P）和 Decode（D）实例。客户端向 Coordinator 的推理端口发送请求。
 
+镜像中也可以通过 `python3 -m pip install mindie-motor-coord` 安装独立包。独立包提供 `python3 -m coord`，完整 Motor 包提供 `python3 -m motor.coord`。两者可以安装在同一个 Python 环境中。
+
 ## 准备推理实例
 
 先启动提供同一模型的 P、D 实例，确认 Coordinator 所在容器能访问各实例的 HTTP 推理端口。如果按社区教程部署，完成 P、D 引擎启动后即可执行下一步，跳过教程中的 Proxy 启动命令。[vLLM Ascend 的 1P1D 部署示例](https://docs.vllm.ai/projects/ascend/zh-cn/v0.30.0/tutorials/models/DeepSeek-V4.1-Flash.html#52-1p1d-pd)
@@ -11,7 +13,7 @@
 在预装 Coordinator 的容器中执行以下命令。示例中有一个 P 实例和一个 D 实例，请将地址和端口替换为引擎实际监听的值。
 
 ```bash
-python3 -m motor.coord --host 0.0.0.0 --port 8000 \
+python3 -m coord --host 0.0.0.0 --port 8000 \
   --prefill '192.0.2.11:7100,7101,7102,7103' \
   --decode '192.0.2.21:7100,7101,7102,7103,7104,7105,7106,7107'
 ```

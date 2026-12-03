@@ -18,9 +18,9 @@ dependencies = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["motor", "motor.coord", "motor.coord.*", "motor.coordinator", "motor.coordinator.*", "motor.config", "motor.config.*", "motor.common", "motor.common.*"]
+include = ["coord", "coord.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-"motor.coordinator.workload_shm_rs" = ["lib/libmindie_workload_shm.so"]
-"motor.common.etcd.proto" = ["*.proto"]
+"coord.coordinator.workload_shm_rs" = ["lib/libmindie_workload_shm.so"]
+"coord.common.etcd.proto" = ["*.proto"]
