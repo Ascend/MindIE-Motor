@@ -411,7 +411,7 @@ python3 deploy.py
 
 > 已部署状态下，进度监控（`P`）会自动发现 Running 的 vLLM Pod，通过尾随 `kubectl logs` 解析启动日志，在菜单下方绘制每个 Pod 的实时进度条，并展示 Pod 就绪状态（`kubectl get pods`）。
 
-方式一至方式三均会执行[部署前安全预检](../../docs/zh/user_guide/deployment/k8s/README.md#deployment-security-precheck)。仅在隔离测试环境需要沿用现有配置时，可在相应命令末尾追加 `--skip-check`。
+方式一至方式三均会执行安全预检。
 
 #### 方式一：指定配置目录（推荐）
 
@@ -432,6 +432,10 @@ python3 deploy.py --config ../../model_configs/vllm/user_config.json --env ../..
 ```bash
 python3 deploy.py --config_dir ../../model_configs/vllm --config /path/to/custom_user_config.json --env /path/to/custom_env.json
 ```
+
+若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../docs/zh/user_guide/deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+
+部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
 `--config` 和 `--env` 各自覆盖对应的文件路径；只提供其中一个时，另一个仍从 `--config_dir` 读取。
 

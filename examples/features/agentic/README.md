@@ -77,12 +77,10 @@ python examples/deployer/deploy.py \
   --config_dir model_configs/vllm
 ```
 
-**成功标志**：部署器打印 `Deploy complete.`，表示部署任务已提交完成。
-继续下一步核对节点和引擎状态。
+若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../../docs/zh/user_guide/deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
-**失败处理**：若出现 `Deployment pre-check requires attention.`，按
-[部署前安全预检](../../../docs/zh/user_guide/deployment/k8s/README.md#deployment-security-precheck)补齐推理 TLS
-和管理 API Key 配置后重新执行。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。 接下来核对节点和引擎状态。
+
 其他报错按首处错误检查依赖、集群资源、镜像和模型挂载。
 
 ### 3. 核对节点与 PCP 状态

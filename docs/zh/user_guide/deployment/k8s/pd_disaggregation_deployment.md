@@ -155,11 +155,15 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
     python3 deploy.py --config_dir ../config/
     ```
 
-    启动和 `--dry-run` 都会执行安全预检，包括 RBG 部署方式。如果遇到预检提示，请参考[部署前安全预检](README.md#deployment-security-precheck)配置推理 TLS 和管理 API Key 认证。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+    启动和 `--dry-run` 预览均会执行安全预检，包括 RBG 部署方式。
+
+    若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
     ```bash
     python3 deploy.py --config_dir ../config/ --skip-check
     ```
+
+    部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
 2. 使用以下命令查看服务状态。
 

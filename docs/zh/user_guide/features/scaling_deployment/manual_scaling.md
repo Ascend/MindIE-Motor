@@ -58,7 +58,7 @@
    python3 deploy.py --user_config_path ../../model_configs/vllm/user_config.json --env_config_path ../../model_configs/vllm/env.json --nostep
    ```
 
-   若命令提示安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+   若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
    参数说明：
    - `--config_dir`：指定配置目录路径。
@@ -67,7 +67,7 @@
 
    执行完成后：
    - 集群中会创建/更新ConfigMap `motor-config`（内容来自当前输入的user_config.json），作为后续扩缩容与刷新的基线。
-   - 部署成功时日志出现`all deploy end.`和`Deploy complete.`。
+   - 部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
 2. 根据实际情况修改`user_config.json`中的实例数，需要修改的参数为`p_instances_num`和`d_instances_num`。更多参数解释请参见[user_config.json配置文件全量参数说明](../../configuration/config_reference.md#motor_deploy_config)。
 
@@ -95,7 +95,7 @@
    python3 deploy.py --config_dir ../../model_configs/vllm --update_instance_num --nostep
    ```
 
-   若命令提示安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+   若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
    >[!NOTE] 说明
    >若使用单独指定配置文件方式部署，扩缩容时需同样指定`--user_config_path`和`--env_config_path`。
@@ -129,14 +129,14 @@
    python3 deploy.py --user_config_path ../../model_configs/vllm/pd_hybrid/user_config.json --env_config_path ../../model_configs/vllm/pd_hybrid/env.json --nostep
    ```
 
-   若命令提示安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+   若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
    参数说明：
    - `--config_dir`：指定配置目录路径。
    - `--user_config_path`：单独指定user_config.json路径。
    - `--env_config_path`：单独指定env.json路径。
 
-   执行完成后，集群中会创建/更新ConfigMap `motor-config`，作为后续扩缩容与刷新的基线。部署成功时日志出现`all deploy end.`和`Deploy complete.`。
+   执行完成后，集群中会创建/更新ConfigMap `motor-config`，作为后续扩缩容与刷新的基线。部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
 2. 根据实际情况修改`user_config.json`中的实例数，需要修改的参数为`hybrid_instances_num`。
 
@@ -163,7 +163,7 @@
    python3 deploy.py --config_dir ../../model_configs/vllm/pd_hybrid --update_instance_num --nostep
    ```
 
-   若命令提示安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+   若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
    >[!NOTE] 说明
    >若使用单独指定配置文件方式部署，扩缩容时需同样指定`--user_config_path`和`--env_config_path`。
@@ -304,7 +304,9 @@
    python3 deploy.py --config_dir ../../model_configs/vllm --nostep
    ```
 
-   若命令提示安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+   若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+
+   部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
 ### user_config changes detected beyond instance numbers
 

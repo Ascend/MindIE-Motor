@@ -88,7 +88,10 @@ Ascend 950PR&950DT系列产品的 Docker 部署按 `--devices` 映射物理 NPU 
      >[!NOTE] 说明
      >上述Motor配置仅给出一种可行的模型切分示例，**用户可根据实际情况调整模型划分策略**，关注以下表中参数即可，但必须满足以下公式的限制：
      >
-     > 1个P实例占用的NPU卡数 = single_p_instance_pod_num（占用几个Pod，跨几机） × p_pod_npu_num（每个Pod占用的NPU数）= data_parallel_size × tensor_parallel_size
+     > - **单个 P 实例申请的 NPU 卡数** = `single_p_instance_pod_num` × `p_pod_npu_num`
+     > - **单个 P 实例运行所需的 NPU 卡数** = `data_parallel_size` × `tensor_parallel_size` × `pipeline_parallel_size`
+     >
+     > 单个 D 实例运行所需的 NPU 卡数也按上述公式计算，公式中的参数取该 D 实例的配置值。每个 P 实例或 D 实例申请的 NPU 卡数，必须大于或等于该实例运行所需的 NPU 卡数。
 
       | 配置项 | 取值类型 | 取值范围 | 配置说明 |
       | --- | --- | --- | --- |
@@ -100,6 +103,7 @@ Ascend 950PR&950DT系列产品的 Docker 部署按 `--devices` 映射物理 NPU 
       | d_pod_npu_num | int | ≥1，单Pod最大16卡 | 每个D Pod使用的NPU卡数。 |
       | data_parallel_size | int | ≥1 | 数据并行（DP）数。 |
       | tensor_parallel_size | int | ≥1 | 张量并行（TP）数。 |
+      | pipeline_parallel_size | int | ≥1 | 流水线并行（PP）数。 |
 
 4. <a id="step0003"></a>同步启动脚本配置。
 
