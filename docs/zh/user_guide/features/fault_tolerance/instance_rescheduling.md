@@ -2,12 +2,12 @@
 
 ## 特性介绍
 
-实例重调度用于在推理实例的Pod或所在节点发生不可恢复故障时，自动回收故障实例并在健康节点上创建新实例，减少人工介入和服务容量损失。该能力由MindIE Motor与Kubernetes、MindCluster协同完成：Motor负责发现实例异常、从调度池隔离故障实例并使异常Pod退出，MindCluster负责回收原实例、重新分配NPU资源并创建Pod，Motor再完成新实例的注册、组装和引擎拉起。
+实例重调度用于在推理实例的Pod或所在节点发生不可恢复故障时，自动回收故障实例并在健康节点上创建新实例，减少人工介入和服务容量损失。在 Kubernetes 集群中，MindIE Motor 先发现异常，将故障实例从调度池隔离，并触发异常 Pod 退出。随后，MindCluster 回收原实例，重新分配 NPU 资源并创建 Pod。最后，MindIE Motor 完成新实例的注册和组装，并启动推理引擎。
 
 实例重调度与[请求重调度](./request_rescheduler.md)作用于不同层级。实例重调度恢复推理实例容量，请求重调度将受影响的推理请求转发到其他健康实例。两项能力可以同时使用，以缩短故障期间的请求中断时间。
 
 > [!NOTE] 说明
-> Motor当前部署模板默认为推理Pod配置`fault-scheduling: grace`和`fault-retry-times: "10000"`。使用Infer Operator管理工作负载时，`fault-scheduling`还支持由Infer Operator接管Pod删除的`external-*`模式。实例重调度不需要在`user_config.json`中单独开启。
+> 实例重调度不需要在`user_config.json`中单独开启，Motor当前部署模板默认为推理Pod配置`fault-scheduling: grace`和`fault-retry-times: "10000"`。使用Infer Operator管理工作负载时，`fault-scheduling`还支持由Infer Operator接管Pod删除的`external-*`模式。
 
 ### 工作原理
 
@@ -23,7 +23,7 @@
 ### 约束与限制
 
 | 约束维度   | 要求   |
-| ---------- | --------- |
+| --------- | --------- |
 | 部署方式   | 仅支持K8s部署，依赖MindCluster管理推理任务。Docker only部署没有实例调度器，不支持实例重调度。 |
 | 推理引擎   | 支持vLLM和SGLang。实例重调度位于容器和实例生命周期层，不依赖请求协议。 |
 | 软件依赖   | 需要安装与当前Motor版本配套的Kubernetes、Volcano、Ascend Device Plugin、ClusterD和MindCluster Infer Operator。配套版本请参见[版本配套说明](../../../release_note_motor.md)。 |
@@ -45,7 +45,7 @@
 
 ### 使用样例
 
-Motor的推理Pod模板默认包含以下标签：
+Motor的推理Pod模板默认包含以下标签，即默认开启实例重调度特性：
 
 ```yaml
 spec:
@@ -56,54 +56,66 @@ spec:
         fault-retry-times: "10000"
 ```
 
-参数说明如下,完整的版本化定义请参见MindCluster最新《[任务YAML配置说明](https://gitcode.com/Ascend/mind-cluster/blob/master/docs/zh/scheduling/06_api/15_yaml_configuration.md)》。其中，Deployment及Infer Operator工作负载支持多个`fault-scheduling`取值：
+以下为常用配置。完整定义请参见MindCluster最新《[任务YAML配置说明](https://gitcode.com/Ascend/mind-cluster/blob/master/docs/zh/scheduling/06_api/15_yaml_configuration.md)》。其中，Deployment及Infer Operator工作负载支持多个`fault-scheduling`取值：
 
 | 参数 | 取值  | 说明  |
 | --- | --- | --- |
-| fault-scheduling  | grace | 由Volcano先优雅删除原Pod。 |
+| fault-scheduling  | grace | 由 Volcano 发起删除，Kubernetes 为原 Pod 的容器留出退出时间。 |
 | fault-scheduling  | force  | 由Volcano强制删除原Pod。  |
 | fault-scheduling  | external-force | Volcano只将故障原因写入Pod annotation，由Infer Operator等外部组件感知故障并强制删除原Pod，适用于由Infer Operator负责实例级重调度的场景。 |
-| fault-scheduling  | external-grace | Volcano只将故障原因写入Pod annotation，由Infer Operator等外部组件感知故障并优雅删除原Pod。    |
+| fault-scheduling  | external-grace | Volcano只将故障原因写入Pod annotation，由 Infer Operator 等外部组件发起删除，Kubernetes 为原 Pod 的容器留出退出时间。    |
 | fault-scheduling  | external-force-pod-failed | Volcano只标注故障，由Infer Operator等外部组件处理；仅在业务面故障，即Pod内进程非零退出时强制删除原Pod，硬件故障时不删除故障节点上的Pod。Motor在Controller和引擎侧DP故障恢复开关同时开启时，会为对应推理Pod生成该值，并同时配置`pod-rescheduling: on`。 |
-| fault-scheduling  | off`、未配置或其他值  | 不启用MindCluster断点续训故障处理，K8s工作负载自身的重试机制仍可能生效。 |
+| fault-scheduling  | `off`、未配置或其他值 | 不启用MindCluster断点续训故障处理，K8s工作负载自身的重试机制仍可能生效。 |
 | fault-retry-times | 大于0的整数  | 业务面故障允许无条件重试的次数。使用该能力要求进程发生业务面故障时以非零状态退出；未配置或配置为0时，不启用业务面故障无条件重试。Motor模板默认值为10000。 |
 
-如需确认部署结果，执行以下命令：
+如需确认实例重调度特性部署结果，执行以下命令：
 
 ```bash
-kubectl get pod -n {namespace} \
-  -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels.fault-scheduling}{"\t"}{.metadata.labels.fault-retry-times}{"\n"}{end}'
+kubectl get pod -n <namespace> -L fault-scheduling,fault-retry-times,pod-rescheduling
 ```
 
-使用Motor默认模板时，推理实例Pod的标签值应显示为`grace`和`10000`；启用会自动生成Infer Operator外部处理标签的DP故障恢复能力时，`fault-scheduling`应显示为`external-force-pod-failed`，并同时存在`pod-rescheduling: on`。Controller、Coordinator等非推理实例Pod可以没有这些标签。
+默认模板中，推理 Pod 的 `fault-scheduling` 为 `grace`，`fault-retry-times` 为 `10000`。当 Controller 和对应角色的引擎均已开启容错时，启用 DP 缩容或快速恢复会将该角色的 `fault-scheduling` 设为 `external-force-pod-failed`。启用 DP 缩容时，还会设置 `pod-rescheduling: on`。Controller、Coordinator 等非推理 Pod 无需配置这些标签。
 
-NodeManager的`fault_tolerance_config.container_restart_managed`用于控制异常引擎持续无法恢复时是否允许NodeManager退出并交给外部调度器恢复。默认值为`null`，在K8s Pod内自动解析为开启，通常无需显式配置。若配置为`false`，Motor会保留NodeManager进程，实例重调度兜底不会由该异常路径触发。
+引擎故障持续无法恢复时，`fault_tolerance_config.container_restart_managed` 决定 NodeManager 是否退出；NodeManager 退出后，由外部调度器接手恢复；其默认值为`null`，在K8s Pod内自动解析为开启，通常无需显式配置。若配置为`false`，Motor会保留NodeManager进程，实例重调度兜底不会由该异常路径触发。
 
 ### 验证特性
 
 > [!WARNING] ⚠️ 警告
-> 以下操作会中断目标实例上的请求。请仅在测试环境执行，并确保集群有足够的备用资源。不要通过删除多Pod实例中的单个Pod代替实例级故障验证。
+> 故障注入会中断目标实例上的请求。请仅在测试环境执行，并确认服务能正常推理、集群有足够的备用资源。
 
-1. 记录验证前的实例Pod、Pod IP和所在节点。
-
-   ```bash
-   kubectl get pod -n {namespace} -o wide
-   ```
-
-2. 按当前MindCluster版本支持的实例级故障注入或实例回收方式触发重调度。故障节点应已被故障管理组件标记为不可调度，避免新实例再次使用同一故障资源。
-3. 观察旧Pod退出和新Pod创建过程。
+1. 将 `<namespace>` 换成服务命名空间，执行以下命令，查看目标 Pod 的名称、IP 和所在节点。
 
    ```bash
-   kubectl get pod -n {namespace} -w
+   kubectl get pod -n <namespace> -o wide
    ```
 
-4. 检查Controller日志。日志中应依次出现旧实例隔离或移除、新NodeManager注册、实例组装以及新实例进入`ACTIVE`的记录。
+2. 记录目标实例所有推理 Pod 的名称和 UID。使用默认 InferServiceSet 模板时，可通过下列命令的 `OWNER` 列识别同一 StatefulSet 下的 Pod。
 
    ```bash
-   kubectl logs -n {namespace} {controller-pod-name} -f
+   kubectl get pods -n <namespace> -o custom-columns='POD:.metadata.name,OWNER:.metadata.ownerReferences[0].name,UID:.metadata.uid'
    ```
 
-5. 对比Pod UID或创建时间，确认故障实例已被重新创建。所有新Pod均为`Running`且就绪后，发送推理请求验证服务恢复。
+3. 在另一个终端执行以下命令，观察后续旧 Pod 退出、新 Pod 创建的过程。
+
+   ```bash
+   kubectl get pods -n <namespace> -w
+   ```
+
+4. 将 `<pod-name>` 替换为目标实例中一个推理 Pod 的名称，删除该 Pod。
+
+   ```bash
+   kubectl -n <namespace> delete pod <pod-name> --wait=false
+   ```
+
+   如需验证节点或 NPU 故障，请按集群的故障管理流程操作，并确认故障资源已被标记为不可调度，避免新实例再次使用同一故障资源。
+
+5. 将 `<controller-pod-name>` 替换为 Controller Pod 的名称，查看日志。发生整实例重调度时，应能看到旧实例被隔离或移除，随后新 NodeManager 注册，Controller 完成实例组装并将新实例状态更新为 `ACTIVE`。
+
+   ```bash
+   kubectl logs -n <namespace> <controller-pod-name> -f
+   ```
+
+6. 再次执行步骤 2 的命令并对比 UID。UID 变化表明对应的 Pod 已重建；多 Pod 实例的整实例重调度时，需确认目标实例所有旧 Pod 均已替换，且 Controller 日志显示新实例已进入 `ACTIVE`。待所有新 Pod 就绪后，发送推理请求验证服务恢复。
 
 ## 常见问题
 
@@ -158,13 +170,28 @@ MindCluster已经创建新Pod，但Pod长时间处于`Pending`状态。
 
 **原因分析**
 
-直接删除单个Pod属于Pod生命周期操作，不等同于MindCluster的实例级故障恢复。多Pod实例需要保持端点、Rank Table和集合通信组一致，单Pod重建不能保证触发整实例回收。
+如果部署使用的 `infer_service_template.yaml` 中，目标角色的 Pod 模板缺少 `fault-scheduling` 或 `fault-retry-times`，或者标签值未正确配置，整实例重调度可能无法触发。
 
 **解决步骤**
 
-1. 停止使用删除单个Pod的方式验证实例重调度。
-2. 按当前MindCluster版本支持的实例级故障注入或实例回收流程重新验证。
-3. 检查Controller日志，确认旧实例已经从Coordinator隔离，并且新实例完成全部NodeManager注册和组装。
+1. 检查部署使用的 [infer_service_template.yaml](../../../../../examples/deployer/yaml_template/infer_service_template.yaml)。在目标 `prefill` 或 `decode` 角色的 `spec.template.metadata.labels` 下配置以下标签。
+
+   ```yaml
+   spec:
+     template:
+       metadata:
+         labels:
+           fault-scheduling: grace
+           fault-retry-times: "10000"
+   ```
+
+2. 如果修改了模板，重新部署推理服务。待 Pod 就绪后，查询目标 Pod 的实际标签。默认策略应显示 `grace` 和 `10000`；启用 DP 缩容或快速恢复时，按上文对应策略核对标签。
+
+   ```bash
+   kubectl -n <namespace> get pod <pod-name> -L fault-scheduling,fault-retry-times,pod-rescheduling
+   ```
+
+3. 在测试环境中，按[验证特性](#验证特性)的步骤 2 记录目标实例所有 Pod 的 UID，再按照步骤删除Pod、检查 Controller 日志和 Pod UID，确认该实例是否完整重建。
 
 ### 新实例已运行但推理服务仍不可用
 
