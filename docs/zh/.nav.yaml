@@ -26,6 +26,7 @@ nav:
               - 环境准备: user_guide/deployment/slurm/environment_preparation.md
               - 服务部署: user_guide/deployment/slurm/service_deployment.md
           - Coordinator 独立部署: user_guide/deployment/standalone.md
+          - 三方引擎接入（RAS 纳管）: user_guide/deployment/third_party_engine_integration.md
           - 部署案例:
               - ModelArts 2.0 PD 分离部署: user_guide/deployment/cases/ModelArts_2.0/modelarts2_pure_ranktable_pd_deployment.md
               - ModelArts 与元戎:

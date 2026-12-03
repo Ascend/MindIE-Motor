@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from motor.common.logger import get_logger
-from motor.common.resources import InsStatus
+from motor.common.resources import AgentCapability, InsStatus
 from motor.controller.api_client.node_manager_api_client import NodeManagerApiClient
 from motor.controller.fault_tolerance.engine_recovery.contracts import FailurePolicy, RecoveryAdvice
 from motor.controller.fault_tolerance.strategy.base import StrategyBase
@@ -120,6 +120,13 @@ class EngineRelaunchStrategy(StrategyBase):
             if instance is None:
                 logger.error("Engine relaunch aborted: instance %d not found", instance_id)
                 self._finish(RelaunchState.FAILED, "instance not found")
+                return
+            if not instance.supports_capability(AgentCapability.ENGINE_RESTART):
+                logger.warning(
+                    "Engine relaunch skipped: instance %d agent does not support engine_restart",
+                    instance_id,
+                )
+                self._finish(RelaunchState.FAILED, "agent does not support engine_restart")
                 return
 
             self.context.node_managers = list(instance.get_node_managers())

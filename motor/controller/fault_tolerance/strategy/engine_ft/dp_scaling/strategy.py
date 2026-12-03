@@ -19,7 +19,7 @@ from typing import Any
 
 from motor.controller.api_client.node_manager_api_client import NodeManagerApiClient
 from motor.common.logger import get_logger
-from motor.common.resources.instance import DEFAULT_ACTIVE_HEARTBEAT_TIMEOUT
+from motor.common.resources.instance import AgentCapability, DEFAULT_ACTIVE_HEARTBEAT_TIMEOUT
 from motor.common.utils.net import format_address
 from motor.controller.fault_tolerance.engine_recovery.runtime import FtPhase, FtRuntime, get_ft_runtime_store
 from motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.context import ScaleDownContext
@@ -31,7 +31,11 @@ from motor.controller.fault_tolerance.engine_recovery.serving import ServingOver
 from motor.controller.fault_tolerance.engine_recovery.planner import (  # pylint: disable=cyclic-import
     scale_down_gate,
 )
-from motor.controller.fault_tolerance.engine_recovery.contracts import FailurePolicy, SoftwareFaultEvidence
+from motor.controller.fault_tolerance.engine_recovery.contracts import (
+    FailurePolicy,
+    GateSnapshot,
+    SoftwareFaultEvidence,
+)
 from motor.controller.fault_tolerance.strategy.base import StrategyBase
 
 logger = get_logger(__name__)
@@ -2110,7 +2114,12 @@ class DpScaleDownStrategy(_EngineFtStrategyBase):
             status.get("ft_state"),
         )
 
-    _gate = staticmethod(scale_down_gate)
+    @staticmethod
+    def _gate(config, instance) -> GateSnapshot:
+        gate = scale_down_gate(config, instance)
+        if instance.supports_capability(AgentCapability.ENGINE_FT):
+            return gate
+        return GateSnapshot(allowed=False, reason_codes=[*gate.reason_codes, "AGENT_FT_UNSUPPORTED"])
 
     def _transition(self, instance_id: int, **changes: Any) -> FtRuntime:
         return get_ft_runtime_store().transition(instance_id, expected_recovery_id=self.recovery_id or None, **changes)

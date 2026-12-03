@@ -1023,3 +1023,14 @@ def test_preparation_stays_waiting_until_apply_without_deciding_bounce():
     assert phases[: phases.index(FtPhase.SCALING_DOWN)]
     assert set(phases[: phases.index(FtPhase.SCALING_DOWN)]) == {FtPhase.WAITING_ENGINE_FAULT}
     result.apply.assert_called_once()
+
+
+def test_gate_rejects_agent_without_engine_ft():
+    """The agent must implement the FT callback before DP scale-down is allowed."""
+    instance = _instance(_endpoints())
+    instance.supports_capability.return_value = False
+
+    gate = DpScaleDownStrategy._gate(_config(), instance)
+
+    assert gate.allowed is False
+    assert "AGENT_FT_UNSUPPORTED" in gate.reason_codes

@@ -12,6 +12,7 @@
 from typing import Any
 
 from motor.common.logger import get_logger
+from motor.common.resources import AgentCapability
 from motor.controller.api_client import NodeManagerApiClient
 
 logger = get_logger(__name__)
@@ -35,6 +36,12 @@ class PodLifecycle:
             if node_mgr is None:
                 logger.error(
                     "Cannot stop recyclable Pod %s: NodeManager mapping is unavailable",
+                    pod_ip,
+                )
+                continue
+            if not node_mgr.supports(AgentCapability.STOP):
+                logger.warning(
+                    "Skip recyclable Pod %s: agent does not support stop",
                     pod_ip,
                 )
                 continue

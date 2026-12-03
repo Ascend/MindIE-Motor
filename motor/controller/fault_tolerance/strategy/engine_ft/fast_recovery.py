@@ -22,7 +22,7 @@ from motor.common.constants import (
     ENGINE_STATUS_UNHEALTHY,
 )
 from motor.common.logger import get_logger
-from motor.common.resources import Endpoint, NodeManagerInfo
+from motor.common.resources import AgentCapability, Endpoint, NodeManagerInfo
 from motor.controller.api_client.node_manager_api_client import NodeManagerApiClient
 from motor.controller.fault_tolerance.engine_recovery.runtime import get_ft_runtime_store
 from motor.controller.fault_tolerance.fault_types import FaultLevel, RecoveryCause
@@ -213,6 +213,9 @@ class EngineFastRecoveryStrategy(StrategyBase):
             or (get_ft_runtime_store().get(instance_id) or {}).get("reconfiguration_dispatched", False)
         ):
             self._finish(FastRecoveryState.FAILED, "instance is no longer eligible for in-place fast recovery")
+            return False
+        if not instance.supports_capability(AgentCapability.ENGINE_FT):
+            self._finish(FastRecoveryState.FAILED, "agent does not support engine_ft")
             return False
         return True
 

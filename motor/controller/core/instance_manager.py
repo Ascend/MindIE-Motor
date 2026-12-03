@@ -14,6 +14,7 @@ from collections.abc import Callable
 from fastapi import HTTPException
 
 from motor.common.resources import (
+    AgentCapability,
     HeartbeatMsg,
     Instance,
     InsStatus,
@@ -467,6 +468,11 @@ class InstanceManager(ThreadSafeSingleton):
             else:
                 logger.error("Instance %d not found.", ins_id)
 
+    def find_instance(self, ins_id: int) -> Instance | None:
+        """Return an instance by id without logging a miss (lookup/probe path)."""
+        with self.ins_lock:
+            return self.instances.get(ins_id)
+
     def get_instance(self, ins_id: int) -> Instance | None:
         with self.ins_lock:
             if ins_id in self.instances:
@@ -617,6 +623,19 @@ class InstanceManager(ThreadSafeSingleton):
                 if instance.job_name == job_name:
                     return True
             return False
+
+    def has_live_instance_by_job_name(self, job_name: str) -> bool:
+        """Check for a job_name that is managed and not yet DELETED.
+
+        A job_name maps to one logical instance. Matching only ACTIVE entries
+        would let a registration create a second instance while the first is
+        INITIAL/INACTIVE/PAUSED.
+        """
+        with self.ins_lock:
+            return any(
+                instance.job_name == job_name and instance.status != InsStatus.DELETED
+                for instance in self.instances.values()
+            )
 
     def has_active_instance_by_job_name(self, job_name: str) -> bool:
         """Check if active instance exists by job name"""
@@ -825,6 +844,14 @@ class InstanceManager(ThreadSafeSingleton):
             len(reachable_nms),
         )
         for node_mgr in reachable_nms:
+            if not node_mgr.supports(AgentCapability.STOP):
+                logger.warning(
+                    "Skip partial-loss stop for node manager %s:%s (instance %d): agent does not support stop",
+                    node_mgr.pod_ip,
+                    node_mgr.port,
+                    instance.id,
+                )
+                continue
             try:
                 NodeManagerApiClient.stop(node_mgr)
                 logger.error(

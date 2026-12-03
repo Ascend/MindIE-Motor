@@ -52,6 +52,22 @@ from examples.deployer.prestop.prestop import (  # noqa: E402
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_ft_runtime_store():
+    """Keep PAUSED-state tests independent from in-flight FT transactions.
+
+    ``InstanceManager`` consults the process-global FT runtime store for the
+    partial-loss policy. Other suites use the same instance id (1) and can leave
+    a transaction phase behind when xdist schedules them on the same worker.
+    """
+    from motor.controller.fault_tolerance.engine_recovery.runtime import get_ft_runtime_store
+
+    store = get_ft_runtime_store()
+    store.clear()
+    yield
+    store.clear()
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

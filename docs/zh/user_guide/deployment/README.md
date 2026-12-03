@@ -625,4 +625,6 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
   <tr><th align="left" colspan="3"><strong style="font-weight:700">调度器独立部署</strong></th></tr>
   <tr><td align="left" width="220">Coordinator 独立部署</td><td align="left"></td><td align="center" width="72"><a href="./standalone.md">链接</a></td></tr>
   <tr><td align="left" width="220">在 vLLM Ascend 镜像中启用 Coordinator</td><td align="left">使用预装的 Coordinator 路由推理请求</td><td align="center" width="72"><a href="./vllm_ascend_coordinator.md">链接</a></td></tr>
+  <tr><th align="left" colspan="3"><strong style="font-weight:700">三方引擎接入</strong></th></tr>
+  <tr><td align="left" width="220">Controller RAS 纳管</td><td align="left">引擎由客户自行拉起和组装，各节点 agent 向 Controller 注册，Controller 只提供 RAS 能力。</td><td align="center" width="72"><a href="./third_party_engine_integration.md">链接</a></td></tr>
 </table>

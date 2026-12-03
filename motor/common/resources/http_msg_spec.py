@@ -10,12 +10,14 @@
 
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from motor.common.logger import get_logger
 from motor.common.resources.dispatch import DispatchPlan
 from motor.common.resources.endpoint import Endpoint, EndpointStatus
 from motor.common.resources.instance import (
+    AgentCapability,
+    EXTERNAL_AGENT_CAPABILITIES,
     FtCapabilitySnapshot,
     InsStatus,
     Instance,
@@ -145,6 +147,195 @@ class ReregisterMsg(PodIdentity):
     endpoints: list[Endpoint] = Field(..., description="endpoints that managed by nm")
     nnodes: int = Field(default=1, description="PCP cross-node count, from engine_config")
     node_rank: int = Field(default=0, description="PCP node rank assigned by Controller")
+
+
+class AdoptDeviceInfo(BaseModel):
+    """Device ownership override accepted from an adopting agent.
+
+    ``device_id`` may be sent as a string or an integer. ``rank_id`` is
+    accepted for payload compatibility but is always recomputed by the
+    Controller from the endpoint id and the per-endpoint device count.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    device_id: str | int = Field(
+        ...,
+        description="NPU device id visible in the container; string or integer",
+    )
+    rank_id: str | int | None = Field(
+        default=None,
+        description="Optional and ignored; Controller recomputes global rank ids",
+    )
+
+
+class AdoptEndpointSpec(BaseModel):
+    """Minimal engine endpoint supplied when adopting a running instance.
+
+    The Controller rebuilds the runtime ``Endpoint`` (id, status, heartbeat
+    timestamp, workload). Clients only need ``ip`` and ``business_port``;
+    ``id`` is allocated by the Controller when omitted. ``device_infos`` is an
+    optional override for pods whose visible NPU ids are not contiguous.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: int | None = Field(
+        default=None,
+        ge=0,
+        description="Global endpoint id; Controller allocates one when omitted",
+    )
+    ip: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Optional business IP override; defaults to the request pod_ip",
+    )
+    business_port: str = Field(..., min_length=1, description="Engine HTTP business port")
+    bootstrap_port: int | None = Field(default=None, ge=1, le=65535, description="Native PD bootstrap port")
+    kv_events_port: int | None = Field(default=None, ge=1, le=65535, description="Engine KV events port")
+    kv_replay_port: int | None = Field(default=None, ge=1, le=65535, description="Engine KV replay port")
+    device_infos: list[AdoptDeviceInfo] | None = Field(
+        default=None,
+        description="Optional override; Controller constructs device ownership when omitted",
+    )
+    headless: bool | None = Field(
+        default=None,
+        description="Optional hint; Controller derives it from nnodes/node_rank",
+    )
+
+
+class AdoptInstanceMsg(BaseModel):
+    """Adopt an already-running instance for Controller RAS management.
+
+    Used by a third-party per-node agent. The Controller never sends a
+    StartCmd for an adopted instance. Native NodeManager re-registration keeps
+    using ``/controller/reregister``.
+    """
+
+    job_name: str = Field(..., min_length=1, description="Logical instance name (assembly key)")
+    instance_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Global instance id; Controller allocates one when omitted",
+    )
+    model_name: str = Field(..., min_length=1, description="Served model name")
+    engine_type: str = Field(default="vllm", description="vllm or sglang")
+    role: str = Field(..., description="prefill, decode, union or encode")
+    dispatch_capabilities: list[str] = Field(
+        default_factory=list,
+        description="Optional DispatchPlan values; empty means undeclared",
+    )
+    ft_capability: FtCapabilitySnapshot | None = Field(
+        default=None,
+        description="Optional engine FT capabilities; None means all false",
+    )
+
+    parallel_config: ParallelConfig
+    nnodes: int = Field(default=1, ge=1, description="Cross-node PCP node count; 1 for DP multi-pod")
+    enable_multi_endpoints: bool = Field(default=True, description="Multi-endpoint mode")
+
+    pod_ip: str = Field(..., min_length=1, description="Agent pod/node IP; heartbeat ip must match")
+    agent_port: str = Field(
+        ...,
+        validation_alias=AliasChoices("agent_port", "nm_port"),
+        description="Agent management port; accepts the legacy nm_port alias",
+    )
+    agent_type: str = Field(
+        default="external",
+        description="Adopt route accepts external only; declare callbacks via agent_capabilities",
+    )
+    agent_capabilities: list[AgentCapability] | None = Field(
+        default=None,
+        description="Callbacks this agent supports; None means status only",
+    )
+    node_rank: int = Field(default=0, ge=0, description="PCP group rank or pod index")
+    device_num: int = Field(default=0, ge=0, description="Visible NPU count on this node")
+
+    endpoints: list[AdoptEndpointSpec] = Field(
+        ...,
+        min_length=1,
+        description="Endpoints managed by this agent; ip + business_port is the minimum",
+    )
+
+    @model_validator(mode="after")
+    def validate_adopt_instance(self) -> "AdoptInstanceMsg":
+        """Reject role/engine/capability combinations the Controller cannot manage."""
+        try:
+            PDRole(self.role)
+        except ValueError as exc:
+            raise ValueError("role must be one of: prefill, decode, union, encode") from exc
+
+        self.engine_type = self.engine_type.strip().lower()
+        if self.engine_type not in ("vllm", "sglang"):
+            raise ValueError("engine_type must be vllm or sglang")
+        self.agent_type = self.agent_type.strip().lower()
+        if self.agent_type != "external":
+            raise ValueError("adopt_instance supports agent_type=external only; declare agent_capabilities explicitly")
+        if self.engine_type != "vllm":
+            raise ValueError("external agents currently support engine_type=vllm only")
+
+        dp_size = self.parallel_config.dp_size
+        if dp_size < 1:
+            raise ValueError("parallel_config.dp_size must be >= 1")
+        if self.parallel_config.world_size < 1 or self.parallel_config.local_world_size < 1:
+            raise ValueError("parallel_config.world_size and local_world_size must be >= 1")
+
+        endpoint_ids = [endpoint.id for endpoint in self.endpoints if endpoint.id is not None]
+        if len(endpoint_ids) != len(set(endpoint_ids)):
+            raise ValueError("endpoints[].id must be unique within one adopt request")
+        addresses = [(endpoint.ip or self.pod_ip, endpoint.business_port) for endpoint in self.endpoints]
+        if len(addresses) != len(set(addresses)):
+            raise ValueError("endpoints[].(ip, business_port) must be unique within one adopt request")
+
+        if self.nnodes > 1 and self.node_rank >= self.nnodes:
+            raise ValueError("node_rank must be less than nnodes when nnodes > 1")
+
+        if self.enable_multi_endpoints:
+            # A single-node DP group can never assemble more endpoints than dp_size.
+            # Cross-node PCP counts nodes instead of endpoints, so the bound does not apply.
+            if self.nnodes <= 1 and len(self.endpoints) > dp_size:
+                raise ValueError(f"endpoints count {len(self.endpoints)} exceeds parallel_config.dp_size {dp_size}")
+        else:
+            if len(self.endpoints) != 1 or self.endpoints[0].id != 0:
+                raise ValueError("enable_multi_endpoints=false requires exactly one endpoint with id=0")
+            if self.device_num <= 0:
+                raise ValueError("device_num is required when enable_multi_endpoints=false")
+
+        if self.agent_capabilities is None:
+            effective_capabilities = set(EXTERNAL_AGENT_CAPABILITIES)
+        else:
+            effective_capabilities = set(self.agent_capabilities)
+        if AgentCapability.ENGINE_FT in effective_capabilities:
+            if self.ft_capability is None or not self.ft_capability.enabled:
+                raise ValueError("engine_ft capability requires ft_capability.enabled=true")
+            if any(endpoint.id is None for endpoint in self.endpoints):
+                raise ValueError("endpoints[].id is required when engine_ft is declared")
+        return self
+
+
+class AdoptEndpointResult(BaseModel):
+    """Final endpoint id mapping returned to the adopting agent."""
+
+    id: int
+    ip: str
+    business_port: str
+
+
+class AdoptInstanceResponse(BaseModel):
+    """Adoption response: identity, assembly progress and heartbeat hints."""
+
+    result: int = 0
+    job_name: str
+    instance_id: int
+    state: str = Field(description="assembling, assembled, active, inactive or paused")
+    already_managed: bool = False
+    expected_nodes: int | None = None
+    registered_nodes: int = 0
+    expected_endpoints: int = 0
+    registered_endpoints: int = 0
+    endpoints: list[AdoptEndpointResult] = Field(default_factory=list)
+    heartbeat_interval_seconds: int = 3
+    heartbeat_timeout_seconds: int = 10
 
 
 class HeartbeatMsg(BaseModel):

@@ -18,6 +18,7 @@ from motor.common.alarm.enums import Category, Cleared
 from motor.common.alarm.precision_issue_alarm import PRECISION_ISSUE_ALARM_ID
 from motor.common.alarm.record import Record
 from motor.common.logger import get_logger
+from motor.common.resources import AgentCapability
 from motor.common.resources.instance import Instance, NodeManagerInfo
 from motor.controller.api_client import NodeManagerApiClient
 from motor.controller.api_client.coordinator_api_client import CoordinatorApiClient
@@ -70,6 +71,15 @@ def terminate_instance_for_recovery(
     stop = stop_member or NodeManagerApiClient.stop
     ok = True
     for node_mgr in members:
+        if not node_mgr.supports(AgentCapability.STOP):
+            logger.warning(
+                "Recovery: skip stop for node manager %s:%s (instance %s): agent does not declare stop",
+                node_mgr.pod_ip,
+                node_mgr.port,
+                instance_id,
+            )
+            ok = False
+            continue
         ok = stop(node_mgr) and ok
     return ok
 
