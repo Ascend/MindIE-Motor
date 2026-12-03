@@ -56,7 +56,10 @@
    >[!NOTE] 说明
    >上述Motor配置仅给出一种可行的模型切分示例，**用户可根据实际情况调整模型划分策略**，关注以下表中的参数即可，但必须满足以下公式的限制：
    >
-   >1个混部实例占用的NPU卡数 = single_hybrid_instance_pod_num（占用几个Pod，跨几机） × hybrid_pod_npu_num（每个Pod占用的NPU数）= data_parallel_size × tensor_parallel_size
+   > - **单个 混部 实例申请的 NPU 卡数** = `single_hybrid_instance_pod_num` × `hybrid_pod_npu_num`
+   > - **单个 混部 实例运行所需的 NPU 卡数** = `data_parallel_size` × `tensor_parallel_size` × `pipeline_parallel_size`
+   >
+   > 申请的 NPU 卡数必须大于或等于运行所需的 NPU 卡数。
 
    | 配置项 | 取值类型 | 取值范围 | 配置说明 |
    | --- | --- | --- | --- |
@@ -65,6 +68,7 @@
    | hybrid_pod_npu_num | int | ≥1，单 Pod 最大 16 卡 | 每个混部 Pod 使用的 NPU 卡数。 |
    | data_parallel_size | int | ≥1 | 数据并行（DP）数。 |
    | tensor_parallel_size | int | ≥1 | 张量并行（TP）数。 |
+   | pipeline_parallel_size | int | ≥1 | 流水线并行（PP）数。 |
 
    - 开启池化功能（可选）
 

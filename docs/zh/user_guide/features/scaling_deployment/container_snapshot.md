@@ -327,7 +327,11 @@ kubectl logs -n <namespace> <coordinator-pod> | grep "Added instance ID"
 
 1. 检查 `host_snapshot_image_path` 和 `mnt_mount_path` 的配置。
 2. 将 `host_snapshot_image_path` 修改为不会挂载到容器内的独立宿主机目录，确保两个路径不相同且不互为父子目录。
-3. 重新执行 `deploy.py` 启动服务。若遇到预检提示，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)。
+3. 重新执行 `deploy.py` 启动服务。
+
+   若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+
+   部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
 ### 更换模型或并行配置后仍加载旧快照
 

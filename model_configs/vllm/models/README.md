@@ -34,8 +34,12 @@ examples/deployer/config_tool/
       | d_pod_npu_num | int | ≥1，单 Pod 最大 16 卡 | 每个 D Pod 使用的 NPU 卡数。 |
       | data_parallel_size | int | ≥1 | 数据并行（DP）数 |
       | tensor_parallel_size | int | ≥1 | 张量并行（TP）数 |
+      | pipeline_parallel_size | int | ≥1 | 流水线并行（PP）数 |
 
-      1个P实例占用的NPU卡数 = single_p_instance_pod_num（占用几个pod，跨几机） × p_pod_npu_num （每个pod占用的NPU数）= data_parallel_size × tensor_parallel_size
+      - **单个 P 实例申请的 NPU 卡数** = `single_p_instance_pod_num` × `p_pod_npu_num`
+      - **单个 P 实例运行所需的 NPU 卡数** = `data_parallel_size` × `tensor_parallel_size` × `pipeline_parallel_size`
+
+      单个 D 实例运行所需的 NPU 卡数也按上述公式计算，公式中的参数取该 D 实例的配置值。每个 P 实例或 D 实例申请的 NPU 卡数，必须大于或等于该实例运行所需的 NPU 卡数。
 
 3. 生成的Motor配置仅支撑基础推理服务成功部署，**Motor特性调整（例如：主备倒换、KV 亲和性调度、服务限流）需要用户手动修改配置**。
 4. 当前不支持单容器PD分离和单容器PD混部的场景。

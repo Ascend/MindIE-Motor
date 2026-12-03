@@ -110,7 +110,9 @@ D2D权重加载特性通过user_config.json配置文件中的`engine_config`字�
    python3 deploy.py --config_dir .../../model_configs/vllm/models/...
    ```
 
-   若命令提示安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+   若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+
+   部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
    >[!NOTE] 说明
    >
@@ -126,7 +128,7 @@ D2D权重加载特性通过user_config.json配置文件中的`engine_config`字�
    python3 deploy.py --config_dir .../../model_configs/vllm/models/... --update_instance_num
    ```
 
-   若命令提示安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+   若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
 4. <a id="step004"></a>确认部署结果。
 

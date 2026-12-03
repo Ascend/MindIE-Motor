@@ -71,7 +71,11 @@
     python3 deploy.py --config_dir <第二套配置目录>
     ```
 
-    启动第二套服务时也会执行[部署前安全预检](README.md#deployment-security-precheck)。请在第二套配置中启用推理 TLS 和管理 API Key 认证。仅在隔离测试环境需要沿用现有配置时，可在启动命令末尾追加 `--skip-check`。
+    启动第二套服务时也会执行安全预检。
+
+    若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+
+    部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
 4. 确认两套都在，且名字不重叠。
 

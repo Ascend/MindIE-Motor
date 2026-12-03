@@ -353,7 +353,7 @@ PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/env.json文件进�
 
 ### 部署命令
 
-在 `examples/deployer` 目录下可按以下任一种方式启动服务。所有部署后端（含 RBG）在启动和 `--dry-run` 预览前均会执行[部署前安全预检](README.md#deployment-security-precheck)。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+在 `examples/deployer` 目录下可按以下任一种方式启动服务。所有部署后端（含 RBG）在启动和 `--dry-run` 预览前均会执行安全预检。
 
 - 方式一：指定配置目录（推荐）
 
@@ -385,6 +385,10 @@ PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/env.json文件进�
     --user_config_path ../../model_configs/vllm/pd_hybrid/user_config.json \
     --env_config_path ../../model_configs/vllm/pd_hybrid/env.json
   ```
+
+若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+
+部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
 >[!NOTE] 说明
 >若部署失败，可先卸载集群，排查并修改配置后重新部署。
@@ -488,7 +492,7 @@ PD混部扩缩容时仅修改user_config.json配置文件中motor_deploy_config�
 python3 deploy.py --config_dir ../../model_configs/vllm/pd_hybrid --update_instance_num
 ```
 
-若命令提示安全预检未通过，请参见[部署前安全预检](README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
 >[!NOTE] 说明
 >

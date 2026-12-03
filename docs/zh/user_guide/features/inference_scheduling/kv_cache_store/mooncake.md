@@ -127,7 +127,9 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
     python deploy.py --config_dir <配置目录>
     ```
 
-    若命令提示安全预检未通过，请参见[部署前安全预检](../../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+    若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+
+    部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
     >[!NOTE] 说明
     >`<配置目录>` 为已按上文完成 Mooncake 配置的 `user_config.json`、`env.json` 所在目录，请替换为实际路径。
@@ -257,7 +259,9 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
     python deploy.py --config_dir <配置目录>
     ```
 
-    若命令提示安全预检未通过，请参见[部署前安全预检](../../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+    若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+
+    部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
     >[!NOTE] 说明
     >`<配置目录>` 为已按上文完成 Mooncake 配置的 `user_config.json`、`env.json` 所在目录，请替换为实际路径。
@@ -340,7 +344,9 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
     python deploy.py --config_dir <配置目录>
     ```
 
-    若命令提示安全预检未通过，请参见[部署前安全预检](../../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+    若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+
+    部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
     >[!NOTE] 说明
     >`<配置目录>` 为已按上文完成 Mooncake 配置的 `user_config.json`、`env.json` 所在目录，请替换为实际路径。

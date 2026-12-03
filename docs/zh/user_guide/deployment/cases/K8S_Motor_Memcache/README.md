@@ -460,7 +460,9 @@ kubectl create ns mindie-motor
 python3 deploy.py --config_dir <user_config.json和env.json的文件放置目录>
 ```
 
-若启动时遇到安全预检提示，请参考[部署前安全预检](../../k8s/README.md#deployment-security-precheck)，了解如何完成安全配置，或在隔离测试环境中使用 `--skip-check`。
+若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+
+部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
 **5）验证服务**
 

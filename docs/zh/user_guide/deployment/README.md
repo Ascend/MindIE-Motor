@@ -212,7 +212,9 @@ vim ./config/env.json
     python3 deploy.py --config_dir ../config/
     ```
 
-    若启动时遇到安全预检提示，请参考[部署前安全预检](k8s/README.md#deployment-security-precheck)，了解如何完成安全配置，或在隔离测试环境中使用 `--skip-check`。
+    若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+
+    部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
 2. 使用以下命令查看服务状态。
 
@@ -359,7 +361,10 @@ vim ./config/env.json
      >[!NOTE] 说明
      >上述Motor配置仅给出一种可行的模型切分示例，**用户可根据实际情况调整模型划分策略**，关注以下表中参数即可，但必须满足以下公式的限制：
      >
-     > 1个P实例占用的NPU卡数 = single_p_instance_pod_num（占用几个pod，跨几机） × p_pod_npu_num （每个pod占用的NPU数）= data_parallel_size × tensor_parallel_size
+     > - **单个 P 实例申请的 NPU 卡数** = `single_p_instance_pod_num` × `p_pod_npu_num`
+     > - **单个 P 实例运行所需的 NPU 卡数** = `data_parallel_size` × `tensor_parallel_size` × `pipeline_parallel_size`
+     >
+     > 单个 D 实例运行所需的 NPU 卡数也按上述公式计算，公式中的参数取该 D 实例的配置值。每个 P 实例或 D 实例申请的 NPU 卡数，必须大于或等于该实例运行所需的 NPU 卡数。
 
       | 配置项 | 取值类型 | 取值范围 | 配置说明 |
       | --- | --- | --- | --- |
@@ -371,6 +376,7 @@ vim ./config/env.json
       | d_pod_npu_num | int | ≥1，单 Pod 最大 16 卡 | 每个 D Pod 使用的 NPU 卡数。 |
       | data_parallel_size | int | ≥1 | 数据并行（DP）数 |
       | tensor_parallel_size | int | ≥1 | 张量并行（TP）数 |
+      | pipeline_parallel_size | int | ≥1 | 流水线并行（PP）数 |
 
 4. <a id="step0003"></a>同步启动脚本配置。
 
@@ -538,7 +544,9 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
     python3 deploy.py --config_dir ../../model_configs/sglang/models/deepseek_v4_flash_0731/A3
     ```
 
-    若启动时遇到安全预检提示，请参考[部署前安全预检](k8s/README.md#deployment-security-precheck)，了解如何完成安全配置，或在隔离测试环境中使用 `--skip-check`。
+    若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+
+    部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
 3. 查看状态
 
