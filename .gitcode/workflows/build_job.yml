@@ -1,4 +1,4 @@
-name: UT Job
+name: PR-Build Job
 
 on:
   workflow_call:
@@ -15,7 +15,7 @@ on:
 
 jobs:
   JOB_Compile:
-    name: Test
+    name: Compile
     select: selected_by_default
     needs: [ ]
     runs-on: [ self-hosted, default, x86, cpu=32 ]
