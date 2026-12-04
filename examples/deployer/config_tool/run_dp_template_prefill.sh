@@ -34,9 +34,9 @@ vllm serve /root/.cache/modelscope/hub/models/vllm-ascend/DeepSeek-V4-Flash-w8a8
     --max-num-batched-tokens 8192 \
     --max-num-seqs 16 \
     --no-disable-hybrid-kv-cache-manager \
-    --model-loader-extra-config='{"enable_multithread_load": "true", "num_threads": 128}' \
+    --model-loader-extra-config='{"enable_multithread_load": true, "num_threads": 128}' \
     --no-enable-prefix-caching \
-    --safetensors-load-strategy 'prefetch' \
+    --safetensors-load-strategy 'lazy' \
     --speculative-config '{"num_speculative_tokens": 1,"method": "mtp","enforce_eager": true}' \
     --trust-remote-code \
     --block-size 128 \

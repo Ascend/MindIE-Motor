@@ -36,10 +36,10 @@ vllm serve /root/.cache/modelscope/hub/models/vllm-ascend/DeepSeek-V4-Flash-w8a8
     --block-size 128 \
     --no-disable-hybrid-kv-cache-manager \
     --no-enable-prefix-caching \
-    --safetensors-load-strategy 'prefetch' \
+    --safetensors-load-strategy 'lazy' \
     --trust-remote-code \
     --tokenizer-mode deepseek_v4 \
-    --model-loader-extra-config='{"enable_multithread_load": "true", "num_threads": 128}' \
+    --model-loader-extra-config='{"enable_multithread_load": true, "num_threads": 128}' \
     --tool-call-parser deepseek_v4 \
     --enable-auto-tool-choice \
     --reasoning-parser deepseek_v4 \

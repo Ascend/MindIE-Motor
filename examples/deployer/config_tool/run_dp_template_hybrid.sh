@@ -21,8 +21,8 @@ vllm serve /root/.cache/modelscope/hub/models/vllm-ascend/DeepSeek-V4-Flash-w8a8
     --tool-call-parser deepseek_v4 \
     --enable-auto-tool-choice \
     --reasoning-parser deepseek_v4 \
-    --safetensors-load-strategy 'prefetch' \
-    --model-loader-extra-config='{"enable_multithread_load": "true", "num_threads": 128}' \
+    --safetensors-load-strategy 'lazy' \
+    --model-loader-extra-config='{"enable_multithread_load": true, "num_threads": 128}' \
     --quantization ascend \
     --port 8900 \
     --block-size 128 \
