@@ -64,7 +64,7 @@ spec:
 | fault-scheduling  | force  | 由Volcano强制删除原Pod。  |
 | fault-scheduling  | external-force | Volcano只将故障原因写入Pod annotation，由Infer Operator等外部组件感知故障并强制删除原Pod，适用于由Infer Operator负责实例级重调度的场景。 |
 | fault-scheduling  | external-grace | Volcano只将故障原因写入Pod annotation，由 Infer Operator 等外部组件发起删除，Kubernetes 为原 Pod 的容器留出退出时间。    |
-| fault-scheduling  | external-force-pod-failed | Volcano只标注故障，由Infer Operator等外部组件处理；仅在业务面故障，即Pod内进程非零退出时强制删除原Pod，硬件故障时不删除故障节点上的Pod。Motor在Controller和引擎侧DP故障恢复开关同时开启时，会为对应推理Pod生成该值，并同时配置`pod-rescheduling: on`。 |
+| fault-scheduling  | external-force-pod-failed | Volcano只标注故障，由Infer Operator等外部组件处理；仅在业务面故障，即Pod内进程非零退出时强制删除原Pod，硬件故障时不删除故障节点上的Pod。配置`fault-scheduling`为`external-force-pod-failed`时，若要实现重调度，必须同时配置`pod-rescheduling: "on"`。当Controller和对应角色的引擎均已开启容错时，启用DP缩容或快速恢复会将该角色的`fault-scheduling`设为`external-force-pod-failed`。启用DP缩容时，还会设置`pod-rescheduling: on`。 |
 | fault-scheduling  | `off`、未配置或其他值 | 不启用MindCluster断点续训故障处理，K8s工作负载自身的重试机制仍可能生效。 |
 | fault-retry-times | 大于0的整数  | 业务面故障允许无条件重试的次数。使用该能力要求进程发生业务面故障时以非零状态退出；未配置或配置为0时，不启用业务面故障无条件重试。Motor模板默认值为10000。 |
 
@@ -74,7 +74,7 @@ spec:
 kubectl get pod -n <namespace> -L fault-scheduling,fault-retry-times,pod-rescheduling
 ```
 
-默认模板中，推理 Pod 的 `fault-scheduling` 为 `grace`，`fault-retry-times` 为 `10000`。当 Controller 和对应角色的引擎均已开启容错时，启用 DP 缩容或快速恢复会将该角色的 `fault-scheduling` 设为 `external-force-pod-failed`。启用 DP 缩容时，还会设置 `pod-rescheduling: on`。Controller、Coordinator 等非推理 Pod 无需配置这些标签。
+默认模板中，推理 Pod 的 `fault-scheduling` 为 `grace`，`fault-retry-times` 为 `10000`。配置 `fault-scheduling` 为 `external-force-pod-failed` 时，若要实现重调度，必须同时配置 `pod-rescheduling: "on"`。当 Controller 和对应角色的引擎均已开启容错时，启用 DP 缩容或快速恢复会将该角色的 `fault-scheduling` 设为 `external-force-pod-failed`。启用 DP 缩容时，还会设置 `pod-rescheduling: on`。Controller、Coordinator 等非推理 Pod 无需配置这些标签。
 
 引擎故障持续无法恢复时，`fault_tolerance_config.container_restart_managed` 决定 NodeManager 是否退出；NodeManager 退出后，由外部调度器接手恢复；其默认值为`null`，在K8s Pod内自动解析为开启，通常无需显式配置。若配置为`false`，Motor会保留NodeManager进程，实例重调度兜底不会由该异常路径触发。
 
@@ -130,13 +130,14 @@ kubectl get pod -n <namespace> -L fault-scheduling,fault-retry-times,pod-resched
 可能存在以下原因：
 
 - 推理Pod未配置`fault-scheduling`或`fault-retry-times`，或者标签值不受当前MindCluster版本支持。
+- `fault-scheduling`为`external-force-pod-failed`，但未配置`pod-rescheduling: "on"`。该策略只标注业务面故障，不执行重调度。
 - Infer Operator、Volcano、ClusterD或Ascend Device Plugin异常。
 - 工作负载的重调度次数已经耗尽。
 - 使用Docker only方式部署，没有可执行实例重调度的集群调度器。
 
 **解决步骤**
 
-1. 检查推理Pod上的`fault-scheduling`和`fault-retry-times`标签。
+1. 检查推理Pod上的`fault-scheduling`、`fault-retry-times`和`pod-rescheduling`标签。`fault-scheduling`为`external-force-pod-failed`时，确认`pod-rescheduling`为`"on"`。
 2. 检查Infer Operator、Volcano、ClusterD和Ascend Device Plugin的Pod状态及日志。
 3. 查看推理工作负载和Pod事件，确认是否存在重试次数耗尽或调度失败信息。
 4. 确认使用的是K8s部署方式。
@@ -170,7 +171,7 @@ MindCluster已经创建新Pod，但Pod长时间处于`Pending`状态。
 
 **原因分析**
 
-如果部署使用的 `infer_service_template.yaml` 中，目标角色的 Pod 模板缺少 `fault-scheduling` 或 `fault-retry-times`，或者标签值未正确配置，整实例重调度可能无法触发。
+如果部署使用的 `infer_service_template.yaml` 中，目标角色的 Pod 模板缺少 `fault-scheduling` 或 `fault-retry-times`，或者标签值未正确配置，整实例重调度可能无法触发。`fault-scheduling`为`external-force-pod-failed`时，未配置`pod-rescheduling: "on"`同样不会重调度。
 
 **解决步骤**
 
