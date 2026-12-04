@@ -154,6 +154,9 @@ python3 docker_deploy.py --config_dir /home/examples/config \
 | --pod-ip | 当前服务器的IP地址。<br>可执行`ip -4 route get <IP>`命令查看，`src`字段后面是`--pod-ip`值。 |
 | --nic-name | 当前服务器对应`--pod-ip`的网卡名。<br>可执行`ip -4 route get <IP>`命令查看，`dev`字段后面是`--nic-name`值。 |
 
+>[!NOTE] 说明
+>启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请在终端执行 `Ctrl+C` 停止该服务后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../troubleshooting_guide.md)。
+
 ## 推理验证
 
 在本机发送如下推理请求，即可进行推理验证：

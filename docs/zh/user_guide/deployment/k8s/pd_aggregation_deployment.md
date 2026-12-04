@@ -391,7 +391,7 @@ PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/env.json文件进�
 部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
 >[!NOTE] 说明
->若部署失败，可先卸载集群，排查并修改配置后重新部署。
+>启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请先参考[卸载](#卸载)章节，卸载集群后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../troubleshooting_guide.md)。
 
 ### 查看集群状态与日志
 

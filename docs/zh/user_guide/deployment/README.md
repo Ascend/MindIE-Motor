@@ -135,7 +135,10 @@ vim ./config/env.json
     python3 deploy.py --config_dir ../config/
     ```
 
-    若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+    >[!NOTE] 说明
+    >
+    >- 启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请先参考[步骤 5](#vllmstep0005)，卸载集群后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](./troubleshooting_guide.md)。
+    >- 若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
     部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
@@ -188,7 +191,7 @@ vim ./config/env.json
 
     - 返回流式JSON：推理正常。更多接口请参考[业务接口](../api/service_interfaces.md)。
 
-5. 使用以下命令终止服务。
+5. <a id="vllmstep0005"></a>使用以下命令终止服务。
 
     ```bash
     # 卸载服务：<namespace>与上文job_id一致，默认为mindie-motor
@@ -352,7 +355,11 @@ vim ./config/env.json
     ...
     ```
 
-2. 执行服务启动命令
+    >[!NOTE] 说明
+    >
+    >启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请先参考[终止服务与重复部署](#终止服务与重复部署)，卸载集群后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](./troubleshooting_guide.md)。
+
+2. 执行服务启动命令。
 
     请参照以下规则**修改上述启动指令**，**在不同服务器的宿主机执行服务启动命令**。
 
@@ -430,7 +437,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
 
 从 MindIE Motor 仓库获取本示例的配置文件：
 
-1. 克隆仓库并进入仓库根目录：
+1. 克隆仓库并进入仓库根目录。
 
     ```bash
     git clone https://gitcode.com/Ascend/MindIE-Motor.git
@@ -455,11 +462,11 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
 
 以下操作均在 Kubernetes 集群的 master 节点执行。
 
-1. 获取启动脚本
+1. 获取启动脚本。
 
     克隆仓库时已包含启动脚本，直接使用即可。脚本位于 `MindIE-Motor/examples/deployer`。
 
-2. 启动服务
+2. 启动服务。
 
     ```bash
     # namespace 须与 user_config.json 中的 job_id 一致
@@ -470,11 +477,14 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
     python3 deploy.py --config_dir ../../model_configs/sglang/models/deepseek_v4_flash_0731/A3
     ```
 
-    若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+    >[!NOTE] 说明
+    >
+    >- 启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请先参考[步骤 6](#slgstep0006)，卸载集群后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](./troubleshooting_guide.md)。
+    >- 若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
     部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
-3. 查看状态
+3. 查看状态。
 
     ```bash
     kubectl get pods -n mindie-motor-sglang -o wide
@@ -489,7 +499,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
     | sglang-d*                  | Decode 实例         |
     | mindie-motor-kv-conductor-*             | KV 亲和调度（未开启则不会出现） |
 
-4. 查看日志
+4. 查看日志。
 
     ```bash
     # 在 examples/deployer 目录下
@@ -499,7 +509,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
     bash show_log.sh
     ```
 
-5. 验证服务
+5. 验证服务。
 
     启用推理 TLS 时，请按[HTTPS 验证方式](k8s/README.md#verify-inference-tls)使用 HTTPS 地址和 `curl --cacert`。以下 HTTP 示例适用于推理 TLS 关闭的隔离测试环境。
 
@@ -523,7 +533,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
 
     返回流式 JSON：推理正常。更多接口见[业务接口](../api/service_interfaces.md)。
 
-6. 终止服务
+6. <a id="slgstep0006"></a>终止服务。
 
     ```bash
     # 在 examples/deployer 目录执行，命名空间与 job_id 一致

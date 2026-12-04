@@ -95,11 +95,11 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
 
 以下部署与验证命令在 Kubernetes 集群的 master 节点执行；组件写入的日志、诊断文件和缓存需到对应组件所在节点查看。
 
-1. 获取启动脚本
+1. 获取启动脚本。
 
    克隆仓库时已包含启动脚本，直接使用即可。脚本位于 `MindIE-Motor/examples/deployer`。
 
-2. 启动服务
+2. 启动服务。
 
    ```bash
    # namespace 须与 user_config.json 中的 job_id 一致
@@ -112,13 +112,15 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
    python3 deploy.py --config_dir ../../model_configs/sglang/models/deepseek_v4_flash_0731/A3
    ```
 
-   所有部署后端（含 RBG）在启动和 `--dry-run` 预览前均会执行安全预检。
-
-   若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+   >[!NOTE] 说明
+   >
+   >- 启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请先参考[步骤 6](#step0006)，卸载集群后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../troubleshooting_guide.md)。
+   >- 所有部署后端（含 RBG）在启动和 `--dry-run` 预览前均会执行安全预检。
+   >- 若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](./README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
    部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
-3. 查看状态
+3. 查看状态。
 
    ```bash
    kubectl get pods -n mindie-motor-sglang -o wide
@@ -147,7 +149,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
    | `sglang-d*`                  | Decode 实例         |
    | `mindie-motor-kv-conductor-*`             | KV 亲和调度（未开启则不会出现） |
 
-4. 查看日志
+4. 查看日志。
 
    **查看容器输出**
 
@@ -193,7 +195,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
 
    返回流式 JSON：推理正常。更多接口见[业务接口](../../api/service_interfaces.md)。
 
-6. 终止服务
+6. <a id="step0006"></a>终止服务。
 
    ```bash
    # 在 examples/deployer 目录执行，命名空间与 job_id 一致
