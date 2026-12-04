@@ -239,6 +239,8 @@ def test_default_config_initialization():
     assert config.api_config.coordinator_api_infer_port == 1025
     assert config.api_config.coordinator_api_mgmt_port == 1026
     assert config.render_config.enable_token_only_decode is False
+    assert config.render_config.backend == "rust"
+    assert config.render_config.launch_args == {}
     assert config.token_obfuscation_config.enable is False
     assert config.token_obfuscation_config.vocab_size == 0
     assert config.token_obfuscation_config.seed_content == ""
@@ -249,6 +251,7 @@ def test_token_obfuscation_requires_vocab_size_or_model_dir() -> None:
     """Unset vocab_size is read from config.json; without a model directory it must be given."""
     config = CoordinatorConfig()
     config.render_config.enable = True
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.enable = True
     config.token_obfuscation_config.seed_content = "seed"
@@ -261,6 +264,7 @@ def test_token_obfuscation_requires_vocab_size_or_model_dir() -> None:
 def test_token_obfuscation_vocab_size_optional_with_model_dir() -> None:
     config = CoordinatorConfig()
     config.render_config.enable = True
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.enable = True
     config.token_obfuscation_config.seed_content = "seed"
@@ -273,6 +277,7 @@ def test_token_obfuscation_vocab_size_optional_with_model_dir() -> None:
 def test_token_obfuscation_vocab_size_rejects_multiple_model_dirs() -> None:
     config = CoordinatorConfig()
     config.render_config.enable = True
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.enable = True
     config.token_obfuscation_config.seed_content = "seed"
@@ -290,6 +295,7 @@ def test_token_obfuscation_requires_explicit_white_list() -> None:
     """The white list is model-specific, so it must not be preset in code."""
     config = CoordinatorConfig()
     config.render_config.enable = True
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.enable = True
     config.token_obfuscation_config.seed_content = "seed"
@@ -305,6 +311,7 @@ def test_token_obfuscation_requires_explicit_white_list() -> None:
 def test_token_obfuscation_rejects_white_list_out_of_vocab() -> None:
     config = CoordinatorConfig()
     config.render_config.enable = True
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.enable = True
     config.token_obfuscation_config.seed_content = "seed"
@@ -319,6 +326,7 @@ def test_token_obfuscation_rejects_white_list_out_of_vocab() -> None:
 
 def test_token_obfuscation_requires_render() -> None:
     config = CoordinatorConfig()
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.enable = True
 
@@ -341,6 +349,7 @@ def test_obfuscation_requires_token_only_decode(image_obfuscation: bool) -> None
 def test_token_obfuscation_requires_explicit_seed() -> None:
     config = CoordinatorConfig()
     config.render_config.enable = True
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.enable = True
 
@@ -361,6 +370,7 @@ def test_image_obfuscation_requires_render() -> None:
     """Image permutation runs on the Render payload, so Render must be enabled."""
     config = CoordinatorConfig()
     config.token_obfuscation_config.enable = True
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.image_config.enable = True
 
@@ -373,6 +383,7 @@ def test_image_obfuscation_requires_explicit_seed() -> None:
     config = CoordinatorConfig()
     config.render_config.enable = True
     config.token_obfuscation_config.enable = True
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.image_config.enable = True
 
@@ -385,6 +396,7 @@ def test_image_obfuscation_requires_geometry_or_model_dir() -> None:
     config = CoordinatorConfig()
     config.render_config.enable = True
     config.token_obfuscation_config.enable = True
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.seed_content = "seed"
     config.token_obfuscation_config.image_config.enable = True
@@ -398,6 +410,7 @@ def test_image_obfuscation_geometry_optional_with_model_dir() -> None:
     config = CoordinatorConfig()
     config.render_config.enable = True
     config.token_obfuscation_config.enable = True
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.seed_content = "seed"
     config.token_obfuscation_config.vocab_size = 151936
@@ -412,6 +425,7 @@ def test_image_obfuscation_model_path_makes_geometry_optional() -> None:
     config = CoordinatorConfig()
     config.render_config.enable = True
     config.token_obfuscation_config.enable = True
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.seed_content = "seed"
     config.token_obfuscation_config.vocab_size = 151936
@@ -427,6 +441,7 @@ def test_image_obfuscation_explicit_geometry_wins_over_model_dir() -> None:
     config = CoordinatorConfig()
     config.render_config.enable = True
     config.token_obfuscation_config.enable = True
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.seed_content = "seed"
     config.token_obfuscation_config.vocab_size = 151936
@@ -446,6 +461,7 @@ def test_image_obfuscation_rejects_inverted_edge_range() -> None:
     config = CoordinatorConfig()
     config.render_config.enable = True
     config.token_obfuscation_config.enable = True
+    config.render_config.backend = "python"
     config.render_config.enable_token_only_decode = True
     config.token_obfuscation_config.seed_content = "seed"
     config.token_obfuscation_config.vocab_size = 151936
@@ -1719,6 +1735,7 @@ def test_render_config_reuses_engine_model_metadata_without_kv_events(_temp_json
             "render_config": {
                 "enable": True,
                 "enable_token_only_decode": True,
+                "backend": "python",
                 "endpoint": {"host": "127.0.0.1", "port": 8200},
                 "timeout_ms": 1500,
                 "image_name": "vllm-render-cpu:test",
@@ -2147,20 +2164,47 @@ def test_kv_metrics_auto_enabled_with_scrape_target(monkeypatch):
 
 @pytest.mark.parametrize("wrapped", [True, False])
 def test_render_local_model_fields_roundtrip(tmp_path, wrapped):
-    render = {"enable": True, "model": str(tmp_path), "served_model_name": ["qwen", "alias"]}
+    render = {"enable": True, "launch_args": {"model": str(tmp_path), "served_model_name": ["qwen", "alias"]}}
     data = {"render_config": render}
     if wrapped:
         data = {"motor_coordinator_config": data}
     path = tmp_path / "config.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     config = CoordinatorConfig.from_json(str(path))
-    assert config.render_config.model == str(tmp_path)
-    assert config.to_dict()["render_config"]["served_model_name"] == ["qwen", "alias"]
+    assert config.render_config.launch_args["model"] == str(tmp_path)
+    assert config.to_dict()["render_config"]["launch_args"]["served_model_name"] == ["qwen", "alias"]
 
 
 @pytest.mark.parametrize(("field", "value"), [("model", []), ("served_model_name", [1])])
-def test_render_rejects_invalid_local_model_fields(field, value):
+def test_render_preserves_model_launch_args_without_interpreting(field, value):
     config = CoordinatorConfig()
-    setattr(config.render_config, field, value)
-    with pytest.raises(ValueError, match=f"render_config.{field}"):
+    config.render_config.launch_args = {field: value}
+    config.validate_config()
+    assert config.render_config.launch_args == {field: value}
+
+
+@pytest.mark.parametrize("backend", ["rust", "python"])
+def test_render_backend_roundtrip(tmp_path, backend):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"render_config": {"enable": True, "backend": backend}}), encoding="utf-8")
+    config = CoordinatorConfig.from_json(str(path))
+    assert config.render_config.backend == backend
+    assert config.to_dict()["render_config"]["backend"] == backend
+
+
+@pytest.mark.parametrize("backend", ["other", None, True, []])
+def test_render_rejects_invalid_backend(backend):
+    config = CoordinatorConfig()
+    config.render_config.backend = backend
+    with pytest.raises(ValueError, match="render_config.backend"):
         config.validate_config()
+
+
+def test_rust_render_rejects_token_only_decode():
+    config = CoordinatorConfig()
+    config.render_config.enable = True
+    config.render_config.enable_token_only_decode = True
+    with pytest.raises(ValueError, match="Rust Render has no Derender"):
+        config.validate_config()
+    config.render_config.backend = "python"
+    config.validate_config()

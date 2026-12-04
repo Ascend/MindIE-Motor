@@ -358,6 +358,7 @@ write_render_launcher() {
   cat >"$launcher" <<'PY'
 #!/usr/bin/env python3
 """Start vLLM Render in this process, using the same argv as the Motor deployer."""
+import importlib.util
 import json
 import os
 import sys
@@ -383,10 +384,26 @@ LAUNCHER = "from vllm.entrypoints.cli.main import main; main()"
 MANAGED = {
     "disable_access_log_for_endpoints",
     "host",
-    "model",
     "model_tag",
     "port",
-    "served_model_name",
+}
+COMMON_ARGS = {
+    "model", "served_model_name",
+    "chat_template", "chat_template_content_format", "default_chat_template_kwargs",
+    "tokenizer", "tokenizer_mode", "tokenizer_revision", "revision", "hf_config_path",
+    "max_model_len", "max_logprobs", "tool_call_parser", "reasoning_parser",
+    "language_model_only", "dtype", "limit_mm_per_prompt", "mm_processor_kwargs",
+    "trust_request_chat_template", "exclude_tools_when_tool_choice_none", "lora_modules",
+    "skip_tokenizer_init",
+}
+BACKEND_ARGS = {
+    "rust": COMMON_ARGS | {"reasoning_effort_map", "tool_strict_level"},
+    "python": COMMON_ARGS | {
+        "hf_overrides",
+        "renderer_num_workers", "enable_auto_tool_choice", "trust_remote_code",
+        "allowed_media_domains", "allowed_local_media_path", "mm_processor_cache_gb",
+        "disable_mm_preprocessor_cache",
+    },
 }
 
 
@@ -404,16 +421,15 @@ def coordinator_section(config):
     return config
 
 
-def resolve_model(config):
-    render = coordinator_section(config).get("render_config") or {}
-    model = render.get("model")
-    served = render.get("served_model_name")
+def resolve_model(launch_args):
+    model = launch_args.pop("model", None)
+    served = launch_args.pop("served_model_name", None)
     if not isinstance(model, str) or not os.path.isdir(model):
-        fail("render_config.model must be an accessible local directory")
+        fail("render_config.launch_args.model must be an accessible local directory")
     if isinstance(served, str) and served.strip():
         served = [served]
     if not (isinstance(served, list) and served and all(isinstance(item, str) and item.strip() for item in served)):
-        fail("render_config.served_model_name must be a non-empty string or list of strings")
+        fail("render_config.launch_args.served_model_name must be a non-empty string or list of strings")
     return model, served
 
 
@@ -492,11 +508,38 @@ def main():
     configured = render.get("launch_args", {})
     if not isinstance(configured, dict):
         fail("render_config.launch_args must be an object")
-    launch_args = {"renderer_num_workers": 4, **configured}
+    backend = render.get("backend", "rust")
+    if backend not in ("rust", "python"):
+        fail("render_config.backend must be 'rust' or 'python'")
+    serialize(configured)
+    configured = {str(name).strip().lstrip("-").replace("-", "_").lower(): value for name, value in configured.items()}
+    unsupported = set(configured) - BACKEND_ARGS[backend]
+    if unsupported:
+        fail(f"render_config.launch_args unsupported for backend='{backend}': " + ", ".join(sorted(unsupported)))
+    model, served = resolve_model(configured)
+    if backend == "rust":
+        if render.get("enable_token_only_decode"):
+            fail("Rust Render has no Derender; enable_token_only_decode=true requires backend='python'")
+        spec = importlib.util.find_spec("vllm")
+        binary = "vllm-rs"
+        if spec and spec.origin:
+            candidate = os.path.join(os.path.dirname(spec.origin), "vllm-rs")
+            if os.path.isfile(candidate):
+                binary = candidate
+        argv = [
+            binary, "render", model, "--served-model-name", *served,
+            "--host", bind_host, "--port", str(port), *serialize(configured),
+        ]
+        os.environ.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "OMP_NUM_THREADS": "4"})
+        os.execvp(argv[0], argv)
+        return
+    launch_args = {
+        "renderer_num_workers": 4,
+        **{str(name).strip().lstrip("-").replace("-", "_").lower(): value for name, value in configured.items()},
+    }
     workers = launch_args.get("renderer_num_workers")
     if not isinstance(workers, int) or isinstance(workers, bool) or workers <= 0:
         fail("render_config.launch_args.renderer_num_workers must be a positive integer")
-    model, served = resolve_model(config)
     hf_overrides = launch_args.get("hf_overrides", {})
     if isinstance(hf_overrides, dict):
         launch_args["hf_overrides"] = {"quantization_config": None, **hf_overrides}

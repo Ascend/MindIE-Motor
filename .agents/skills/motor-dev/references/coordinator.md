@@ -46,16 +46,36 @@ validation errors are returned directly, and Render health does not gate Coordin
 Deployer configuration and process generation are self-contained in `examples/deployer/lib/generator/render.py`;
 copying examples to a deployment host requires no Motor installation. Motor owns its separate local configuration
 in `motor/config/coordinator.py`; `examples/deployer/coordinator-only.sh` retains its embedded local Render launcher.
-Complete deployments inherit compatible engine arguments; coordinator-only requires explicit `render_config.model`
-and `served_model_name`, ignoring engine sections. Adapters own images, mounts, lifecycle and address policy:
+Complete deployments inherit compatible engine arguments. Model inputs live in `render_config.launch_args`:
+`model` overrides the Render directory and is emitted as a positional argument; `served_model_name` must match
+engine names in complete deployments. Coordinator-only requires both explicitly, ignoring engine sections.
+Coordinator config preserves the launch-argument dictionary; model validation belongs to the deployment launcher.
+Adapters own images, mounts, lifecycle and address policy:
 K8s uses loopback endpoints with wildcard listeners for probes, Docker permits remote endpoints, standalone binds loopback.
-Explicit launch arguments override inherited values; defaults remain four workers and `hf_overrides.quantization_config=null`.
+`render_config.backend` defaults to `rust` (`vllm-rs render`); `python` selects `vllm launch render`.
+Explicit launch arguments override inherited values. Command generation checks a backend-specific argument allowlist;
+only supported engine arguments are inherited. The Python backend defaults to four workers and
+`hf_overrides.quantization_config=null`; Rust rejects `hf_overrides` and worker arguments and needs no Python CPU bootstrap or Ascend driver mount.
+Rust has no independent Derender: enabled Render plus `enable_token_only_decode=true` requires `backend=python`.
+Rust startup checks for `vllm-rs` beside the current Python environment's `vllm/__init__.py`, then falls back
+to the original PATH command. Discovery runs in the target runtime using package metadata without importing vLLM.
+No extra binary-path configuration or automatic backend switch is introduced.
+The standalone launcher uses the same argument contract, covered by deployment tests.
+Generate request construction omits null numeric sampling defaults from older Rust Render; explicit numbers and
+nullable fields such as seed/logprobs are preserved, with no backend/version branch.
 
 Normal text Chat/Completion requests use Render token ids for PD Prefill. With
 `render_config.enable_token_only_decode=false`, streaming and non-streaming requests both use native OpenAI Decode;
 with the option set to `true`, both use token-only Decode plus Derender. Completion multi-prompt runs one Prefill and
 Decode per prompt, then merges choices and usage. Union follows the same per-prompt rule. Data obfuscation requires
 token-only Decode.
+Messages registers Render only (no Derender payload contract). Text/thinking/tool-use and text tool-result
+requests reuse successful Render tokens via native `/v1/messages` Decode, regardless of `enable_token_only_decode`.
+KV handoff/metaserver parameters are constructed before `prompt_token_ids` is injected. Media, including images
+nested inside tool results, and locally tokenized requests stay on native preprocessing. Messages does not create
+Derender sessions; dispatch rejects both token and image obfuscation for this API. Prefill cache counts from native
+Messages or Generate are merged into Anthropic usage (including streaming message_start/message_delta), adjusting
+input_tokens to exclude cached tokens; absent Prefill counts preserve Decode usage. OpenAI fields are not injected.
 Unified PD topologies and PDHybrid materialize these decisions in an attempt-scoped `RenderAttemptPlan`. The immutable
 plan owns the selected mode, ordered original/replay Render tokens, per-prompt engine IDs, and protected
 fallback flag; topology code owns only Handoff, Trigger, Bootstrap, or single-engine coordination timing. Native-full

@@ -9,6 +9,7 @@
 # See the Mulan PSL v2 for more details.
 
 import json
+import os
 import runpy
 import sys
 from pathlib import Path
@@ -24,8 +25,10 @@ from lib.generator.infer_service import (
     get_infer_role,
 )
 from lib.generator.render import (
+    ASCEND_DRIVER_PATH,
     ASCEND_DRIVER_VOLUME_NAME,
     RENDER_CONTAINER_NAME,
+    RUST_RENDER_LAUNCHER,
     build_docker_render_run_argv,
     build_render_exec_argv,
     configure_render_sidecar,
@@ -73,6 +76,7 @@ def _user_config(use_cpu_image=True):
         C.MOTOR_COORDINATOR_CONFIG: {
             C.RENDER_CONFIG: {
                 "enable": True,
+                "backend": "python",
                 "endpoint": {"host": "127.0.0.1", "port": 8110},
                 **({C.IMAGE_NAME: "vllm-render-cpu:test"} if use_cpu_image else {}),
             }
@@ -103,6 +107,121 @@ def _render_container(pod_spec):
 def _render_arg(container, name):
     index = container["args"].index(name)
     return container["args"][index + 1]
+
+
+@pytest.mark.parametrize("dedicated_image,backend", [(True, None), (False, "rust")])
+def test_rust_render_launch_is_consistent_across_deployment_modes(dedicated_image, backend):
+    config = _user_config(dedicated_image)
+    render = config[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG]
+    render.pop("backend")
+    if backend is not None:
+        render["backend"] = backend
+    for section in (C.MOTOR_ENGINE_PREFILL_CONFIG, C.MOTOR_ENGINE_DECODE_CONFIG):
+        config[section][C.ENGINE_CONFIG].update(
+            {"trust_remote_code": True, "enable_auto_tool_choice": True, "dtype": "bfloat16"}
+        )
+    render["launch_args"] = {
+        "model": "/mnt/render/qwen",
+        "served-model-name": "qwen",
+        "max_model_len": 4096,
+        "default_chat_template_kwargs": {"enable_thinking": False},
+    }
+    pod = _pod_spec(stale_sidecar=True)
+    configure_render_sidecar(pod, config)
+    container = _render_container(pod)
+    assert container["command"] == ["python3", "-c"]
+    assert container["args"][:3] == [RUST_RENDER_LAUNCHER, "render", "/mnt/render/qwen"]
+    assert _render_arg(container, "--max-model-len") == "4096"
+    assert _render_arg(container, "--dtype") == "bfloat16"
+    assert json.loads(_render_arg(container, "--default-chat-template-kwargs")) == {"enable_thinking": False}
+    assert not {
+        "--renderer-num-workers",
+        "--trust-remote-code",
+        "--enable-auto-tool-choice",
+        "--disable-access-log-for-endpoints",
+        "--hf-overrides",
+    }.intersection(container["args"])
+    env = {item[C.NAME]: item[C.VALUE] for item in container[C.ENV]}
+    assert {"VLLM_MLA_DISABLE", "VLLM_PLUGINS"}.isdisjoint(env)
+    assert ASCEND_DRIVER_VOLUME_NAME not in {item[C.NAME] for item in pod[C.VOLUMES]}
+    exec_argv = build_render_exec_argv(config)
+    assert exec_argv == [*container["command"], *container["args"]]
+    docker = build_docker_render_run_argv("render-test", config)
+    assert docker[-len(exec_argv) :] == exec_argv
+    assert not any(ASCEND_DRIVER_PATH in arg for arg in docker)
+
+
+@pytest.mark.parametrize(
+    "backend,launch_args,error",
+    [
+        ("other", {}, "backend"),
+        ("rust", {"renderer-num-workers": 4}, "renderer_num_workers"),
+        ("rust", {"hf_overrides": {"quantization_config": None}}, "hf_overrides"),
+        ("rust", {"enable_auto_tool_choice": True}, "enable_auto_tool_choice"),
+        ("rust", {"allowed_media_domains": ["example.com"]}, "allowed_media_domains"),
+        ("python", {"tool_strict_level": "auto"}, "tool_strict_level"),
+        ("rust", {"typo": 1}, "typo"),
+    ],
+)
+def test_render_rejects_arguments_for_wrong_backend(backend, launch_args, error):
+    config = _user_config()
+    config[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG].update({"backend": backend, "launch_args": launch_args})
+    with pytest.raises(ValueError, match=error):
+        build_render_exec_argv(config)
+
+
+def test_rust_render_rejects_derender_execution_mode():
+    config = _user_config()
+    config[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG].update(backend="rust", enable_token_only_decode=True)
+    with pytest.raises(ValueError, match="Derender"):
+        build_render_exec_argv(config)
+
+
+@pytest.mark.parametrize("backend", [None, "python"])
+def test_coordinator_only_uses_selected_backend_and_matches_contract(tmp_path, monkeypatch, backend):
+    from lib.generator.render import RENDER_BACKEND_LAUNCH_ARGS
+
+    launcher = _coordinator_only_launcher(tmp_path)
+    assert launcher["BACKEND_ARGS"] == RENDER_BACKEND_LAUNCH_ARGS
+    config = {
+        "render_config": {
+            "enable": True,
+            "endpoint": {"host": "::1", "port": 8110},
+            "launch_args": {"model": str(tmp_path), "served-model-name": ["model", "alias"], "max_model_len": 4096},
+        }
+    }
+    if backend is not None:
+        config["render_config"]["backend"] = backend
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["render-launcher", str(path)])
+    calls = []
+    monkeypatch.setattr("os.execvp", lambda *args: calls.append(args))
+    monkeypatch.delenv("MOTOR_RENDER_BIND_HOST", raising=False)
+    monkeypatch.delenv("MOTOR_RENDER_BIND_PORT", raising=False)
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    monkeypatch.setenv("VLLM_CACHE_ROOT", str(tmp_path / "cache"))
+    monkeypatch.setattr("importlib.util.find_spec", lambda _: None)
+    launcher["main"]()
+    assert len(calls) == 1
+    executable, argv = calls[0]
+    assert "--model" not in argv and argv.count("--served-model-name") == 1
+    if backend == "python":
+        assert executable == "python3"
+        assert argv[3:6] == ["launch", "render", str(tmp_path)]
+        assert argv[argv.index("--renderer-num-workers") + 1] == "4"
+        assert json.loads(argv[argv.index("--hf-overrides") + 1]) == {"quantization_config": None}
+        return
+    assert executable == "vllm-rs"
+    assert argv[:3] == [executable, "render", str(tmp_path)]
+    assert argv[3:6] == ["--served-model-name", "model", "alias"]
+    for name, value in {"--host": "::1", "--port": "8110", "--max-model-len": "4096"}.items():
+        assert argv[argv.index(name) + 1] == value
+    config["render_config"]["launch_args"]["hf_overrides"] = {"quantization_config": None}
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(SystemExit, match="2"):
+        launcher["main"]()
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -179,7 +298,6 @@ def test_render_launch_args_are_serialized(hf_overrides, expected):
         "default_chat_template_kwargs": {"enable_thinking": False},
         "allowed_media_domains": ["images.example.com", "media.example.com"],
         "reasoning_parser": None,
-        "unused_flag": False,
         "hf_overrides": hf_overrides,
     }
     pod_spec = _pod_spec()
@@ -289,7 +407,7 @@ def test_render_rejects_invalid_renderer_worker_count(num_workers):
         ([], "must be an object"),
         ({"port": 8200}, "managed by Motor"),
         ({"Port": 8200}, "managed by Motor"),
-        ({"served-model-name": "other"}, "managed by Motor"),
+        ({"served-model-name": "other"}, "must match"),
         ({"custom": object()}, "must be null, bool, string, number, object, or array"),
         ({"custom": [object()]}, "contains an unsupported value"),
     ],
@@ -345,7 +463,7 @@ def test_docker_render_exec_argv_matches_run_command():
     assert role_needs_docker_render("prefill") is False
     assert role_needs_docker_render("coordinator") is True
     assert role_needs_docker_render(None) is False
-    assert render_runtime_env(True)["VLLM_MLA_DISABLE"] == "1"
+    assert render_runtime_env(True, "python")["VLLM_MLA_DISABLE"] == "1"
     disabled = _user_config()
     disabled[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG]["enable"] = False
     with pytest.raises(ValueError, match="enable is false"):
@@ -456,7 +574,7 @@ def test_render_reuses_coordinator_mounts_without_adding_input_hostpaths():
     config[C.MOTOR_ENGINE_PREFILL_CONFIG][C.ENGINE_CONFIG]["tokenizer"] = "/shared/tokenizer"
     config[C.MOTOR_ENGINE_DECODE_CONFIG][C.ENGINE_CONFIG]["model"] = "/other-host/qwen"
     render = config[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG]
-    render.update({"model": "/shared/qwen", "launch_args": {"chat_template": "/image/chat.jinja"}})
+    render["launch_args"] = {"model": "/shared/qwen", "chat_template": "/image/chat.jinja"}
     pod = _pod_spec()
     mount = {"name": "shared-models", "mountPath": "/shared", "subPath": "models"}
     pod[C.CONTAINERS][0][C.VOLUME_MOUNTS] = [mount]
@@ -469,7 +587,7 @@ def test_render_reuses_coordinator_mounts_without_adding_input_hostpaths():
     assert container["args"][2] == "/shared/qwen"
     argv = build_docker_render_run_argv("render", config)
     assert all(not arg.startswith(("/shared:", "/shared/", "/image/")) for arg in argv if ":ro" in arg)
-    render["served_model_name"] = "wrong-model"
+    render["launch_args"]["served_model_name"] = "wrong-model"
     with pytest.raises(ValueError, match="must match"):
         configure_render_sidecar(_pod_spec(), config)
 
@@ -480,20 +598,14 @@ def test_render_reuses_coordinator_mounts_without_adding_input_hostpaths():
 )
 def test_coordinator_only_requires_local_model_inputs(tmp_path, names, missing):
     resolve_model = _coordinator_only_launcher(tmp_path)["resolve_model"]
-    render = {"model": str(tmp_path), "served_model_name": names}
-    config = {
-        "render_config": render,
-        "motor_engine_prefill_config": {
-            "engine_config": {"model": "/remote/model", "served_model_name": "remote"},
-        },
-    }
+    launch_args = {"model": str(tmp_path), "served_model_name": names}
     if missing:
-        del render[missing]
+        del launch_args[missing]
         with pytest.raises(SystemExit) as error:
-            resolve_model(config)
+            resolve_model(launch_args)
         assert error.value.code == 2
     else:
-        assert resolve_model(config) == (str(tmp_path), [names] if isinstance(names, str) else names)
+        assert resolve_model(launch_args) == (str(tmp_path), [names] if isinstance(names, str) else names)
 
 
 def _coordinator_only_launcher(tmp_path):
@@ -507,9 +619,9 @@ def _coordinator_only_launcher(tmp_path):
 @pytest.mark.parametrize(
     ("render", "auto", "field"),
     [
-        ({"enable": True}, False, "model"),
+        ({"enable": True}, False, "launch_args.model"),
         ({"enabled": True}, False, "enable"),
-        ({}, True, "model"),
+        ({}, True, "launch_args.model"),
         ({"enable": False}, True, "enable"),
     ],
 )
@@ -533,6 +645,6 @@ def test_coordinator_only_resolves_enable_before_requiring_local_model(
 @pytest.mark.parametrize("name", [123, 0, [123]])
 def test_render_invalid_service_name_identifies_render_config(name):
     config = _user_config()
-    config[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG]["served_model_name"] = name
-    with pytest.raises(ValueError, match=r"render_config\.served_model_name"):
+    config[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG]["launch_args"] = {"served_model_name": name}
+    with pytest.raises(ValueError, match=r"render_config\.launch_args\.served_model_name"):
         configure_render_sidecar(_pod_spec(), config)

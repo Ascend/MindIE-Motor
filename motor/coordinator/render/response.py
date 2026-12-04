@@ -49,7 +49,7 @@ async def derender_response(
 ) -> dict[str, Any]:
     """Convert ordered token-only GenerateResponses into one OpenAI response."""
     spec = get_render_api_spec(api)
-    if spec is None:
+    if spec is None or not spec.supports_derender:
         raise RuntimeError(f"Unsupported Derender API: {api}")
     prompt_token_ids = [list(item.prompt_token_ids) for item in tokenized_requests]
     if spec.supports_prompt_batch:

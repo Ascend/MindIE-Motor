@@ -125,6 +125,9 @@ def build_streaming_render_session(
     render_client: VLLMRenderClient | None,
 ) -> StreamingRenderSession | None:
     """Create the request-scoped Derender state holder after Render tokenization."""
+    spec = get_render_api_spec(req_info.effective_entry_api())
+    if spec is None or not spec.supports_derender:
+        return None
     requests = select_token_only_requests(req_info, render_client, allow_streaming=True)
     if not requests or render_client is None:
         return None

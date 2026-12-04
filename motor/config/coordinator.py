@@ -1050,13 +1050,12 @@ class RenderConfig:
     """Coordinator frontend tokenization through a vLLM Render sidecar."""
 
     enable: bool = False
+    backend: str = "rust"
     enable_token_only_decode: bool = False
     endpoint: RenderEndpointConfig = field(default_factory=RenderEndpointConfig)
     timeout_ms: int = 5000
     image_name: str = ""
-    model: str = ""
-    served_model_name: str | list[str] = field(default_factory=list)
-    launch_args: dict[str, Any] = field(default_factory=lambda: {"renderer_num_workers": 4})
+    launch_args: dict[str, Any] = field(default_factory=dict)
 
 
 IMAGE_OBFUSCATION_GEOMETRY_FIELDS = (
@@ -1514,19 +1513,22 @@ class CoordinatorConfig:
         self._validate_positive_number(self.render_config.timeout_ms, "render_config.timeout_ms")
         if not isinstance(self.render_config.enable, bool):
             self._errors.append("render_config.enable must be a bool")
+        if self.render_config.backend not in ("rust", "python"):
+            self._errors.append("render_config.backend must be 'rust' or 'python'")
+        if (
+            self.render_config.enable
+            and self.render_config.backend == "rust"
+            and self.render_config.enable_token_only_decode is True
+        ):
+            self._errors.append(
+                "Rust Render has no Derender; enable_token_only_decode=true requires render_config.backend='python'"
+            )
         if not isinstance(self.render_config.enable_token_only_decode, bool):
             self._errors.append("render_config.enable_token_only_decode must be a bool")
         if not isinstance(self.render_config.image_name, str):
             self._errors.append("render_config.image_name must be a string")
         elif self.render_config.image_name and not self.render_config.image_name.strip():
             self._errors.append("render_config.image_name cannot contain only whitespace")
-        if not isinstance(self.render_config.model, str):
-            self._errors.append("render_config.model must be a string")
-        names = self.render_config.served_model_name
-        if not isinstance(names, (str, list)) or (
-            isinstance(names, list) and any(not isinstance(name, str) or not name.strip() for name in names)
-        ):
-            self._errors.append("render_config.served_model_name must be a string or list of non-empty strings")
         if not isinstance(self.render_config.launch_args, dict):
             self._errors.append("render_config.launch_args must be an object")
 

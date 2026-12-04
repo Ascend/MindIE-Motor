@@ -121,7 +121,7 @@ class VLLMRenderClient:
 
     async def derender(self, api: str, request_data: dict[str, Any]) -> dict[str, Any]:
         spec = get_render_api_spec(api)
-        if spec is None:
+        if spec is None or not spec.supports_derender:
             raise RenderUnsupportedError(f"unsupported Derender API: {api}")
         payload = await self._post_json(spec.derender_path, request_data, "Derender")
         if not isinstance(payload, dict) or not isinstance(payload.get("choices"), list):
@@ -136,7 +136,7 @@ class VLLMRenderClient:
     ) -> DerenderedStreamChunk:
         """Derender one in-flight Generate stream chunk and return its next state."""
         spec = get_render_api_spec(api)
-        if spec is None:
+        if spec is None or not spec.supports_derender:
             raise RenderUnsupportedError(f"unsupported Derender API: {api}")
         try:
             payload = await self._post_json_unchecked(
