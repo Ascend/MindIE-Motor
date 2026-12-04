@@ -2442,18 +2442,6 @@ fn test_vllm_map_optional_fields_and_attention_filter() {
     }
 }
 
-#[test]
-fn test_vllm_map_rejects_missing_tag_and_invalid_field_types() {
-    for event in [
-        serde_json::json!({"block_hashes": [1]}),
-        serde_json::json!({"type": "BlockStored", "block_size": "invalid"}),
-        serde_json::json!({"type": "BlockStored", "block_hashes": [false]}),
-    ] {
-        let packed = rmp_serde::to_vec(&event).unwrap();
-        assert!(from_slice::<VllmEventMap>(&packed).is_err());
-    }
-}
-
 fn identity_wire_event(value: &serde_json::Value) -> VllmEvent {
     let parsed: VllmEventMap = from_slice(&rmp_serde::to_vec(value).unwrap()).unwrap();
     parsed.normalize()

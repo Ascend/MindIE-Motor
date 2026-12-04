@@ -146,6 +146,8 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
         w_npu: float = 1.0,
         w_cpu: float = 1.0,
         w_disk: float = 0.0,
+        w_cpu_remote: float = 0.0,
+        w_disk_remote: float = 0.0,
         hit_rate_threshold: float = 0.0,
         top_k: int = 1,
     ) -> list[tuple[Instance, Endpoint, float]] | None:
@@ -189,8 +191,12 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
         :param load_gate_topn: number of least-loaded endpoints kept by the ``"load_gated"`` mode
             before the affinity ranking; 0 (default) falls back to 2. Ignored by ``"unified"``.
         :param w_npu: weight for exclusive NPU matched blocks (default 1.0).
-        :param w_cpu: weight for exclusive CPU matched blocks (default 1.0).
-        :param w_disk: weight for exclusive Disk matched blocks (default 0.0).
+        :param w_cpu: weight for exclusive local CPU matched blocks (default 1.0).
+        :param w_disk: weight for exclusive local Disk matched blocks (default 0.0).
+        :param w_cpu_remote: weight for pool-global CPU blocks beyond the local
+            coverage (default 0.0, so shared-pool hits do not affect scoring).
+        :param w_disk_remote: weight for pool-global Disk blocks beyond the local
+            coverage (default 0.0).
         :param hit_rate_threshold: require ``max(matched_tokens) / prompt_tokens`` strictly
             greater than this value before keeping affinity routing. ``0`` (default) disables
             the gate. Values in ``(0, 1]`` fall back to load_balance when the best prefix hit
@@ -232,6 +238,8 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
                 w_npu=w_npu,
                 w_cpu=w_cpu,
                 w_disk=w_disk,
+                w_cpu_remote=w_cpu_remote,
+                w_disk_remote=w_disk_remote,
                 block_size=block_size,
                 hit_rate_threshold=hit_rate_threshold,
             )
@@ -249,6 +257,8 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
             w_npu=w_npu,
             w_cpu=w_cpu,
             w_disk=w_disk,
+            w_cpu_remote=w_cpu_remote,
+            w_disk_remote=w_disk_remote,
             block_size=block_size,
             hit_rate_threshold=hit_rate_threshold,
         )
@@ -265,6 +275,8 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
         w_npu: float = 1.0,
         w_cpu: float = 1.0,
         w_disk: float = 0.0,
+        w_cpu_remote: float = 0.0,
+        w_disk_remote: float = 0.0,
         hit_rate_threshold: float = 0.0,
     ) -> tuple[Instance, Endpoint] | None:
         """
@@ -284,6 +296,8 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
             w_npu=w_npu,
             w_cpu=w_cpu,
             w_disk=w_disk,
+            w_cpu_remote=w_cpu_remote,
+            w_disk_remote=w_disk_remote,
             hit_rate_threshold=hit_rate_threshold,
             top_k=1,
         )
@@ -408,30 +422,122 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
             return 0
 
     @staticmethod
-    def _matched_raw_for_endpoint(dp_map: dict, endpoint: Endpoint, fold_engine_dps: bool) -> tuple[object, int | None]:
+    def _global_only_raw(cpu_global_hit: int, disk_global_hit: int) -> dict:
+        """Synthetic DP payload for a DP that only has pool-global coverage.
+
+        A DP absent from the conductor response has no local HBM/CPU/Disk
+        coverage; the shared pool's instance-root hit is its entire match.
+        """
+        return {
+            "npu_blocks": 0,
+            "cpu_blocks": 0,
+            "disk_blocks": 0,
+            "npu_end": 0,
+            "cpu_end": 0,
+            "disk_end": 0,
+            "cpu_global_hit": int(cpu_global_hit),
+            "disk_global_hit": int(disk_global_hit),
+        }
+
+    @staticmethod
+    def _remote_matched_blocks(matched_raw: object) -> tuple[int, int]:
+        """Derive remote CPU/Disk blocks from local ends and global hits.
+
+        The conductor reports pool-global hits exclusive against NPU (CPU) and
+        max(NPU, global CPU) (Disk). Remote coverage starts after the local
+        coverage's farthest end, so a locally covered prefix is never counted
+        again as remote.
+        """
+        if not isinstance(matched_raw, dict):
+            return 0, 0
+        cpu_global = int(matched_raw.get("cpu_global_hit", 0) or 0)
+        disk_global = int(matched_raw.get("disk_global_hit", 0) or 0)
+        if cpu_global <= 0 and disk_global <= 0:
+            return 0, 0
+        npu_end = matched_raw.get("npu_end")
+        cpu_end = matched_raw.get("cpu_end")
+        disk_end = matched_raw.get("disk_end")
+        if npu_end is None or cpu_end is None or disk_end is None:
+            return 0, 0
+        npu_end = int(npu_end or 0)
+        local_end = max(npu_end, int(cpu_end or 0), int(disk_end or 0))
+        cpu_global_end = npu_end + cpu_global
+        disk_global_end = max(npu_end, cpu_global_end) + disk_global
+        cpu_remote = max(0, cpu_global_end - local_end)
+        disk_remote = max(0, disk_global_end - max(local_end, cpu_global_end))
+        return cpu_remote, disk_remote
+
+    @staticmethod
+    def _matched_raw_for_endpoint(
+        dp_map: dict,
+        endpoint: Endpoint,
+        fold_engine_dps: bool,
+        instance_global: tuple[int, int] = (0, 0),
+        remote_fold_weights: tuple[float, float] = (0.0, 0.0),
+    ) -> tuple[object, int | None]:
         """Return the conductor DP payload and, when folded, the winning DP rank.
 
         When the instance exposes a single HTTP port, take the best match
         across every engine DP the conductor reported and return that rank so
         the SGLang prefill request can be pinned. Multi-endpoint instances keep
         the 1:1 ``endpoint.id`` mapping and return no rank.
+
+        DPs absent from the response still share the pool: substitute a
+        synthetic payload carrying the instance-level root hit. When the
+        instance has no local entry at all, ``dp_map`` is empty and the folded
+        endpoint id is the only rank, which is fine because any DP can fetch a
+        shared-pool prefix. A missing DP has no local HBM/CPU/Disk context, so
+        the root is already its maximum; do not borrow another DP's
+        tail-seeding result, which would over-credit the cold DP.
+
+        Real DP payloads win ties against the synthetic instance-root payload:
+        the synthetic row has no local HBM/CPU/Disk context, so pinning to a
+        real DP with an equal score is always at least as good.
         """
+
+        def _raw_for(rank_key: str) -> object:
+            raw = dp_map.get(rank_key, 0)
+            if not isinstance(raw, dict):
+                if instance_global[0] > 0 or instance_global[1] > 0:
+                    return KvCacheAffinityPolicy._global_only_raw(*instance_global)
+                return raw
+            if "cpu_global_hit" not in raw and "disk_global_hit" not in raw:
+                raw = dict(raw)
+                raw["cpu_global_hit"] = int(instance_global[0])
+                raw["disk_global_hit"] = int(instance_global[1])
+            return raw
+
         if not fold_engine_dps:
-            return dp_map.get(f"{endpoint.id}", 0), None
-        best_raw: object = dp_map.get(f"{endpoint.id}", 0)
-        best_tokens = KvCacheAffinityPolicy._weighted_matched_tokens(best_raw, 1, 1.0, 1.0, 1.0)
-        best_rank: int | None = endpoint.id if best_tokens > 0 else None
-        for rank_key, raw in dp_map.items():
-            tokens = KvCacheAffinityPolicy._weighted_matched_tokens(raw, 1, 1.0, 1.0, 1.0)
+            return _raw_for(f"{endpoint.id}"), None
+        best_raw: object = 0
+        best_tokens = -1
+        best_rank: int | None = None
+        for rank_key in dp_map:
+            candidate_raw = _raw_for(rank_key)
+            tokens = KvCacheAffinityPolicy._weighted_matched_tokens(
+                candidate_raw, 1, 1.0, 1.0, 1.0, *remote_fold_weights
+            )
             if tokens > best_tokens:
                 best_tokens = tokens
-                best_raw = raw
+                best_raw = candidate_raw
                 try:
                     best_rank = int(rank_key)
                 except (TypeError, ValueError):
                     best_rank = None
         if best_tokens <= 0:
-            best_rank = None
+            # No real DP matched. Fall back to the instance-root hit, which
+            # applies to every DP; the folded endpoint id is the pin target.
+            if instance_global[0] > 0 or instance_global[1] > 0:
+                best_raw = KvCacheAffinityPolicy._global_only_raw(*instance_global)
+                best_rank = (
+                    endpoint.id
+                    if KvCacheAffinityPolicy._weighted_matched_tokens(best_raw, 1, 1.0, 1.0, 1.0, *remote_fold_weights)
+                    > 0
+                    else None
+                )
+            else:
+                best_raw = 0
+                best_rank = None
         return best_raw, best_rank
 
     @staticmethod
@@ -441,11 +547,15 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
         w_npu: float,
         w_cpu: float,
         w_disk: float,
+        w_cpu_remote: float = 0.0,
+        w_disk_remote: float = 0.0,
     ) -> int:
         """
         Score a DP match for affinity.
 
-        Prefer exclusive ``*_blocks`` × tier weights × ``block_size``. Fall back to conductor
+        Prefer exclusive ``*_blocks`` × tier weights × ``block_size``. When
+        remote weights are enabled, add pool-global blocks beyond the local
+        coverage at their own weights. Fall back to conductor
         ``matched_tokens`` (or a plain int) when blocks are unavailable.
         """
         if isinstance(matched_raw, dict):
@@ -455,6 +565,9 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
             if npu is not None or cpu is not None or disk is not None:
                 if block_size > 0:
                     effective = float(npu or 0) * w_npu + float(cpu or 0) * w_cpu + float(disk or 0) * w_disk
+                    if w_cpu_remote > 0 or w_disk_remote > 0:
+                        cpu_remote, disk_remote = KvCacheAffinityPolicy._remote_matched_blocks(matched_raw)
+                        effective += float(cpu_remote) * w_cpu_remote + float(disk_remote) * w_disk_remote
                     return int(round(effective * block_size))
             return int(matched_raw.get("matched_tokens", 0) or 0)
         return int(matched_raw or 0)
@@ -501,26 +614,43 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
         w_npu: float = 1.0,
         w_cpu: float = 1.0,
         w_disk: float = 0.0,
+        w_cpu_remote: float = 0.0,
+        w_disk_remote: float = 0.0,
         block_size: int = 0,
         req_info: RequestInfo | None = None,
-    ) -> tuple[list[tuple[float, int, float, Instance, Endpoint, tuple[int, int, int] | None]], bool, dict]:
+    ) -> tuple[
+        list[tuple[float, int, float, Instance, Endpoint, tuple[int, int, int] | None, int]],
+        bool,
+        dict,
+    ]:
         """
         Build the per-endpoint scoring tuples shared by the load-aware selection modes.
 
         Each candidate is ``(load_cost, matched_tokens, prefill_cost, instance, endpoint,
-        tier_hit_tokens)`` where ``load_cost`` is the SHM-reported live workload,
-        ``matched_tokens`` is the tier-weighted affinity match capped at the prompt, and
-        ``tier_hit_tokens`` is ``(hbm, cpu, disk)`` exclusive hit token counts when the conductor
-        reports per-medium blocks. Returns ``(candidates, any_instance, routed_dp_ranks)``;
-        ``any_instance`` is
-        True when the conductor tenant map contains at least one of *our* instances (fall back
-        to load_balance when False). Instances absent from a partial tenant map are scored as
-        zero-match rather than skipped, so they can still win on load when other instances
-        already have KV indexes.
+        tier_hit_tokens, unweighted_matched_tokens)`` where ``load_cost`` is the SHM-reported
+        live workload, ``matched_tokens`` is the tier-weighted affinity match capped at the
+        prompt, ``tier_hit_tokens`` is ``(hbm, cpu, disk)`` exclusive hit token counts when the
+        conductor reports per-medium blocks, and ``unweighted_matched_tokens`` is the coverage
+        used for predicted-vs-actual attribution. Returns ``(candidates, any_instance,
+        routed_dp_ranks)``;
+        ``any_instance`` is True when the conductor tenant map contains at least one of *our*
+        instances, or when pool-global remote matching is enabled and the tenant reports a
+        shared-pool hit (fall back to load_balance otherwise). Instances absent from a partial
+        tenant map are scored as zero-match rather than skipped, so they can still win on load
+        when other instances already have KV indexes; with remote weights enabled their
+        synthetic payload carries the tenant-root global hit.
         """
-        candidates: list[tuple[float, int, float, Instance, Endpoint, tuple[int, int, int] | None]] = []
+        candidates: list[tuple[float, int, float, Instance, Endpoint, tuple[int, int, int] | None, int]] = []
         routed_dp_ranks: dict[tuple, int] = {}
-        any_instance = False
+        remote_enabled = w_cpu_remote > 0 or w_disk_remote > 0
+        tenant_global = (
+            KvCacheAffinityPolicy._tenant_global_hits(tenant, w_cpu_remote, w_disk_remote) if remote_enabled else (0, 0)
+        )
+        any_instance = remote_enabled and (tenant_global[0] > 0 or tenant_global[1] > 0)
+        # Fold with the configured remote weights, so the pinned DP maximizes
+        # the same objective as the final matched_tokens score. A disabled
+        # remote tier contributes 0 and cannot pull the pin onto another DP.
+        remote_fold_weights = (w_cpu_remote, w_disk_remote)
         for instance in instances:
             # The conductor tenant map is index-driven: instances with no cached KV blocks
             # are absent. Treat absence as "zero match" instead of skipping, otherwise an
@@ -529,8 +659,17 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
             instance_data = tenant.get(conductor_instance_id(instance))
             if instance_data is None:
                 instance_data = {"DP": {}}
+                instance_global = tenant_global
             else:
                 any_instance = True
+                instance_global = (
+                    (
+                        int(instance_data.get("cpu_global_hit", tenant_global[0]) or 0) if w_cpu_remote > 0 else 0,
+                        int(instance_data.get("disk_global_hit", tenant_global[1]) or 0) if w_disk_remote > 0 else 0,
+                    )
+                    if remote_enabled
+                    else (0, 0)
+                )
             dp_map = instance_data.get("DP", {})
             # get_all_endpoints() is the canonical accessor: it flattens the per-DP map and
             # already excludes headless endpoints / respects enable_multi_endpoints.
@@ -540,23 +679,75 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
             # HTTP endpoint so instance pick can see hits on DP>0.
             fold_engine_dps = len(endpoints) == 1
             for ep in endpoints:
-                matched_raw, folded_rank = KvCacheAffinityPolicy._matched_raw_for_endpoint(dp_map, ep, fold_engine_dps)
-                matched = KvCacheAffinityPolicy._weighted_matched_tokens(matched_raw, block_size, w_npu, w_cpu, w_disk)
+                matched_raw, folded_rank = KvCacheAffinityPolicy._matched_raw_for_endpoint(
+                    dp_map,
+                    ep,
+                    fold_engine_dps,
+                    instance_global,
+                    remote_fold_weights,
+                )
+                matched = KvCacheAffinityPolicy._weighted_matched_tokens(
+                    matched_raw,
+                    block_size,
+                    w_npu,
+                    w_cpu,
+                    w_disk,
+                    w_cpu_remote,
+                    w_disk_remote,
+                )
                 # Cap at the prompt length as a safety bound, since a matched prefix
                 # cannot be longer than the prompt itself.
                 matched_tokens = min(matched, isl) if isl > 0 else 0
+                # Unweighted coverage is the prediction compared with the
+                # engine's actual cached tokens; the weighted value above is a
+                # scheduling score and must not be used for prediction-mismatch
+                # attribution. Remote media count at 1.0 only when their remote
+                # weight is enabled; a disabled medium must not inflate the
+                # prediction and trigger false mismatches.
+                unweighted = KvCacheAffinityPolicy._weighted_matched_tokens(
+                    matched_raw,
+                    block_size,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0 if w_cpu_remote > 0 else 0.0,
+                    1.0 if w_disk_remote > 0 else 0.0,
+                )
+                unweighted_tokens = min(unweighted, isl) if isl > 0 else 0
                 if fold_engine_dps and folded_rank is not None and matched_tokens > 0:
                     routed_dp_ranks[(instance.id, ep.id)] = folded_rank
                 prefill_cost = max(0.0, isl - overlap_credit * matched_tokens)
                 load_cost = ep.workload.calculate_workload_score()
                 tier_hit = KvCacheAffinityPolicy._tier_hit_tokens(matched_raw, block_size)
-                candidates.append((load_cost, matched_tokens, prefill_cost, instance, ep, tier_hit))
+                candidates.append((load_cost, matched_tokens, prefill_cost, instance, ep, tier_hit, unweighted_tokens))
         KvCacheAffinityPolicy._set_routed_dp_ranks(req_info, routed_dp_ranks)
         return candidates, any_instance, routed_dp_ranks
 
     @staticmethod
+    def _tenant_global_hits(
+        tenant: dict,
+        w_cpu_remote: float = 1.0,
+        w_disk_remote: float = 1.0,
+    ) -> tuple[int, int]:
+        """Largest enabled pool-root CPU/Disk hit across the tenant's instances.
+
+        The pool-global root walk is shared by every instance, so the maximum
+        is a safe fallback for candidate instances absent from the sparse
+        response. Media whose remote weight is zero are reported as 0 so they
+        cannot enable the fallback or win the fold.
+        """
+        cpu = 0
+        disk = 0
+        for instance_data in tenant.values():
+            if not isinstance(instance_data, dict):
+                continue
+            cpu = max(cpu, int(instance_data.get("cpu_global_hit", 0) or 0))
+            disk = max(disk, int(instance_data.get("disk_global_hit", 0) or 0))
+        return (cpu if w_cpu_remote > 0 else 0, disk if w_disk_remote > 0 else 0)
+
+    @staticmethod
     def _hit_rate_below_threshold(
-        raw: list[tuple[float, int, float, Instance, Endpoint, tuple[int, int, int] | None]],
+        raw: list[tuple[float, int, float, Instance, Endpoint, tuple[int, int, int] | None, int]],
         isl: int,
         hit_rate_threshold: float,
     ) -> bool:
@@ -574,7 +765,7 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
                 hit_rate_threshold,
             )
             return True
-        max_matched = max(matched_tokens for (_load, matched_tokens, _prefill, _inst, _ep, _tier) in raw)
+        max_matched = max(matched_tokens for (_load, matched_tokens, _prefill, _inst, _ep, _tier, _unweighted) in raw)
         hit_rate = max_matched / float(isl)
         if hit_rate > hit_rate_threshold:
             return False
@@ -588,12 +779,14 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
     @staticmethod
     def _stash_affinity_debug(
         req_info: RequestInfo | None,
-        raw: list[tuple[float, int, float, Instance, Endpoint, tuple[int, int, int] | None]],
+        raw: list[tuple[float, int, float, Instance, Endpoint, tuple[int, int, int] | None, int]],
         with_prefill: bool = False,
     ) -> None:
         """
-        Cache per-endpoint ``(matched_tokens, load_cost, prefill_cost, tier_hit_tokens)`` on
-        ``req_info``.
+        Cache per-endpoint
+        ``(matched_tokens, load_cost, prefill_cost, tier_hit_tokens, unweighted_matched_tokens)``
+        on ``req_info``. The last element is the unweighted coverage used for
+        predicted-vs-actual attribution; the first remains the scheduling score.
 
         Two consumers:
         * the worker's final allocation log, which reports the KV-affinity prefix hit and load of
@@ -617,8 +810,17 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
                     load_cost,
                     prefill_cost if with_prefill else None,
                     tier_hit,
+                    unweighted_tokens,
                 )
-                for (load_cost, matched_tokens, prefill_cost, instance, ep, tier_hit) in raw
+                for (
+                    load_cost,
+                    matched_tokens,
+                    prefill_cost,
+                    instance,
+                    ep,
+                    tier_hit,
+                    unweighted_tokens,
+                ) in raw
             }
         except Exception as e:  # pragma: no cover - req_info may be immutable in some callers
             logger.debug("Could not cache kv_affinity_debug on req_info: %s", e)
@@ -646,6 +848,8 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
         w_npu: float = 1.0,
         w_cpu: float = 1.0,
         w_disk: float = 0.0,
+        w_cpu_remote: float = 0.0,
+        w_disk_remote: float = 0.0,
         block_size: int = 0,
         hit_rate_threshold: float = 0.0,
     ) -> list[tuple[Instance, Endpoint, float]] | None:
@@ -665,6 +869,8 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
             w_npu=w_npu,
             w_cpu=w_cpu,
             w_disk=w_disk,
+            w_cpu_remote=w_cpu_remote,
+            w_disk_remote=w_disk_remote,
             block_size=block_size,
             req_info=req_info,
         )
@@ -681,14 +887,22 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
         # Each candidate: (score, instance, endpoint, matched_tokens); lower score is better.
         candidates = [
             (prefill_load_scale * prefill_cost + load_weight * load_cost, instance, ep, matched_tokens)
-            for (load_cost, matched_tokens, prefill_cost, instance, ep, _tier_hit) in raw
+            for (load_cost, matched_tokens, prefill_cost, instance, ep, _tier_hit, _unweighted) in raw
         ]
         from motor.coordinator.scheduler.allocate_arbitration import log_all_affinity_candidates_enabled
 
         if log_all_affinity_candidates_enabled():
             # Env switch: the worker fast path logs EVERY candidate's unified cost, mirroring the
             # authoritative re-rank's "kv_affinity global candidate" log so both paths show it.
-            for load_cost, _matched_tokens, prefill_cost, instance, ep, _tier_hit in raw:
+            for (
+                load_cost,
+                _matched_tokens,
+                prefill_cost,
+                instance,
+                ep,
+                _tier_hit,
+                _unweighted,
+            ) in raw:
                 instance_role = instance.role
                 logger.info(
                     "kv_affinity global candidate req_id=%s role=%s point=%s-%s "
@@ -706,7 +920,7 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
         top_tier = next(
             (
                 tier
-                for (_load, matched, _prefill, instance, ep, tier) in raw
+                for (_load, matched, _prefill, instance, ep, tier, _unweighted) in raw
                 if instance.id == top_inst.id and ep.id == top_ep.id
             ),
             None,
@@ -742,6 +956,8 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
         w_npu: float = 1.0,
         w_cpu: float = 1.0,
         w_disk: float = 0.0,
+        w_cpu_remote: float = 0.0,
+        w_disk_remote: float = 0.0,
         block_size: int = 0,
         hit_rate_threshold: float = 0.0,
     ) -> list[tuple[Instance, Endpoint, float]] | None:
@@ -763,6 +979,8 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
             w_npu=w_npu,
             w_cpu=w_cpu,
             w_disk=w_disk,
+            w_cpu_remote=w_cpu_remote,
+            w_disk_remote=w_disk_remote,
             block_size=block_size,
             req_info=req_info,
         )
@@ -782,7 +1000,7 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
         gated = sorted(raw, key=lambda c: (c[0], random.random()))[:topn]  # nosec B311 -- 并列随机打散
         # Stage 2: rank the least-loaded by longest cached prefix; tie -> lighter load, then random.
         ranked = sorted(gated, key=lambda c: (-c[1], c[0], random.random()))[: max(1, top_k)]  # nosec B311
-        top_load, top_matched, _prefill, top_inst, top_ep, top_tier = ranked[0]
+        top_load, top_matched, _prefill, top_inst, top_ep, top_tier, _unweighted = ranked[0]
         # DEBUG, not INFO: worker proposal only; see _select_with_load / "scheduled ..." for the
         # authoritative destination the scheduler committed.
         logger.debug(
@@ -801,7 +1019,7 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
             len(raw),
         )
         KvCacheAffinityPolicy._stash_affinity_debug(req_info, raw)
-        return [(inst, ep, load_cost) for (load_cost, _m, _p, inst, ep, _tier) in ranked]
+        return [(inst, ep, load_cost) for (load_cost, _m, _p, inst, ep, _tier, _unweighted) in ranked]
 
     def _select_instance(self, _: PDRole = None) -> Instance | None:
         """

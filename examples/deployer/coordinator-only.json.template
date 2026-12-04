@@ -11,12 +11,15 @@
         "block_size": "${BLOCK_SIZE}",
         "engine_type": "vLLM",
         "model_path": "${MODEL_PATH}",
-        "npu_endpoint": "${NPU_ENDPOINT}"
+        "npu_endpoint": "${NPU_ENDPOINT}",
+        "global_hit": false
       },
       "kv_affinity": {
         "w_npu": 1.0,
         "w_cpu": 1.0,
-        "w_disk": 0.0
+        "w_disk": 0.0,
+        "w_cpu_remote": 0.0,
+        "w_disk_remote": 0.0
       }
     },
     "api_config": {

@@ -771,6 +771,8 @@ class AsyncSchedulerClient:
         self._kv_affinity_w_npu = max(0.0, float(affinity.w_npu))
         self._kv_affinity_w_cpu = max(0.0, float(affinity.w_cpu))
         self._kv_affinity_w_disk = max(0.0, float(affinity.w_disk))
+        self._kv_affinity_w_cpu_remote = max(0.0, float(affinity.w_cpu_remote))
+        self._kv_affinity_w_disk_remote = max(0.0, float(affinity.w_disk_remote))
         self._kv_affinity_hit_rate_threshold = min(1.0, max(0.0, float(affinity.hit_rate_threshold)))
 
         self._dp_stats = DpStatsLogger(window_sec=config.dp_stats_window, worker_index=config.client_index)

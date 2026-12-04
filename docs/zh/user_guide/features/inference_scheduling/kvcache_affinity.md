@@ -4,8 +4,8 @@
 
 KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选择推理 endpoint。KV Conductor 维护缓存索引，Coordinator 使用索引结果估计剩余 prefill 工作量并选择推理 endpoint。收益主要来自复用已有 KV、减少重复 prefill 计算；具体吞吐和时延收益取决于请求分布、缓存介质和负载。
 
-- **KV Conductor**：订阅事件，维护 HBM 前缀树及 CPU/Disk 连续边索引，返回各 DP 的互斥命中块数。
-- **Coordinator**：获取请求 token IDs，对命中块按介质加权，结合当前负载计算调度分数。
+- **KV Conductor**：订阅事件，维护 HBM 前缀树及 CPU/Disk 连续边索引，返回各 DP 的本地互斥命中块数与共享池全局命中。
+- **Coordinator**：获取请求 token IDs，对本地/全局命中按介质加权，结合当前负载计算调度分数。
 - **引擎及 KV Cache Store**：负责实际 KV 复用和数据传输。KV Conductor 只维护索引，不搬运 KV 数据。
 
 亲和调度适用于 PD 分离的 Prefill（P）角色和 PD 混部的 Union（U）角色。
@@ -162,7 +162,7 @@ KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选�
 
     | 参数 | 说明 |
     |--------|----------|
-    | scheduler_config.kv_affinity | 可省略整个对象，先使用默认 `unified` 策略与权重。<br>默认 `hit_rate_threshold=0`，不设置额外命中率门槛，`w_disk=0` 不计 Disk 亲和收益；命中验证通过后再按[调优建议](#调优建议)调整。 |
+    | scheduler_config.kv_affinity | 可省略整个对象，先使用默认 `unified` 策略与权重。<br>默认 `hit_rate_threshold=0`，不设置额外命中率门槛，`w_disk=0` 不计 Disk 亲和收益，`w_cpu_remote=0` / `w_disk_remote=0` 不计共享池跨节点命中；命中验证通过后再按[调优建议](#调优建议)调整。 |
     | scheduler_config.decode_scheduler_type<br>kv_conductor_config.query_encoding | 新配置可分别沿用默认 `load_balance`、`msgpack`。 |
     | conductor_service<br>model_path<br>KV Conductor 侧 endpoint | 本文部署流程会注入服务地址，并从 P/U 引擎配置读取模型路径和事件地址，通常无需重复填写；Coordinator 仍须能访问该模型目录。 |
 
@@ -173,6 +173,7 @@ KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选�
     | 独立部署或外接 KV Conductor | 配置可访问的 `conductor_service` 与实际 HTTP 端口；无法从引擎配置读取时，补充 `model_path` 和 `endpoint`。 |
     | 使用 SGLang | 将 `kv_conductor_config.engine_type` 设为 `sglang`，并按 [PD分离服务部署（基于SGLang推理引擎）](../../deployment/README.md#k8s-pd-disaggregation-sglang)配置引擎。 |
     | 使用 CPU/Disk 池化 | 按[池化亲和配置](#pool-affinity)接通两侧事件，并配置对应后端的订阅地址。 |
+    | 共享池跨节点复用 | 确认同一服务的所有节点能访问同一个池化后端后，按[全局池化命中与远端权重](#global-pool-hit)配置 `w_cpu_remote` / `w_disk_remote`；默认 0 表示只按本地命中评分。 |
     | 需要重注册或历史事件回放 | 周期补注册设置正数 `re_register_interval_sec`（默认关闭）；历史回放配置引擎 `kv-events-config.replay_endpoint`。启用前确认[恢复能力边界](../../../design/kv_conductor.md#registration-lifecycle)。 |
     | 对接仅支持 JSON 的旧 KV Conductor | 将 `kv_conductor_config.query_encoding` 设为 `json`，见[查询异常排查](#coordinator无法查询kv-conductor)。 |
 
@@ -364,13 +365,52 @@ curl --fail "$CONDUCTOR_URL/workers"
 
 `1.0` 仅用于演示启用 Disk 评分，实际值需结合读取成本和性能验证调整。修改权重不会开启 Disk 存储或补齐缺失的事件。
 
+<a id="global-pool-hit"></a>
+
+#### 全局池化命中与远端权重
+
+共享池部署中，引擎可以从池内任意节点拉取前缀，Conductor 会同时返回两种口径：
+
+- **本地命中**：`cpu_blocks` / `disk_blocks`，表示当前 DP 所在节点持有这些块；
+- **全局命中**：实例级与每 DP 的 `cpu_global_hit` / `disk_global_hit`，表示整个共享 pool
+  能连续覆盖的范围（可跨节点拼接）。
+
+全局命中默认关闭（`kv_conductor_config.global_hit=false`），默认查询不执行全局走查。
+需要使用共享池远端评分时，显式设置 `global_hit=true`，并同时配置正数 `w_cpu_remote` /
+`w_disk_remote`；此时响应中的全局字段生效。若 `global_hit=false` 与任一正数远端权重
+同时出现，配置校验会报错，避免静默退化为纯本地评分。
+
+默认 `w_cpu_remote=0`、`w_disk_remote=0`，全局命中只出现在 `conductor query response`，
+不参与评分。确认同一服务的所有节点都能访问同一个池化后端后，可按介质启用跨节点命中：
+
+```json
+{
+  "motor_coordinator_config": {
+    "scheduler_config": {
+      "kv_affinity": {
+        "w_cpu_remote": 0.5,
+        "w_disk_remote": 0.0
+      }
+    }
+  }
+}
+```
+
+- 权重是相对本地复用的折扣：`1.0` 表示远端拉取与本地复用等价，`0` 表示不计分；
+  建议先用 `0.5` 左右验证，再结合跨节点带宽和尾部时延调整。
+- 远端权重也参与 `hit_rate_threshold` 和最终 `scheduled` 的 `matched`；日志里的
+  `hbm/cpu/disk` 仍显示本地覆盖，便于区分本地/远端。
+- 只有确认共享池对所有节点可达时才启用。节点隔离池（例如本地 SSD 不可跨节点读取）应
+  保持远端权重为 0，或只启用 CPU 远端权重、保持 `w_disk_remote=0`。
+- 全局命中来自事件索引，不查询 pool 的实时可达性；租约、驱逐和网络故障仍可能造成偏差。
+
 <a id="pool-affinity-validation"></a>
 
 #### 池化验收
 
 1. 按[验证特性](#验证特性)检查 `/workers`：除 P/U HBM DP 外，MemCache/Mooncake 还应有对应中心 pool，YuanRong 应有节点池。注册成功后继续确认引擎 offload 与后端存储确认事件均已到达。
-2. 构造 **HBM 未覆盖、但 CPU 或 Disk 仍保留目标前缀**的请求，在 `conductor query response` 中检查目标 DP 的 `cpu_blocks` / `disk_blocks`。返回覆盖按 HBM → CPU → Disk 互斥计算，完全由 HBM 命中时，CPU/Disk 为零不能用于判定池化失败。
-3. 关联最终 `scheduled` 日志，检查实际 `policy`、`matched`、`hbm/cpu/disk` 和选中的 endpoint。结合介质权重、命中率门槛及负载判断结果；索引命中仍需通过引擎日志或指标确认实际 KV 复用。
+2. 构造 **HBM 未覆盖、但 CPU 或 Disk 仍保留目标前缀**的请求，在 `conductor query response` 中检查目标 DP 的 `cpu_blocks` / `disk_blocks`（本地命中）以及 `cpu_global_hit` / `disk_global_hit`（共享池全局命中）。返回覆盖按 HBM → CPU → Disk 互斥计算，完全由 HBM 命中时，CPU/Disk 为零不能用于判定池化失败。
+3. 关联最终 `scheduled` 日志，检查实际 `policy`、`matched`、`hbm/cpu/disk` 和选中的 endpoint。结合介质权重、远端权重、命中率门槛及负载判断结果；索引命中仍需通过引擎日志或指标确认实际 KV 复用。
 
 ## 调优建议
 
@@ -382,6 +422,7 @@ curl --fail "$CONDUCTOR_URL/workers"
 | 低命中时回退 | 设置正 `hit_rate_threshold`；按加权命中率选择门槛，并验证等于阈值的边界。 |
 | 限制初选负载范围 | 使用 `load_gated` 和合适的 N，同时考虑其并发重选行为。 |
 | 区分缓存介质 | 调整介质权重；默认 `w_disk=0`，Disk 覆盖仍会出现在原始查询结果中。 |
+| 共享池跨节点复用 | 确认所有节点可访问同一 pool 后提高 `w_cpu_remote` / `w_disk_remote`；`1.0` 表示远端与本地等价，过高会弱化本地亲和，建议结合跨节点带宽验证。 |
 
 ## 常见问题
 
@@ -448,4 +489,5 @@ KV Conductor 查询已有 HBM 命中，但在期望使用 CPU/Disk 缓存的请�
 1. 检查 `store_backend` 及 pool / 介质事件端口配置，确认相应服务已启动并完成注册。
 2. 确认引擎 offload 事件和后端存储确认事件均已到达 KV Conductor。
 3. YuanRong CPU/Disk 使用节点基础端口，不加 `dp_rank`；核对节点 IP、模型标识及目标 DP。
-4. 若事件齐备仍无命中，按[跨介质匹配说明](../../../design/kv_conductor.md#匹配逻辑与查询流程)检查前缀是否连续、续查是否属于同一 `(instance_id, dp_rank)`。
+4. 若本地 `cpu_blocks` / `disk_blocks` 为零，但实例级或 DP 级 `cpu_global_hit` / `disk_global_hit` 非零，说明前缀只存在于共享池的其他节点；确认所有节点可访问同一 pool 后，按[全局池化命中与远端权重](#global-pool-hit)启用 `w_cpu_remote` / `w_disk_remote`。
+5. 若事件齐备仍无命中，按[跨介质匹配说明](../../../design/kv_conductor.md#匹配逻辑与查询流程)检查前缀是否连续、续查是否属于同一 `(instance_id, dp_rank)`、以及全局走查是否被缺失边截断。

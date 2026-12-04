@@ -205,6 +205,8 @@ class _KvCacheAffinity(BuiltinEndpointPolicy):
                 w_npu=client._kv_affinity_w_npu,
                 w_cpu=client._kv_affinity_w_cpu,
                 w_disk=client._kv_affinity_w_disk,
+                w_cpu_remote=client._kv_affinity_w_cpu_remote,
+                w_disk_remote=client._kv_affinity_w_disk_remote,
                 hit_rate_threshold=client._kv_affinity_hit_rate_threshold,
                 top_k=max(1, top_k),
             )

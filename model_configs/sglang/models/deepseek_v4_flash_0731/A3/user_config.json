@@ -46,7 +46,9 @@
           "mode": "unified",
           "w_npu": 1.0,
           "w_cpu": 0.0,
-          "w_disk": 0.0
+          "w_disk": 0.0,
+          "w_cpu_remote": 0.0,
+          "w_disk_remote": 0.0
         }
       },
       "exception_config": {
@@ -139,6 +141,7 @@
     "kv_conductor_config": {
       "http_server_port": 13333,
       "block_size": 128,
+      "global_hit": false,
       "engine_type": "sglang",
       "model_path": "/mnt/weight/DeepSeek-V4-Flash-DSpark-w4a8"
     }

@@ -40,9 +40,13 @@ KV 数据保留在引擎或存储后端，Conductor 保存索引。
 
 **匹配语义**：查询先收集每 DP 各介质的绝对覆盖终点，再按优先级 NPU > CPU > Disk
 互斥切分为 `npu_blocks` / `cpu_blocks` / `disk_blocks`（同前缀副本只归最高优先级介质）。
-`matched_tokens = (npu + cpu + disk) × block_size`（未加权真实覆盖）。亲和性评分由
-Coordinator 调度器（`kv_cache_affinity`）按 `*_blocks` 与配置项
-`scheduler_config.kv_affinity.w_npu/w_cpu/w_disk`（默认 `1.0/1.0/0.0`）加权后完成。
+`matched_tokens = (npu + cpu + disk) × block_size`（未加权真实覆盖）。同一查询还会计算
+**池化全局视图**：忽略块归属、在整个共享 pool 的边图上走查，产出实例级 root 命中
+`cpu_global_hit` / `disk_global_hit` 与每 DP 的全局命中；本地字段表示“本节点池化副本”，
+全局字段表示“整个共享 pool 可达”。亲和性评分由 Coordinator 调度器
+（`kv_cache_affinity`）按 `*_blocks` 与配置项
+`scheduler_config.kv_affinity.w_npu/w_cpu/w_disk`（默认 `1.0/1.0/0.0`）加权后完成；
+全局命中默认不计分，由 `w_cpu_remote` / `w_disk_remote`（默认 `0.0`）显式启用。
 
 ## 多级存储介质设计
 
@@ -211,6 +215,11 @@ CPU/Disk 不使用完整 RadixTree，而是轻量的 **continuation-edge 图**�
 块不同的实例标识，破坏跨介质聚合。枚举另有 `IpAndDpRank`（按 IP + DP 精确匹配），
 当前后端未选用，保留作扩展。
 
+上表的 `IpOnly` 归属只决定本地 `cpu_blocks` / `disk_blocks` 的节点归属；池化全局命中
+（`cpu_global_hit` / `disk_global_hit`）由 Phase 4 的忽略 owner 走查产生，不改变事件归属
+或索引结构。全局命中假设同一服务的所有节点都能访问同一个共享 pool；节点隔离池部署应
+保持远端权重为 0。
+
 **注册流程差异**：
 
 ```text
@@ -364,17 +373,44 @@ Coordinator 的 `re_register_interval_sec` 默认 0，周期对账关闭。开�
   └──────────────────────────────────────────────────────────┘
                            │
                            ▼
-  ┌─ Phase 4: Aggregate ─────────────────────────────────────┐
-  │  build_response:                                         │
+  ┌─ Phase 4: Pool-global View ──────────────────────────────┐
+  │  annotate_global_coverage / GlobalWalker                 │
+  │  walk edges WITHOUT owner filtering                      │
+  │    an edge exists while any node still holds the block   │
+  │                                                          │
+  │  cpu seeds:  root, local CPU end, HBM breakpoint         │
+  │  disk seeds: root, local Disk end, HBM breakpoint,       │
+  │              global CPU end                              │
+  │  -> per-DP cpu_global_hit / disk_global_hit              │
+  │  -> instance-level root hits (fallback for absent DPs)   │
+  └──────────────────────────────────────────────────────────┘
+                           │
+                           ▼
+  ┌─ Phase 5: Local Aggregate ───────────────────────────────┐
+  │  build_response consumes local ends + global ends:       │
   │    per (instance, dp_rank):                              │
   │      collect npu_end / cpu_end / disk_end                │
-  │      exclusive *_blocks (NPU > CPU > Disk)               │
+  │      exclusive local *_blocks (NPU > CPU > Disk)         │
+  │      global *_hit (NPU/global-CPU priority)              │
   │      matched_tokens = (npu + cpu + disk) × block_size    │
-  │    longest_matched = max(matched_tokens) across          │
-  │      DP ranks                                            │
+  │    longest_matched = max(local matched_tokens) per DP    │
   │  (tier weights applied later by Coordinator affinity)    │
   └──────────────────────────────────────────────────────────┘
 ```
+
+Phase 4 与 Phase 1–3 的本地走查共用同一份 continuation-edge 图，只是不检查
+`edge.contains(worker)`：边存在即表示池中至少有一个节点仍持有该块。因此本地字段保持
+“本节点持有”的亲和语义，全局字段表达“共享池可达”，两者互不替代。
+
+实现上，本地 root 走查用 active-set 求交一次遍历所有 owner（避免每个 owner 各走一遍）；
+全局走查从本地命中终点做 tail seeding，只走本地覆盖之外的尾巴；全局 root 已覆盖到查询
+末尾时跳过 per-DP 走查；相同 `(start_pos, last_hash)` 的 DP 共享一次走查，且整个阶段只
+持一次读锁。这些优化不改变本地/全局互斥切分、断点续查和缺失边截断语义。
+
+匹配各阶段耗时记录在 `QueryObservation` 的 `hbm_secs` / `cpu_local_secs` /
+`disk_local_secs` / `global_secs`；`query profile` 调试日志与 Prometheus
+`kv_conductor_query_stage_duration_seconds` 的 `hbm` / `cpu_local` / `disk_local` /
+`global` 标签可用于对比优化前后的占比。
 
 ### 为什么用 “断点续查” 而不是每层独立从 root 走？
 
@@ -389,6 +425,8 @@ Coordinator 的 `re_register_interval_sec` 默认 0，周期对账关闭。开�
 （NPU → CPU → Disk 依次续接）一致。root 链无条件并行走查是为了发现下层更长根副本
 或仅下层命中；响应侧再按绝对终点做互斥切分，同前缀副本不会重复计入 `*_blocks` /
 加权 `matched_tokens`——这正是弃用旧 `skip_root` 规则的原因（旧规则只会制造低估）。
+池化全局视图复用同一套连续走查，只是取消 owner 过滤；因此同样不会把缺失块之后孤立的
+块算进来，跨节点拼接只在块链真正连续时发生。
 
 ### 为什么是连续匹配而不是平铺索引？
 
@@ -568,28 +606,194 @@ Coordinator 侧通过 `kv_conductor_config.query_encoding`（默认 `"msgpack"`�
 
 ### 查询覆盖与评分长度
 
-Conductor 响应中的 `matched_tokens` 是各介质互斥覆盖的未加权总量；
-Coordinator 根据介质权重计算用于调度的匹配长度，并截断到 prompt 长度 `isl`：
+Conductor 响应同时给出**本地覆盖**和**池化全局覆盖**。`matched_tokens` 仍是本地互斥覆盖的
+未加权总量；`cpu_global_hit` / `disk_global_hit` 是池化全局视角下超出 NPU / 上层介质的
+互斥块数。Coordinator 按介质权重计算用于调度的匹配长度，并截断到 prompt 长度 `isl`：
 
 ```text
+# 本地部分（原有口径）
 raw_matched_tokens = (npu_blocks + cpu_blocks + disk_blocks) × block_size
-affinity_matched_tokens = min(round((npu_blocks × w_npu + cpu_blocks × w_cpu
-                                   + disk_blocks × w_disk) × block_size), isl)
+
+# 全局部分：Coordinator 由每 DP 的 global hit 与本地终点派生 remote 块
+local_end   = max(npu_end, cpu_end, disk_end)
+cg_end      = npu_end + cpu_global_hit
+dg_end      = max(npu_end, cg_end) + disk_global_hit
+cpu_remote  = max(0, cg_end − local_end)
+disk_remote = max(0, dg_end − max(local_end, cg_end))
+
+affinity_matched_tokens = min(round((
+    npu_blocks × w_npu
+  + cpu_blocks × w_cpu + cpu_remote × w_cpu_remote
+  + disk_blocks × w_disk + disk_remote × w_disk_remote
+) × block_size), isl)
 prefill_cost = max(0, isl − overlap_credit × affinity_matched_tokens)
 ```
 
-`longest_matched` 是实例内各 DP 原始覆盖的最大值；`affinity_matched_tokens` 是本文对评分量的命名，
-对应最终 `scheduled` 日志中的 `matched`。旧版裸整数或仅含 `matched_tokens` 的响应按原值兼容。
-这些量来自缓存索引，不能直接视为引擎最终实际复用量。
+`longest_matched` 是实例内各 DP 本地 `matched_tokens` 的最大值；`affinity_matched_tokens`
+是本文对评分量的命名，对应最终 `scheduled` 日志中的 `matched`。旧版裸整数或仅含
+`matched_tokens` 的响应按原值兼容。这些量来自缓存索引，不能直接视为引擎最终实际复用量。
+
+远端权重默认 `w_cpu_remote = w_disk_remote = 0.0`，即全局命中只上报、不参与评分；
+只有共享池部署才建议启用。`scheduled` 日志中的 `hbm/cpu/disk` 仍显示本地覆盖，
+`matched` 则包含已启用的远端加分。
+
+全局命中默认**关闭**（`kv_conductor_config.global_hit=false`，查询请求 `include_global`
+缺省为 `false`）。需要共享池全局视图时显式设置 `global_hit=true`（并配合正数
+`w_cpu_remote` / `w_disk_remote`）；关闭时 Conductor 跳过 Phase 4，响应中的全局字段为
+0，默认部署不承担全局走查开销。
+
+<a id="per-dp-hits"></a>
+
+### 每 DP 命中的读取与介质加和
+
+#### 响应字段
+
+`/query` 按 `(instance_id, dp_rank)` 返回每个 DP 的命中条目。`*_end` 是各介质的**绝对覆盖
+终点**（块），本地 `*_blocks` 和全局 `*_global_hit` 都是互斥切分后的**贡献块数**：
+
+```text
+{
+  "<tenant_id>": {
+    "<instance_id>": {
+      "longest_matched": <本地各 DP matched_tokens 的最大值>,
+      "cpu_global_hit": n,        # pool root 命中（无 DP 上下文，供缺失 DP 回退）
+      "disk_global_hit": n,       # root 视角的 Disk 命中（可从全局 CPU root 续查）
+      "DP": {
+        "<dp_rank>": {
+          "matched_tokens": <本地 (npu_blocks + cpu_blocks + disk_blocks) × block_size>,
+          "npu_blocks": n, "cpu_blocks": n, "disk_blocks": n,
+          "npu_end": n, "cpu_end": n, "disk_end": n,
+          "cpu_global_hit": n,    # 含本 DP HBM 断点续查的全局 CPU 命中
+          "disk_global_hit": n
+        }
+      }
+    }
+  }
+}
+```
+
+实例级 `cpu_global_hit` / `disk_global_hit` 只取 pool root 走查结果，用于响应中缺失的 DP
+（这些 DP 没有本地上下文，其全局覆盖就是 root）；每 DP 字段则会从该 DP 自己的 HBM 断点
+继续全局走查，因此可能比实例级更大。
+
+#### 本地与全局的切分
+
+同一 DP 内先按绝对终点比较，优先级 HBM > CPU > Disk，同前缀副本只归最高优先级介质：
+
+```text
+npu_blocks  = npu_end
+cpu_blocks  = max(0, cpu_end − npu_end)
+disk_blocks = max(0, disk_end − max(npu_end, cpu_end))
+matched_tokens = (npu_blocks + cpu_blocks + disk_blocks) × block_size
+               = max(npu_end, cpu_end, disk_end) × block_size
+```
+
+全局命中用同一套互斥语义，只是把本地终点换成池化全局终点（`cpu_pool_end` /
+`disk_pool_end` 为内部绝对终点）：
+
+```text
+cpu_global_hit  = max(0, cpu_pool_end  − npu_end)
+disk_global_hit = max(0, disk_pool_end − max(npu_end, cpu_pool_end))
+```
+
+`matched_tokens` 是本地未加权覆盖，跨介质副本不会重复计入；全局总覆盖块数为
+`npu_blocks + cpu_global_hit + disk_global_hit`。Coordinator 的亲和评分使用本地互斥块
+加远端派生块（见上节公式），而不是把两套总量直接相加。
+
+#### 远端部分的派生
+
+远端起点必须取**本地三层的最远终点** `local_end = max(npu_end, cpu_end, disk_end)`，不能
+只用同介质的本地终点：否则 local Disk 已覆盖的前缀会被 remote CPU 再计一次。派生后的
+`cpu_remote` / `disk_remote` 与本地块互不重叠。
+
+#### 池化场景下的 DP 差异
+
+- HBM 命中属于单个 DP：响应中各 DP 的 `npu_end` 可以不同。
+- **本地 CPU/Disk 命中按节点归属**：Conductor 按事件 `backend_id`（节点 IP）经
+  `hbm_ip_index` 扇出到该节点上的所有 DP（`MatchMode::IpOnly`）。同一节点（通常同一 Pod）
+  的多个 DP 会拿到完全相同的本地 CPU/Disk 边，`cpu_end` / `disk_end` 相同；
+  `cpu_blocks` / `disk_blocks` 只在扣除各自 HBM 覆盖后不同。
+- **全局命中跨节点拼接**：`cpu_global_hit` / `disk_global_hit` 的走查忽略 owner——边存在
+  即表示池中至少有一个节点还持有该块。因此节点 A 存 block 0–5、节点 B 存 6–10 时，全局
+  走查可以拼出 0–10；这是引擎 Store Connector 在共享池中真正能看到的范围。本地字段仍
+  只表示“本节点持有”，两种口径同时保留。
+- **不跨 DP 借用断点**：每个 DP 的全局续查仍从自己的 HBM 断点开始。HBM 较短的 DP 不能
+  借用另一个 DP 更长的断点，避免把不可达的后续链算给该 DP。
+- **默认评分仍以本地为主**：全局命中默认权重为 0。本地 DRAM/SSD 复用通常比跨节点拉取
+  便宜，全量启用会让各候选的 CPU/Disk 覆盖趋同、失去本地亲和信号；需要时再用
+  `w_cpu_remote` / `w_disk_remote` 按介质启用。
+- Mooncake / Memcache / YuanRong 的共享池都按这一模型处理；事件只提供存储位置，不提供
+  跨节点拓扑、租约或驱逐状态，因此全局命中仍是事件索引的估计值。
+
+#### Coordinator 的读取规则
+
+- **多 HTTP endpoint 实例**：路由 endpoint 与 DP 一一对应，按 `endpoint.id` 读取同 rank 的
+  DP 条目；缺失的 DP 使用实例级 `cpu_global_hit` / `disk_global_hit` 构造回退条目，而不是
+  直接按零命中。每个 endpoint 独立评分，请求最终只落到一个 endpoint（一个 DP），不存在
+  跨 DP 加和。
+- **单 HTTP endpoint 实例**：`_matched_raw_for_endpoint()` 在所有 DP 条目中取覆盖最大者；
+  缺失的 DP 同样使用实例级全局 root。折叠比较只在对应远端权重已启用时计入全局命中，
+  避免默认配置下改变 SGLang 的 DP pinning。
+- **候选实例完全缺失**：共享 pool 的 root 命中对所有实例相同。启用远端权重时，Coordinator
+  取 tenant 内最大的实例级 `cpu_global_hit` / `disk_global_hit` 作为缺失实例的回退，因此
+  冷实例也能获得池化加分；远端权重关闭时保持原有零命中/回退行为。
+- **实例级 root 是缺失 DP 的上界**：缺失 DP 没有本地 HBM/CPU/Disk 上下文，只能从 pool
+  root 起查；实例级字段刻意不叠加其他 DP 的 tail-seeding 结果。有本地上下文的 DP 使用
+  自己的 per-DP 字段；用其他 DP 的 tail 抬高冷 DP 会高估实际可达覆盖。
+- **不能跨 DP 求和**：一个请求只会进入一个 DP；同一 Pod 的本地 CPU/Disk 命中已出现在每个
+  DP 条目中，跨 DP 求和会重复计算，并让“多个 DP 各命中一点”的实例虚高。
+
+#### 示例
+
+**本地视角**：设 `block_size=128`，prompt 2048 token（16 块），一个实例有 3 个 Pod、
+每 Pod 2 个 DP（rank 0/1、2/3、4/5）。Pod0 的两个 DP 在同一个节点，本地 CPU/Disk 相同、
+HBM 不同：
+
+| Pod | DP | npu_end | cpu_end | disk_end | npu_blocks | cpu_blocks | disk_blocks | matched_tokens |
+|-----|----|---------|---------|----------|------------|------------|-------------|----------------|
+| Pod0 | DP0 | 6 | 10 | 12 | 6 | 4 | 2 | 12 × 128 = 1536 |
+| Pod0 | DP1 | 2 | 10 | 12 | 2 | 8 | 2 | 12 × 128 = 1536 |
+| Pod1 | DP2 | 4 | 4 | 4 | 4 | 0 | 0 | 4 × 128 = 512 |
+| Pod1 | DP3 | 0 | 4 | 4 | 0 | 4 | 0 | 4 × 128 = 512 |
+| Pod2 | DP4 | 0 | 0 | 9 | 0 | 0 | 9 | 9 × 128 = 1152 |
+| Pod2 | DP5 | 0 | 0 | 9 | 0 | 0 | 9 | 9 × 128 = 1152 |
+
+Pod0/DP0 与 DP1 的本地 CPU/Disk 终点相同，HBM 覆盖分别为 6 块和 2 块，所以互斥
+`cpu_blocks` 分别为 4 和 8；本地未加权总量都等于 Disk 终点 12 块。
+
+**全局视角**：节点 A 的 pool 存 CPU block 0–5，节点 B 存 6–10；节点 B 上的 DP 只有
+HBM 0–2（3 块），本地 CPU 无命中。查询 11 块前缀：
+
+| 实例/DP | npu_end | 本地 cpu_blocks | 全局 cpu_global_hit | 说明 |
+|---------|---------|-----------------|----------------------|------|
+| 节点 B 的 DP | 3 | 0 | 8 | 全局 11 块减去 3 块 NPU |
+| 节点 A 的 DP | 0 | 6 | 11 | 本地 0–5 + 全局 6–10 |
+
+实例级 `cpu_global_hit` 对两个实例都是 11（root 全链）。Coordinator 派生：
+
+```text
+节点 B 的 DP: local_end=3, cg_end=3+8=11, cpu_remote=8
+  默认权重: matched = 3 × 128 = 384
+  w_npu=1.0, w_cpu_remote=0.5: matched = (3 + 8×0.5) × 128 = 896
+节点 A 的 DP: local_end=6, cg_end=0+11=11, cpu_remote=5
+  w_npu=1.0, w_cpu=1.0, w_cpu_remote=0.5: matched = (6 + 5×0.5) × 128 = 1088
+```
+
+节点 A 仍因本地覆盖更多而优先；若 B 负载明显更低，远端加分可以让 B 进入候选。把
+`w_cpu_remote` 调到 `1.0` 表示远端与本地等价，选点更多交给负载。
+
+Disk 同理：节点 A 的 CPU 0–5、节点 B 的 Disk 6–9 时，实例级 `cpu_global_hit=6`、
+`disk_global_hit=4`；节点 B 上 HBM 0–2 的 DP 得到 `cpu_global_hit=3`、`disk_global_hit=4`
+（全局 Disk 10 块减去 max(3, 6)）。
 
 ### 候选、阈值与回退
 
 `ConductorApiClient.query_conductor()` 返回稀疏命中映射。`KvCacheAffinityPolicy` 先按 P/U
-可用候选收集 DP 结果：响应包含至少一个候选实例时，未报告的实例按零命中补齐；
-没有任何当前候选实例的数据时返回 `None`，由调用者回退 `load_balance`。
-多 HTTP endpoint 实例按 `endpoint.id` 读取 DP 条目，缺失的 DP 按零命中处理。
-单 HTTP endpoint 实例由 `_matched_raw_for_endpoint()` 折叠各引擎 DP 的命中条目，
-再为该 HTTP endpoint 计算亲和分。
+可用候选收集 DP 结果：响应包含至少一个候选实例时，未报告的实例按零命中补齐；启用远端
+权重时，改按 tenant 内最大的实例级全局命中补齐。没有任何当前候选实例的数据、且没有可用
+的共享池 root 命中时返回 `None`，由调用者回退 `load_balance`。
+DP 条目与 endpoint 的对应、单 endpoint 下的折叠及全局回退规则见
+[每 DP 命中的读取与介质加和](#per-dp-hits)。
 
 短于已知 `block_size` 的请求跳过查询，使用所有候选的零命中映射，仍执行命中率门槛。
 本地分词失败返回空 token IDs 时，在已知正 block size 的条件下也进入此快速路径。
@@ -600,7 +804,8 @@ prefill_cost = max(0, isl − overlap_credit × affinity_matched_tokens)
 等于阈值或空 prompt 时返回 `[]`，表示正常策略回退，不作为 conductor 查询故障。
 门槛先于 `load_gated` 筛选，故不是对最终选中 endpoint 的最低命中率保证。
 例如阈值为 0.5、候选最大加权命中率恰为 0.5 时回退；阈值为 1 时，由于匹配量已截断到 `isl`，
-门槛始终不通过。介质权重参与门槛计算，原始覆盖非零也可能得到零加权匹配量。
+门槛始终不通过。介质权重（含已启用的远端权重）参与门槛计算，原始覆盖非零也可能得到
+零加权匹配量。
 
 ### 初选、CAS 与重选
 

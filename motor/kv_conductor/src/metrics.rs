@@ -132,16 +132,32 @@ pub enum QueryStage {
     Hash,
     Match,
     Build,
+    Hbm,
+    CpuLocal,
+    DiskLocal,
+    Global,
 }
 
 impl QueryStage {
-    const ALL: [Self; 3] = [Self::Hash, Self::Match, Self::Build];
+    const ALL: [Self; 7] = [
+        Self::Hash,
+        Self::Match,
+        Self::Build,
+        Self::Hbm,
+        Self::CpuLocal,
+        Self::DiskLocal,
+        Self::Global,
+    ];
 
     fn as_str(self) -> &'static str {
         match self {
             Self::Hash => "hash",
             Self::Match => "match",
             Self::Build => "build",
+            Self::Hbm => "hbm",
+            Self::CpuLocal => "cpu_local",
+            Self::DiskLocal => "disk_local",
+            Self::Global => "global",
         }
     }
 }
@@ -299,6 +315,14 @@ pub struct QueryObservation {
     pub hash_secs: f64,
     pub match_secs: f64,
     pub build_secs: f64,
+    /// HBM radix-tree traversal.
+    pub hbm_secs: f64,
+    /// Local CPU continuation lookup.
+    pub cpu_local_secs: f64,
+    /// Local Disk continuation lookup.
+    pub disk_local_secs: f64,
+    /// Shared-pool global walk (zero when the query disables it).
+    pub global_secs: f64,
     pub query_tokens: u64,
     pub best_hbm_blocks: u64,
     pub best_cpu_blocks: u64,
@@ -333,8 +357,8 @@ pub struct ConductorMetrics {
     query_errors: [[AtomicU64; 3]; 2],
     // [endpoint: 2]
     query_duration: [AtomicHistogram<13>; 2],
-    // [endpoint: 2][stage: 3]
-    query_stage_duration: [[AtomicHistogram<13>; 3]; 2],
+    // [endpoint: 2][stage: 7] — match encloses the four sub-stages.
+    query_stage_duration: [[AtomicHistogram<13>; 7]; 2],
 
     // [source: 4][status: 5]
     events: [[AtomicU64; 5]; 4],
@@ -404,6 +428,10 @@ impl ConductorMetrics {
         stages[QueryStage::Hash as usize].observe(obs.hash_secs);
         stages[QueryStage::Match as usize].observe(obs.match_secs);
         stages[QueryStage::Build as usize].observe(obs.build_secs);
+        stages[QueryStage::Hbm as usize].observe(obs.hbm_secs);
+        stages[QueryStage::CpuLocal as usize].observe(obs.cpu_local_secs);
+        stages[QueryStage::DiskLocal as usize].observe(obs.disk_local_secs);
+        stages[QueryStage::Global as usize].observe(obs.global_secs);
 
         self.record_tier_hit(MetricTier::Hbm, obs.best_hbm_blocks, obs.best_hbm_tokens);
         self.record_tier_hit(MetricTier::Cpu, obs.best_cpu_blocks, obs.best_cpu_tokens);
@@ -546,7 +574,9 @@ impl ConductorMetrics {
             out,
             name,
             "histogram",
-            "Latency of KV Conductor query stages (hash, match, build) in seconds.",
+            "Latency of KV Conductor query stages in seconds. \
+             `match` encloses the hbm/cpu_local/disk_local/global sub-stages; \
+             do not sum them with match.",
         );
         for ep in QueryEndpoint::ALL {
             for stage in QueryStage::ALL {

@@ -702,6 +702,7 @@ class ConductorApiClient:
             "model": instances[0].model_name,
             "block_size": reg.block_size,
             "token_ids": encoded_ids,
+            "include_global": bool(getattr(reg, "global_hit", False)),
         }
         if reg.identity_mode == "v1":
             query_data["cache_identity"] = cache_identity.model_dump()

@@ -271,6 +271,8 @@ _LEGACY_KV_AFFINITY_FLAT_KEYS = {
     "kv_affinity_w_npu": "w_npu",
     "kv_affinity_w_cpu": "w_cpu",
     "kv_affinity_w_disk": "w_disk",
+    "kv_affinity_w_cpu_remote": "w_cpu_remote",
+    "kv_affinity_w_disk_remote": "w_disk_remote",
 }
 
 
@@ -411,6 +413,15 @@ class KvConductorConfig:
     - ``"json"``: legacy JSON encoding (for older kv-conductor versions).
     """
 
+    global_hit: bool = False
+    """Ask kv-conductor to compute the shared-pool global hit fields.
+
+    Default ``False`` keeps the ownership-agnostic global walk off; set
+    ``True`` (together with a positive ``w_cpu_remote`` / ``w_disk_remote``)
+    to enable shared-pool scoring. The response carries zero global fields
+    while disabled.
+    """
+
     # ── KV cache identity ─────────────────────────────────────────────
     identity_mode: str = "legacy"
     """``v1`` requires a resolved identity and server protocol confirmation for cache scores."""
@@ -489,6 +500,11 @@ class KvAffinityConfig:
     w_npu: float = 1.0
     w_cpu: float = 1.0
     w_disk: float = 0.0
+    # Weights for pool-global blocks beyond the local coverage (blocks stored
+    # by another node of the same shared pool). Default 0 keeps the previous
+    # local-only scoring; enable only when the store backend is cluster-wide.
+    w_cpu_remote: float = 0.0
+    w_disk_remote: float = 0.0
     # Minimum prefix hit rate required to keep affinity routing. 0 disables the gate
     # (always score by affinity). Values in (0, 1] require
     # max(matched_tokens) / prompt_tokens > threshold; otherwise fall back to load_balance.
@@ -1652,6 +1668,16 @@ class CoordinatorConfig:
             allow_zero=True,
         )
         self._validate_positive_number(
+            affinity.w_cpu_remote,
+            "kv_affinity.w_cpu_remote",
+            allow_zero=True,
+        )
+        self._validate_positive_number(
+            affinity.w_disk_remote,
+            "kv_affinity.w_disk_remote",
+            allow_zero=True,
+        )
+        self._validate_positive_number(
             affinity.hit_rate_threshold,
             "kv_affinity.hit_rate_threshold",
             allow_zero=True,
@@ -1698,6 +1724,18 @@ class CoordinatorConfig:
         if query_encoding not in valid_query_encodings:
             self._errors.append(
                 f"kv_conductor_config.query_encoding must be one of {valid_query_encodings}, got {query_encoding!r}"
+            )
+
+        def _positive_number(value: object) -> bool:
+            return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+        if not isinstance(conductor.global_hit, bool):
+            self._errors.append("kv_conductor_config.global_hit must be a boolean")
+        elif not conductor.global_hit and (
+            _positive_number(affinity.w_cpu_remote) or _positive_number(affinity.w_disk_remote)
+        ):
+            self._errors.append(
+                "kv_conductor_config.global_hit=false conflicts with a positive kv_affinity.w_cpu_remote/w_disk_remote"
             )
 
         # Validate host address

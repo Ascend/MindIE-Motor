@@ -322,8 +322,26 @@ impl Indexer {
         block_size: u32,
         identity: Option<&CacheIdentity>,
     ) -> (Result<QueryResponse, KvConductorError>, QueryObservation) {
+        self.query_with_identity_options_profiled(model, tenant, tokens, block_size, identity, true)
+    }
+
+    pub fn query_with_identity_options_profiled(
+        &self,
+        model: &str,
+        tenant: &str,
+        tokens: &[i64],
+        block_size: u32,
+        identity: Option<&CacheIdentity>,
+        include_global: bool,
+    ) -> (Result<QueryResponse, KvConductorError>, QueryObservation) {
         if !self.identity_config.enabled() {
-            return self.query_profiled(model, tenant, tokens, block_size);
+            return self.query_profiled_with_global(
+                model,
+                tenant,
+                tokens,
+                block_size,
+                include_global,
+            );
         }
         let mut obs = QueryObservation {
             query_tokens: tokens.len() as u64,
@@ -335,6 +353,7 @@ impl Indexer {
             identity,
             || compute_block_hash_for_seq(tokens, block_size),
             block_size,
+            include_global,
             &mut obs,
         );
         (result, obs)
@@ -358,17 +377,37 @@ impl Indexer {
         hashes: &[LocalBlockHash],
         identity: Option<&CacheIdentity>,
     ) -> (Result<QueryResponse, KvConductorError>, QueryObservation) {
+        self.query_by_hash_with_identity_options_profiled(model, tenant, hashes, identity, true)
+    }
+
+    pub fn query_by_hash_with_identity_options_profiled(
+        &self,
+        model: &str,
+        tenant: &str,
+        hashes: &[LocalBlockHash],
+        identity: Option<&CacheIdentity>,
+        include_global: bool,
+    ) -> (Result<QueryResponse, KvConductorError>, QueryObservation) {
         if !self.identity_config.enabled() {
-            return self.query_by_hash_profiled(model, tenant, hashes);
+            return self.query_by_hash_profiled_with_global(model, tenant, hashes, include_global);
         }
         let mut obs = QueryObservation {
             query_tokens: hashes.len() as u64,
             ..Default::default()
         };
-        let result = self.identity_query(model, tenant, identity, || hashes.to_vec(), 1, &mut obs);
+        let result = self.identity_query(
+            model,
+            tenant,
+            identity,
+            || hashes.to_vec(),
+            1,
+            include_global,
+            &mut obs,
+        );
         (result, obs)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn identity_query(
         &self,
         model: &str,
@@ -376,6 +415,7 @@ impl Indexer {
         identity: Option<&CacheIdentity>,
         hashes: impl FnOnce() -> Vec<LocalBlockHash>,
         multiplier: u32,
+        include_global: bool,
         obs: &mut QueryObservation,
     ) -> Result<QueryResponse, KvConductorError> {
         let identity = identity.ok_or_else(|| invalid("cache_identity is required in v1 mode"))?;
@@ -399,7 +439,15 @@ impl Indexer {
             }
         }
         obs.hash_secs = t_hash.elapsed().as_secs_f64();
-        self.match_and_build_profiled(&entry, &hashes, model, tenant, multiplier, obs)
+        self.match_and_build_profiled(
+            &entry,
+            &hashes,
+            model,
+            tenant,
+            multiplier,
+            include_global,
+            obs,
+        )
     }
 }
 

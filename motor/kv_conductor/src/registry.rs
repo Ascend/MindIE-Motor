@@ -522,12 +522,13 @@ impl WorkerRegistry {
 
     /// Query KV cache overlap for a token sequence.
     pub async fn query(&self, req: &QueryRequest) -> Result<QueryResponse, KvConductorError> {
-        let (result, obs) = self.indexer.query_with_identity_profiled(
+        let (result, obs) = self.indexer.query_with_identity_options_profiled(
             &req.model,
             &req.tenant_id,
             &req.token_ids,
             req.block_size,
             req.cache_identity.as_ref(),
+            req.include_global,
         );
         if result.is_ok() {
             self.metrics
@@ -548,11 +549,12 @@ impl WorkerRegistry {
             .map(|&h| LocalBlockHash(h))
             .collect();
         let hash_secs = t_hash.elapsed().as_secs_f64();
-        let (result, mut obs) = self.indexer.query_by_hash_with_identity_profiled(
+        let (result, mut obs) = self.indexer.query_by_hash_with_identity_options_profiled(
             &req.model,
             &req.tenant_id,
             &hashes,
             req.cache_identity.as_ref(),
+            req.include_global,
         );
         obs.hash_secs += hash_secs;
         if result.is_ok() {
@@ -916,6 +918,7 @@ mod tests {
             block_size: 4,
             token_ids: vec![1, 2, 3, 4],
             tenant_id: "tenant".into(),
+            include_global: true,
         };
         assert!(registry.query(&req).await.is_err());
         let text = registry.metrics.render(&ConductorGaugeSnapshot::default());

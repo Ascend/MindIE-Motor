@@ -1102,3 +1102,471 @@ fn test_disk_only_coverage_matched_tokens() {
     assert_eq!(dp0.disk_blocks, 1);
     assert_eq!(dp0.matched_tokens, 4);
 }
+
+fn global_test_worker(instance: &str, medium: StorageMedium) -> WorkerKey {
+    WorkerKey {
+        instance_id: instance.into(),
+        backend_id: instance.into(),
+        dp_rank: 0,
+        medium,
+    }
+}
+
+fn stored_range(
+    start: usize,
+    count: usize,
+    hashes: &[LocalBlockHash],
+    parent: Option<u64>,
+) -> KvCacheStoreData {
+    KvCacheStoreData {
+        parent_hash: parent,
+        start_position: None,
+        blocks: (0..count)
+            .map(|i| {
+                let block = start + i;
+                KvCacheStoredBlockData {
+                    block_hash: 100 + block as u64,
+                    tokens_hash: hashes[block].0,
+                }
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn test_global_cpu_hit_stitches_nodes_without_borrowing_breakpoints() {
+    let indexer = Indexer::new();
+    let entry = indexer.get_or_create("model-global-cpu", "t1");
+    let tokens: Vec<i64> = (0..44).collect(); // 11 blocks of 4 tokens
+    let hashes = compute_block_hash_for_seq(&tokens, 4);
+    assert_eq!(hashes.len(), 11);
+
+    let a_cpu = global_test_worker("node-a", StorageMedium::Cpu);
+    let b_cpu = global_test_worker("node-b", StorageMedium::Cpu);
+    let b_npu = global_test_worker("node-b", StorageMedium::Npu);
+
+    // Node A owns the root chain 0..5; node B owns 6..10 continuing from A's
+    // last block. B's HBM only covers 0..2, so its local CPU walk cannot
+    // resume at block 3 — but the pool-global walk can.
+    entry
+        .apply_event(
+            &a_cpu,
+            &KvCacheEventData::Stored(stored_range(0, 6, &hashes, None)),
+        )
+        .unwrap();
+    entry
+        .apply_event(
+            &b_cpu,
+            &KvCacheEventData::Stored(stored_range(6, 5, &hashes, Some(105))),
+        )
+        .unwrap();
+    entry
+        .apply_event(
+            &b_npu,
+            &KvCacheEventData::Stored(stored_range(0, 3, &hashes, None)),
+        )
+        .unwrap();
+
+    let resp = indexer.query("model-global-cpu", "t1", &tokens, 4).unwrap();
+    let tenant = &resp.tenants["t1"];
+
+    let a = &tenant["node-a"];
+    assert_eq!(a.cpu_global_hit, 11, "instance root covers the full chain");
+    let a_dp = &a.dp["0"];
+    assert_eq!(a_dp.cpu_blocks, 6, "A only owns the first six blocks");
+    assert_eq!(a_dp.cpu_global_hit, 11);
+
+    let b = &tenant["node-b"];
+    assert_eq!(b.cpu_global_hit, 11);
+    let b_dp = &b.dp["0"];
+    assert_eq!(b_dp.npu_end, 3);
+    assert_eq!(b_dp.cpu_blocks, 0, "B owns no root-adjacent block");
+    assert_eq!(b_dp.cpu_global_hit, 8, "11 global blocks minus 3 NPU");
+}
+
+#[test]
+fn test_global_disk_hit_continues_after_global_cpu() {
+    let indexer = Indexer::new();
+    let entry = indexer.get_or_create("model-global-disk", "t1");
+    let tokens: Vec<i64> = (0..40).collect(); // 10 blocks of 4 tokens
+    let hashes = compute_block_hash_for_seq(&tokens, 4);
+    assert_eq!(hashes.len(), 10);
+
+    let a_cpu = global_test_worker("node-a", StorageMedium::Cpu);
+    let b_disk = global_test_worker("node-b", StorageMedium::Disk);
+    let b_npu = global_test_worker("node-b", StorageMedium::Npu);
+
+    // CPU 0..5 on A, Disk 6..9 on B. B's HBM covers 0..2.
+    entry
+        .apply_event(
+            &a_cpu,
+            &KvCacheEventData::Stored(stored_range(0, 6, &hashes, None)),
+        )
+        .unwrap();
+    entry
+        .apply_event(
+            &b_disk,
+            &KvCacheEventData::Stored(stored_range(6, 4, &hashes, Some(105))),
+        )
+        .unwrap();
+    entry
+        .apply_event(
+            &b_npu,
+            &KvCacheEventData::Stored(stored_range(0, 3, &hashes, None)),
+        )
+        .unwrap();
+
+    let resp = indexer
+        .query("model-global-disk", "t1", &tokens, 4)
+        .unwrap();
+    let tenant = &resp.tenants["t1"];
+
+    let a = &tenant["node-a"];
+    assert_eq!(a.cpu_global_hit, 6);
+    assert_eq!(a.disk_global_hit, 4);
+    let a_dp = &a.dp["0"];
+    assert_eq!(a_dp.cpu_blocks, 6);
+    assert_eq!(a_dp.cpu_global_hit, 6);
+    assert_eq!(a_dp.disk_global_hit, 4);
+
+    let b = &tenant["node-b"];
+    assert_eq!(b.cpu_global_hit, 6);
+    assert_eq!(b.disk_global_hit, 4);
+    let b_dp = &b.dp["0"];
+    assert_eq!(b_dp.npu_end, 3);
+    assert_eq!(b_dp.cpu_blocks, 0);
+    assert_eq!(b_dp.disk_blocks, 0, "B has no local CPU/Disk root chain");
+    assert_eq!(b_dp.cpu_global_hit, 3, "6 global CPU blocks minus 3 NPU");
+    assert_eq!(b_dp.disk_global_hit, 4);
+}
+
+#[test]
+fn test_query_can_disable_global_hit() {
+    let indexer = Indexer::new();
+    let entry = indexer.get_or_create("model-global-off", "t1");
+    let tokens: Vec<i64> = (0..44).collect();
+    let hashes = compute_block_hash_for_seq(&tokens, 4);
+
+    let a_cpu = global_test_worker("node-a", StorageMedium::Cpu);
+    let b_cpu = global_test_worker("node-b", StorageMedium::Cpu);
+    let b_npu = global_test_worker("node-b", StorageMedium::Npu);
+    entry
+        .apply_event(
+            &a_cpu,
+            &KvCacheEventData::Stored(stored_range(0, 6, &hashes, None)),
+        )
+        .unwrap();
+    entry
+        .apply_event(
+            &b_cpu,
+            &KvCacheEventData::Stored(stored_range(6, 5, &hashes, Some(105))),
+        )
+        .unwrap();
+    entry
+        .apply_event(
+            &b_npu,
+            &KvCacheEventData::Stored(stored_range(0, 3, &hashes, None)),
+        )
+        .unwrap();
+
+    let (resp, obs) =
+        indexer.query_profiled_with_global("model-global-off", "t1", &tokens, 4, false);
+    let resp = resp.unwrap();
+    let tenant = &resp.tenants["t1"];
+
+    // Local fields are unchanged.
+    let b_dp = &tenant["node-b"].dp["0"];
+    assert_eq!(b_dp.npu_end, 3);
+    assert_eq!(b_dp.cpu_blocks, 0);
+    assert_eq!(tenant["node-a"].dp["0"].cpu_blocks, 6);
+    // Global fields are zeroed when the query opts out.
+    assert_eq!(tenant["node-a"].cpu_global_hit, 0);
+    assert_eq!(tenant["node-a"].dp["0"].cpu_global_hit, 0);
+    assert_eq!(b_dp.cpu_global_hit, 0);
+    assert_eq!(b_dp.disk_global_hit, 0);
+
+    // Phase timings are populated and finite.
+    assert!(obs.hbm_secs.is_finite());
+    assert!(obs.cpu_local_secs.is_finite());
+    assert!(obs.disk_local_secs.is_finite());
+    assert!(obs.global_secs.is_finite());
+}
+
+#[test]
+fn test_global_cpu_tail_resumes_from_local_end() {
+    let indexer = Indexer::new();
+    let entry = indexer.get_or_create("model-global-tail", "t1");
+    let tokens: Vec<i64> = (0..44).collect(); // 11 blocks
+    let hashes = compute_block_hash_for_seq(&tokens, 4);
+
+    let c_npu = global_test_worker("node-c", StorageMedium::Npu);
+    let c_cpu = global_test_worker("node-c", StorageMedium::Cpu);
+    let d_cpu = global_test_worker("node-d", StorageMedium::Cpu);
+
+    // C has HBM 0..3 and local CPU 4..7; D owns 8..10 continuing from C's
+    // local CPU end (block 7). There is no CPU root edge, so the global root
+    // hit is zero and only the local-end tail can reach D's blocks.
+    entry
+        .apply_event(
+            &c_npu,
+            &KvCacheEventData::Stored(stored_range(0, 4, &hashes, None)),
+        )
+        .unwrap();
+    entry
+        .apply_event(
+            &c_cpu,
+            &KvCacheEventData::Stored(stored_range(4, 4, &hashes, Some(103))),
+        )
+        .unwrap();
+    entry
+        .apply_event(
+            &d_cpu,
+            &KvCacheEventData::Stored(stored_range(8, 3, &hashes, Some(107))),
+        )
+        .unwrap();
+
+    let resp = indexer
+        .query("model-global-tail", "t1", &tokens, 4)
+        .unwrap();
+    let tenant = &resp.tenants["t1"];
+    let c = &tenant["node-c"];
+
+    assert_eq!(c.cpu_global_hit, 0, "no root CPU edge in this fixture");
+    let c_dp = &c.dp["0"];
+    assert_eq!(c_dp.npu_end, 4);
+    assert_eq!(c_dp.cpu_blocks, 4, "local CPU covers 4..7");
+    assert_eq!(
+        c_dp.cpu_global_hit, 7,
+        "global tail resumes at local end 8 and reaches block 11"
+    );
+}
+
+#[test]
+fn test_global_cpu_falls_back_to_hbm_breakpoint_after_local_tail() {
+    let indexer = Indexer::new();
+    let entry = indexer.get_or_create("model-global-hbm-tail", "t1");
+    let tokens: Vec<i64> = (0..44).collect(); // 11 blocks
+    let hashes = compute_block_hash_for_seq(&tokens, 4);
+
+    let c_npu = global_test_worker("node-c", StorageMedium::Npu);
+    let c_cpu = global_test_worker("node-c", StorageMedium::Cpu);
+    let d_cpu = global_test_worker("node-d", StorageMedium::Cpu);
+
+    // C has HBM 0..5 and a shorter local CPU root chain 0..2. D owns CPU 6..10
+    // continuing from C's HBM block 5, so only the HBM breakpoint can bridge
+    // the gap after the local CPU tail stops at block 3.
+    entry
+        .apply_event(
+            &c_npu,
+            &KvCacheEventData::Stored(stored_range(0, 6, &hashes, None)),
+        )
+        .unwrap();
+    entry
+        .apply_event(
+            &c_cpu,
+            &KvCacheEventData::Stored(stored_range(0, 3, &hashes, None)),
+        )
+        .unwrap();
+    entry
+        .apply_event(
+            &d_cpu,
+            &KvCacheEventData::Stored(stored_range(6, 5, &hashes, Some(105))),
+        )
+        .unwrap();
+
+    let resp = indexer
+        .query("model-global-hbm-tail", "t1", &tokens, 4)
+        .unwrap();
+    let c_dp = &resp.tenants["t1"]["node-c"].dp["0"];
+
+    assert_eq!(c_dp.npu_end, 6);
+    assert_eq!(c_dp.cpu_blocks, 0, "local CPU root ends below NPU coverage");
+    assert_eq!(
+        c_dp.cpu_global_hit, 5,
+        "HBM breakpoint 6 bridges to D's 6..10 (global end 11 minus NPU 6)"
+    );
+}
+
+#[test]
+fn test_global_disk_hit_floors_at_local_end() {
+    let indexer = Indexer::new();
+    let entry = indexer.get_or_create("model-global-disk-floor", "t1");
+    let tokens: Vec<i64> = (0..44).collect(); // 11 blocks
+    let hashes = compute_block_hash_for_seq(&tokens, 4);
+
+    let c_npu = global_test_worker("node-c", StorageMedium::Npu);
+    let c_disk = global_test_worker("node-c", StorageMedium::Disk);
+
+    // HBM 0..3, local Disk 4..9 continuing from block 3. There is no pool
+    // continuation past block 9, but the local Disk coverage must still be
+    // reflected in disk_global_hit.
+    entry
+        .apply_event(
+            &c_npu,
+            &KvCacheEventData::Stored(stored_range(0, 4, &hashes, None)),
+        )
+        .unwrap();
+    entry
+        .apply_event(
+            &c_disk,
+            &KvCacheEventData::Stored(stored_range(4, 6, &hashes, Some(103))),
+        )
+        .unwrap();
+
+    let resp = indexer
+        .query("model-global-disk-floor", "t1", &tokens, 4)
+        .unwrap();
+    let dp = &resp.tenants["t1"]["node-c"].dp["0"];
+
+    assert_eq!(dp.npu_end, 4);
+    assert_eq!(dp.disk_end, 10);
+    assert_eq!(dp.disk_blocks, 6);
+    assert_eq!(
+        dp.disk_global_hit, 6,
+        "local Disk coverage is part of the global view"
+    );
+}
+
+#[test]
+fn test_global_cpu_uses_farthest_duplicate_hbm_breakpoint() {
+    let indexer = Indexer::new();
+    let entry = indexer.get_or_create("model-global-dup-hbm", "t1");
+    let tokens: Vec<i64> = (0..48).collect(); // 12 blocks
+    let hashes = compute_block_hash_for_seq(&tokens, 4);
+
+    // Two HBM workers for the same (instance_id, dp_rank) with different
+    // backend IDs: breakpoints at depth 4 and depth 8.
+    let hbm_a = WorkerKey {
+        instance_id: "node-dp".into(),
+        backend_id: "hbm-a".into(),
+        dp_rank: 0,
+        medium: StorageMedium::Npu,
+    };
+    let hbm_b = WorkerKey {
+        instance_id: "node-dp".into(),
+        backend_id: "hbm-b".into(),
+        dp_rank: 0,
+        medium: StorageMedium::Npu,
+    };
+    let pool_cpu = global_test_worker("node-pool", StorageMedium::Cpu);
+
+    entry
+        .apply_event(
+            &hbm_a,
+            &KvCacheEventData::Stored(stored_range(0, 4, &hashes, None)),
+        )
+        .unwrap();
+    entry
+        .apply_event(
+            &hbm_b,
+            &KvCacheEventData::Stored(stored_range(0, 8, &hashes, None)),
+        )
+        .unwrap();
+    entry
+        .apply_event(
+            &pool_cpu,
+            &KvCacheEventData::Stored(stored_range(8, 4, &hashes, Some(107))),
+        )
+        .unwrap();
+
+    let resp = indexer
+        .query("model-global-dup-hbm", "t1", &tokens, 4)
+        .unwrap();
+    let dp = &resp.tenants["t1"]["node-dp"].dp["0"];
+
+    assert_eq!(dp.npu_end, 8);
+    assert_eq!(
+        dp.cpu_global_hit, 4,
+        "the depth-8 breakpoint must seed the pool chain 8..11"
+    );
+}
+
+#[test]
+fn test_global_disk_bootstrap_uses_same_position_different_hash() {
+    let indexer = Indexer::new();
+    let entry = indexer.get_or_create("model-global-same-pos", "t1");
+    let tokens: Vec<i64> = (0..40).collect(); // 10 blocks
+    let hashes = compute_block_hash_for_seq(&tokens, 4);
+
+    let cpu = global_test_worker("node-c", StorageMedium::Cpu);
+    let disk = global_test_worker("node-c", StorageMedium::Disk);
+
+    // CPU root chain 0..4 with sequence hashes 100..104.
+    entry
+        .apply_event(
+            &cpu,
+            &KvCacheEventData::Stored(stored_range(0, 5, &hashes, None)),
+        )
+        .unwrap();
+    // Disk root chain 0..4 with different sequence hashes 200..204: it ends
+    // at the same position as the CPU root but on a different chain.
+    let disk_root = KvCacheStoreData {
+        parent_hash: None,
+        start_position: None,
+        blocks: (0..5)
+            .map(|i| KvCacheStoredBlockData {
+                block_hash: 200 + i as u64,
+                tokens_hash: hashes[i].0,
+            })
+            .collect(),
+    };
+    entry
+        .apply_event(&disk, &KvCacheEventData::Stored(disk_root))
+        .unwrap();
+    // Disk suffix 5..9 continues from the CPU root's last sequence hash 104.
+    let disk_suffix = KvCacheStoreData {
+        parent_hash: Some(104),
+        start_position: None,
+        blocks: (5..10)
+            .map(|i| KvCacheStoredBlockData {
+                block_hash: 300 + i as u64,
+                tokens_hash: hashes[i].0,
+            })
+            .collect(),
+    };
+    entry
+        .apply_event(&disk, &KvCacheEventData::Stored(disk_suffix))
+        .unwrap();
+
+    let resp = indexer
+        .query("model-global-same-pos", "t1", &tokens, 4)
+        .unwrap();
+    let tenant = &resp.tenants["t1"];
+
+    assert_eq!(
+        tenant["node-c"].disk_global_hit, 5,
+        "same-position CPU/Disk roots on different chains must still be bridged"
+    );
+    let dp = &tenant["node-c"].dp["0"];
+    assert_eq!(dp.cpu_global_hit, 5);
+    assert_eq!(dp.disk_global_hit, 5);
+}
+
+#[test]
+fn test_merge_tier_breakpoints_keeps_farthest_and_cpu_tie() {
+    let hbm = vec![
+        TierBreakpoint {
+            instance_id: "inst".into(),
+            dp_rank: 0,
+            end_pos: 4,
+            last_seq: SequenceBlockHash(104),
+        },
+        TierBreakpoint {
+            instance_id: "inst".into(),
+            dp_rank: 0,
+            end_pos: 8,
+            last_seq: SequenceBlockHash(108),
+        },
+    ];
+    let cpu = vec![TierBreakpoint {
+        instance_id: "inst".into(),
+        dp_rank: 0,
+        end_pos: 8,
+        last_seq: SequenceBlockHash(208),
+    }];
+
+    let merged = IndexerEntry::merge_tier_breakpoints(&hbm, &cpu);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].end_pos, 8);
+    assert_eq!(merged[0].last_seq, SequenceBlockHash(208));
+}
