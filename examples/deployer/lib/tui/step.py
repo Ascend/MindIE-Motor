@@ -57,6 +57,7 @@ KEY_STEPS = {
     'NodeManagerAPI server is ready': 10,
     'vllm serve': 20,
     'Loading safetensors': 30,
+    'Multi-thread loading shards': 30,
     'Loading model weights': 80,
     'Graph capturing finished': 90,
     'EndpointStatus.INITIAL to EndpointStatus.NORMAL': 100,
@@ -75,7 +76,7 @@ def parse_log_line(line: str) -> int:
     for step_name, step_value in KEY_STEPS.items():
         if step_name not in line:
             continue
-        if step_name == 'Loading safetensors':
+        if step_name in ('Loading safetensors', 'Multi-thread loading shards'):
             percent_match = re.search(r'(\d+)%', line)
             if percent_match:
                 return int(int(percent_match.group(1)) / SAFETENSORS_WEIGHT + step_value)
