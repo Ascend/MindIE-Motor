@@ -996,6 +996,7 @@ async fn test_query_msgpack_endpoint() {
         block_size: 4,
         token_ids: (1..=8).collect(),
         tenant_id: "default".into(),
+        include_global: true,
     };
     let resp = client
         .post(format!("{base_url}/query"))
@@ -1060,6 +1061,7 @@ async fn test_query_by_hash_msgpack_endpoint() {
             kv_conductor::hashing::compute_block_hash_for_seq(&[1, 2, 3, 4], 4)[0].0,
         ],
         tenant_id: "default".into(),
+        include_global: true,
     };
     let resp = client
         .post(format!("{base_url}/query_by_hash"))
@@ -1099,6 +1101,7 @@ async fn test_query_msgpack_error_paths() {
         block_size: 4,
         token_ids: vec![1, 2, 3, 4],
         tenant_id: "default".into(),
+        include_global: true,
     };
     let resp = client
         .post(format!("{base_url}/query"))

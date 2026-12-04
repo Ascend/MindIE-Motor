@@ -92,8 +92,10 @@ Python 入口依次查找包内 `motor/kv_conductor/bin/kv-conductor`、源码
 ## 功能
 
 KV Conductor 维护三层存储介质的 KV Cache 索引，按绝对覆盖终点做互斥切分后
-返回各介质 `*_blocks` 与未加权覆盖长度 `matched_tokens`；介质亲和权重由
-Coordinator 调度器在 `scheduler_config.kv_affinity.w_npu/w_cpu/w_disk` 中配置并应用。
+返回各介质本地 `*_blocks` 与未加权覆盖长度 `matched_tokens`；同时用忽略 owner 的
+全局走查返回共享池命中 `cpu_global_hit` / `disk_global_hit`。介质亲和权重由
+Coordinator 调度器在 `scheduler_config.kv_affinity.w_npu/w_cpu/w_disk` 中配置并应用；
+全局命中由 `w_cpu_remote` / `w_disk_remote` 单独控制，默认 `0` 不计分。
 旧的平铺 `kv_affinity_*` 参数仅作兼容，新配置使用嵌套结构。
 
 ### HBM（NPU）— 统一模型
@@ -165,6 +167,7 @@ Engine Worker           Pool Master               KV Conductor
   - CPU：从 HBM 断点续查（仅同一 `(instance_id, dp_rank)`）；root 链（首块副本）无条件走——更长副本不会被上游较短命中掩盖
   - Disk：从 `max(HBM, CPU)` 断点续查（同样按 `(instance_id, dp_rank)` 对齐；CPU 更长时优先接 CPU）；root 链同 CPU 层无条件走
 - **连续匹配**：走到第一个缺失边即停；同一 worker 多条候选链（root + 断点）取绝对终点最远者
+- **全局视图**：本地走查之外再忽略 owner 走一遍同一张边图（CPU：root + 每 DP HBM 断点；Disk：root + 每 DP `max(HBM, 全局 CPU)`），得到共享池跨节点命中 `cpu_global_hit` / `disk_global_hit`；本地字段仍保持节点归属语义
 - **匹配缓存保留**：pool 确认后将 `(tokens_hash, parent_hash)` 保留在 `content`，默认 TTL 300 秒，跨 tier 移除存活，供后续 Disk store 使用。未确认的 `offload` 默认 TTL 600 秒，`pending_pool` 默认 TTL 60 秒；后台每 30 秒清扫，匹配成功或显式移除也会提前清理。这些 TTL 约束临时匹配状态，不是引擎 KV 缓存寿命，也不构成固定内存容量上限
 
 各后端的 CPU/Disk 适配差异：
@@ -190,13 +193,20 @@ Coordinator                                  KV Conductor
       │  200 {                                 │
       │    "default": {                        │  <- tenant_id (default "default")
       │      "inst-1": {                       │
-      │        "longest_matched": 640,         │  <- max matched_tokens across DPs
+      │        "longest_matched": 640,         │  <- max local matched_tokens across DPs
+      │        "cpu_global_hit": 4,            │  <- pool-root CPU blocks (fallback)
+      │        "disk_global_hit": 0,           │
       │        "DP": {                         │
       │          "0": {                        │
-      │            "matched_tokens": 640,      │  <- exclusive sum × block_size
-      │            "npu_blocks": 3,            │  <- exclusive NPU blocks
-      │            "cpu_blocks": 2,            │  <- exclusive CPU beyond NPU
-      │            "disk_blocks": 0            │  <- exclusive Disk beyond max(NPU,CPU)
+      │            "matched_tokens": 640,      │  <- local exclusive sum × block_size
+      │            "npu_blocks": 3,            │  <- local exclusive NPU blocks
+      │            "cpu_blocks": 2,            │  <- local exclusive CPU beyond NPU
+      │            "disk_blocks": 0,           │  <- local exclusive Disk beyond max(NPU,CPU)
+      │            "npu_end": 3,
+      │            "cpu_end": 5,
+      │            "disk_end": 5,
+      │            "cpu_global_hit": 4,        │  <- shared-pool CPU beyond NPU
+      │            "disk_global_hit": 0
       │          }                             │
       │        }                               │
       │      }                                 │
@@ -207,22 +217,36 @@ Coordinator                                  KV Conductor
 
 字段计算（每 DP / rank）：
 
-1. 收集各介质绝对覆盖终点 `npu_end` / `cpu_end` / `disk_end`
-2. 互斥切分（优先级 NPU > CPU > Disk）：
+1. 收集各介质本地绝对覆盖终点 `npu_end` / `cpu_end` / `disk_end`
+2. 本地互斥切分（优先级 NPU > CPU > Disk）：
    - `npu_blocks = npu_end`
    - `cpu_blocks = max(0, cpu_end - npu_end)`
    - `disk_blocks = max(0, disk_end - max(npu_end, cpu_end))`
-3. `matched_tokens = (npu + cpu + disk) × block_size`（未加权覆盖）
+3. `matched_tokens = (npu + cpu + disk) × block_size`（本地未加权覆盖）
 4. `longest_matched = max(各 DP matched_tokens)`
+5. 全局走查忽略 owner，得到 `cpu_pool_end` / `disk_pool_end`，再互斥切分：
+   - `cpu_global_hit = max(0, cpu_pool_end - npu_end)`
+   - `disk_global_hit = max(0, disk_pool_end - max(npu_end, cpu_pool_end))`
+   实例级同名字段只取 pool root 走查，作为缺失 DP 的回退。
 
 | 字段 | 含义 |
 |------|------|
-| `npu_blocks` / `cpu_blocks` / `disk_blocks` | 该 DP 互斥真实命中块数（同前缀副本只归最高优先级介质） |
-| `matched_tokens` | 互斥块数之和 × `block_size`（真实覆盖长度） |
-| `longest_matched` | 该实例所有 DP 的 `matched_tokens` 最大值 |
+| `npu_blocks` / `cpu_blocks` / `disk_blocks` | 该 DP 本地互斥命中块数（同前缀副本只归最高优先级介质） |
+| `matched_tokens` | 本地互斥块数之和 × `block_size`（本地覆盖长度） |
+| `longest_matched` | 该实例所有 DP 本地 `matched_tokens` 最大值 |
+| DP 级 `cpu_global_hit` / `disk_global_hit` | 共享池全局互斥命中块数（含本 DP HBM 断点续查，可跨节点拼接） |
+| 实例级 `cpu_global_hit` / `disk_global_hit` | 仅 pool root 的全局命中，供响应中缺失的 DP 回退 |
 
-调度器读取 `DP[<dp_rank>]` 的 `*_blocks`，按 `scheduler_config.kv_affinity`
-中的 `w_npu/w_cpu/w_disk`（默认 `1.0/1.0/0.0`）加权后再算亲和分（见亲和性调度文档）。
+调度器读取 `DP[<dp_rank>]` 的本地 `*_blocks` 与全局字段，按
+`scheduler_config.kv_affinity` 中的 `w_npu/w_cpu/w_disk`（默认 `1.0/1.0/0.0`）和
+`w_cpu_remote/w_disk_remote`（默认 `0.0/0.0`）加权后再算亲和分（见亲和性调度文档）。
+远端块由本地最远终点 `max(npu_end, cpu_end, disk_end)` 与全局命中派生，避免与本地
+已覆盖前缀重复计算。
+
+`/query` 与 `/query_by_hash` 接受可选的 `include_global`（默认 `false`）。设为 `true`
+时才执行全局走查；关闭时响应中的 `cpu_global_hit` / `disk_global_hit` 为 0。匹配阶段耗时写入
+`QueryObservation` 的 `hbm_secs` / `cpu_local_secs` / `disk_local_secs` / `global_secs`，
+`RUST_LOG=...kv_conductor=trace` 下的 `query profile` 日志会输出对应微秒数。
 
 ## 启动参数
 

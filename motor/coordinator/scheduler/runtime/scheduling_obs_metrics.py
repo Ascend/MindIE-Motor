@@ -361,15 +361,19 @@ def record_selection_kv_context(
         # Only track KV attribution when kv_cache_affinity participated or prompt was queried.
         return
 
+    def _predicted_tokens(rec: object) -> int:
+        """Unweighted coverage is element 4 when present; older tuples use element 0."""
+        if not isinstance(rec, (tuple, list)) or not rec:
+            return 0
+        return int((rec[4] if len(rec) > 4 else rec[0]) or 0)
+
     best_matched = 0
     for rec in affinity_debug.values():
-        if isinstance(rec, (tuple, list)) and rec:
-            matched = int(rec[0] or 0)
-            best_matched = max(best_matched, matched)
+        best_matched = max(best_matched, _predicted_tokens(rec))
 
     selected_rec = affinity_debug.get((selected_instance_id, selected_endpoint_id))
     selected_known = isinstance(selected_rec, (tuple, list)) and bool(selected_rec)
-    selected_matched = int(selected_rec[0] or 0) if selected_known else 0
+    selected_matched = _predicted_tokens(selected_rec) if selected_known else 0
     selected_tiers = selected_rec[3] if selected_known and len(selected_rec) > 3 else None
     # Only an endpoint that was in the affinity candidate set can be an LB abandonment.
     # Pinned or plugin endpoints absent from kv_affinity_debug are not treated as a 0-token hit.

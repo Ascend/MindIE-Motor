@@ -257,21 +257,56 @@ longest_matched = max(matched_tokens over DP ranks)
 
 The conductor reports **raw coverage**, not weighted scores — the old
 `--hbm-weight/--cpu-weight/--disk-weight` CLI flags and `total_score`
-response field no longer exist. Coordinator `kv_cache_affinity` applies tier
-weights when ranking:
+response field no longer exist. A second, ownership-agnostic pass reports the
+shared-pool view (`annotate_global_coverage` / `GlobalWalker`; `query_global_hits`
+remains the simple one-shot helper used by tests, not the production path):
 
 ``` text
-affinity_matched = round((npu×w_npu + cpu×w_cpu + disk×w_disk) × block_size)
+cpu_global_hit  = max(0, cpu_pool_end  - npu_end)
+disk_global_hit = max(0, disk_pool_end - max(npu_end, cpu_pool_end))
+# instance-level fields are the pool-root hits, used as the fallback for
+# DP ranks absent from the sparse DP map.
+```
+
+Local fields stay node-attributed; global fields may stitch blocks stored by
+different nodes. Per-DP global continuation still starts from that DP's own HBM
+breakpoint, so a DP cannot borrow another DP's longer breakpoint.
+
+Coordinator `kv_cache_affinity` applies tier weights when ranking; remote
+coverage is derived from the global hits and the local farthest end:
+
+``` text
+local_end   = max(npu_end, cpu_end, disk_end)
+cg_end      = npu_end + cpu_global_hit
+dg_end      = max(npu_end, cg_end) + disk_global_hit
+cpu_remote  = max(0, cg_end - local_end)
+disk_remote = max(0, dg_end - max(local_end, cg_end))
+affinity_matched = round((npu×w_npu + cpu×w_cpu + disk×w_disk
+                        + cpu_remote×w_cpu_remote + disk_remote×w_disk_remote) × block_size)
 ```
 
 Defaults in `SchedulerConfig.kv_affinity`: `w_npu=1.0`, `w_cpu=1.0`,
-`w_disk=0.0` (non-negative). Coordinator caps `affinity_matched` to `isl`.
+`w_disk=0.0`, `w_cpu_remote=0.0`, `w_disk_remote=0.0` (non-negative). The
+remote weights are opt-in for shared pools; with both zero, behavior is
+identical to the local-only model. Coordinator caps `affinity_matched` to `isl`.
+
+`/query` and `/query_by_hash` accept `include_global` (default `false`). The
+pool-global Phase 4 walk is opt-in; when `false` the global fields are zero. The
+Coordinator sends `include_global` from `kv_conductor_config.global_hit`
+(default `false`; enable it together with a positive remote weight).
+Per-phase timings live in `QueryObservation::{hbm_secs, cpu_local_secs,
+disk_local_secs, global_secs}` and render in the `query profile` log and the
+`kv_conductor_query_stage_duration_seconds` labels. Local root walks use an
+active-owner intersection; global walks resume from the local coverage end and
+memoize `(start_pos, last_hash)` tails.
 `hit_rate_threshold=0` disables only the hit-rate gate. A positive threshold requires the best
 weighted `affinity_matched / isl` to be strictly greater; equality falls back, and threshold `1`
 always declines affinity. The gate precedes load-gated filtering. Sparse query results are
-zero-filled across candidates when at least one current instance is reported; no current instance
-data yields load-balance fallback. See [Coordinator scheduling](coordinator.md)
-for CAS re-pick and ledger semantics.
+zero-filled across candidates when at least one current instance is reported. With remote
+weights enabled, an absent candidate instance inherits the tenant's largest instance-root
+global hit instead; a tenant-root hit also keeps affinity usable when no current candidate
+instance is reported. Otherwise no current instance data yields load-balance fallback. See
+[Coordinator scheduling](coordinator.md) for CAS re-pick and ledger semantics.
 
 ---
 
@@ -524,6 +559,13 @@ Indexer.query(model, tenant, token_ids, block_size)
   ├─ Disk lower_tier_lookup(merge(hbm_breaks, cpu_breaks) per DP)
   │   Same root + filtered resume as CPU.
   │
+  ├─ Pool-global view (annotate_global_coverage / GlobalWalker)
+  │   GlobalWalker ignores owner filtering; edge existence = any holder.
+  │   CPU seeds: root, local CPU end, HBM breakpoint (farthest wins).
+  │   Disk seeds: root, local Disk end, HBM breakpoint, global CPU end.
+  │   Tails are memoized by (start_pos, last_hash); one read guard per phase.
+  │   → per-DP cpu_global_hit / disk_global_hit + instance root hits.
+  │
   └─ Score aggregation (build_response):
       per-DP exclusive *_blocks (NPU > CPU > Disk)
       matched_tokens = (npu + cpu + disk) × block_size
@@ -538,11 +580,18 @@ Indexer.query(model, tenant, token_ids, block_size)
   "default": {
     "prefill-0": {
       "longest_matched": 384,
+      "cpu_global_hit": 4,
+      "disk_global_hit": 0,
       "DP": {"0": {
         "matched_tokens": 384,
         "npu_blocks": 3,
         "cpu_blocks": 0,
-        "disk_blocks": 0
+        "disk_blocks": 0,
+        "npu_end": 3,
+        "cpu_end": 3,
+        "disk_end": 0,
+        "cpu_global_hit": 4,
+        "disk_global_hit": 0
       }}
     }
   }
@@ -550,9 +599,13 @@ Indexer.query(model, tenant, token_ids, block_size)
 ```
 
 Example assumes exclusive `npu_blocks=3`, `block_size=128` → coverage `matched_tokens=384`.
-Coordinator affinity re-weights `*_blocks` via `scheduler_config.kv_affinity`.
-Each `DpBlocks` object carries `matched_tokens` (cached prefix length in
-tokens) and exclusive `npu_blocks` / `cpu_blocks` / `disk_blocks` raw counts.
+Coordinator affinity re-weights `*_blocks` via `scheduler_config.kv_affinity`;
+`cpu_global_hit` / `disk_global_hit` are re-weighted by `w_cpu_remote` /
+`w_disk_remote` after the remote portion is derived. Each `DpBlocks` object
+carries `matched_tokens` (local cached prefix in tokens), local exclusive
+`npu_blocks` / `cpu_blocks` / `disk_blocks`, absolute local ends, and the
+pool-global exclusive hits. Instance-level global hits are the root-only
+fallback for DP ranks missing from the sparse map.
 
 ---
 

@@ -225,6 +225,10 @@ pub struct QueryRequest {
     pub token_ids: Vec<i64>,
     #[serde(default = "default_tenant")]
     pub tenant_id: String,
+    /// Compute the shared-pool global hit fields. Defaults to false so the
+    /// global walk is opt-in; set true to enable it.
+    #[serde(default)]
+    pub include_global: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_identity: Option<crate::identity::CacheIdentity>,
 }
@@ -240,6 +244,9 @@ pub struct QueryByHashRequest {
     pub block_hashes: Vec<u64>,
     #[serde(default = "default_tenant")]
     pub tenant_id: String,
+    /// See [`QueryRequest::include_global`].
+    #[serde(default)]
+    pub include_global: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_identity: Option<crate::identity::CacheIdentity>,
 }
@@ -249,8 +256,11 @@ pub struct QueryByHashRequest {
 //
 // Python reads:
 //   rsp[tenant_id][instance_id]["longest_matched"]            (in tokens)
+//   rsp[tenant_id][instance_id]["cpu_global_hit"]             (pool-root blocks)
+//   rsp[tenant_id][instance_id]["disk_global_hit"]            (pool-root blocks)
 //   rsp[tenant_id][instance_id]["DP"][dp_rank_str]            (DpBlocks obj:
-//     matched_tokens / npu_blocks / cpu_blocks / disk_blocks)
+//     matched_tokens / npu_blocks / cpu_blocks / disk_blocks /
+//     npu_end / cpu_end / disk_end / cpu_global_hit / disk_global_hit)
 // ---------------------------------------------------------------------------
 
 /// Per-DP matched block counts across storage media.
@@ -276,6 +286,12 @@ pub struct DpBlocks {
     pub cpu_end: u32,
     /// Absolute Disk coverage end (blocks), before exclusive partition.
     pub disk_end: u32,
+    /// Pool-global exclusive CPU hit blocks (beyond NPU). Unlike `cpu_blocks`,
+    /// this counts blocks stored by any node of the shared pool, not only the
+    /// DP's own node.
+    pub cpu_global_hit: u32,
+    /// Pool-global exclusive Disk hit blocks (beyond max(NPU, global CPU)).
+    pub disk_global_hit: u32,
 }
 
 /// Per-instance match data returned in query response.
@@ -283,6 +299,12 @@ pub struct DpBlocks {
 pub struct InstanceMatchData {
     /// Longest continuous prefix match across all DP ranks, in tokens.
     pub longest_matched: u32,
+    /// Pool-root exclusive CPU hit blocks (no DP-local context). The
+    /// Coordinator uses this as the global fallback for DP ranks absent from
+    /// `DP`.
+    pub cpu_global_hit: u32,
+    /// Pool-root exclusive Disk hit blocks.
+    pub disk_global_hit: u32,
     /// Per-DP-rank matched block counts across media.
     #[serde(rename = "DP")]
     pub dp: HashMap<String, DpBlocks>,
@@ -308,9 +330,11 @@ pub struct QueryResponse {
 // The MessagePack response mirrors the JSON wire shape exactly:
 //
 // ```text
-// { tenant_id: { instance_id: { longest_matched, DP:
+// { tenant_id: { instance_id: {
+//     longest_matched, cpu_global_hit, disk_global_hit, DP:
 //   { rank: { matched_tokens, npu_blocks, cpu_blocks, disk_blocks,
-//             npu_end, cpu_end, disk_end } } } } } }
+//             npu_end, cpu_end, disk_end,
+//             cpu_global_hit, disk_global_hit } } } } }
 // ```
 
 /// Content-Type values accepted as MessagePack on the query endpoints.
@@ -354,15 +378,19 @@ pub fn encode_query_response_msgpack(response: &QueryResponse, out: &mut Vec<u8>
         .expect("write map len");
         for (instance, data) in instances {
             write_str(out, instance).expect("write instance");
-            write_map_len(out, 2).expect("instance map len");
+            write_map_len(out, 4).expect("instance map len");
             write_str(out, "longest_matched").expect("write key");
             write_u32(out, data.longest_matched).expect("write longest_matched");
+            write_str(out, "cpu_global_hit").expect("write key");
+            write_u32(out, data.cpu_global_hit).expect("write cpu_global_hit");
+            write_str(out, "disk_global_hit").expect("write key");
+            write_u32(out, data.disk_global_hit).expect("write disk_global_hit");
             write_str(out, "DP").expect("write key");
             write_map_len(out, u32::try_from(data.dp.len()).expect("dp len fits u32"))
                 .expect("write map len");
             for (rank, blocks) in &data.dp {
                 write_str(out, rank).expect("write rank");
-                write_map_len(out, 7).expect("blocks map len");
+                write_map_len(out, 9).expect("blocks map len");
                 write_str(out, "matched_tokens").expect("write key");
                 write_u32(out, blocks.matched_tokens).expect("write matched_tokens");
                 write_str(out, "npu_blocks").expect("write key");
@@ -377,6 +405,10 @@ pub fn encode_query_response_msgpack(response: &QueryResponse, out: &mut Vec<u8>
                 write_u32(out, blocks.cpu_end).expect("write cpu_end");
                 write_str(out, "disk_end").expect("write key");
                 write_u32(out, blocks.disk_end).expect("write disk_end");
+                write_str(out, "cpu_global_hit").expect("write key");
+                write_u32(out, blocks.cpu_global_hit).expect("write cpu_global_hit");
+                write_str(out, "disk_global_hit").expect("write key");
+                write_u32(out, blocks.disk_global_hit).expect("write disk_global_hit");
             }
         }
     }
@@ -800,6 +832,8 @@ mod tests {
                 npu_end: 6,
                 cpu_end: 6,
                 disk_end: 0,
+                cpu_global_hit: 6,
+                disk_global_hit: 0,
             },
         );
         imd.dp.insert(
@@ -812,6 +846,8 @@ mod tests {
                 npu_end: 0,
                 cpu_end: 4,
                 disk_end: 0,
+                cpu_global_hit: 4,
+                disk_global_hit: 0,
             },
         );
 
@@ -986,6 +1022,7 @@ mod tests {
             block_size: 128,
             token_ids: (0..100_000).map(|i| i % 32000).collect(),
             tenant_id: "default".into(),
+            include_global: true,
         };
         let encoded = rmp_serde::to_vec(&req).unwrap();
         let decoded: QueryRequest = rmp_serde::from_slice(&encoded).unwrap();
@@ -996,6 +1033,18 @@ mod tests {
     }
 
     #[test]
+    fn test_query_request_include_global_defaults_false() {
+        let packed = rmp_serde::to_vec(&serde_json::json!({
+            "model": "m",
+            "block_size": 4,
+            "token_ids": [1, 2, 3, 4],
+        }))
+        .unwrap();
+        let decoded: QueryRequest = rmp_serde::from_slice(&packed).unwrap();
+        assert!(!decoded.include_global);
+    }
+
+    #[test]
     fn test_query_by_hash_request_msgpack_roundtrip() {
         let req = QueryByHashRequest {
             cache_identity: None,
@@ -1003,6 +1052,7 @@ mod tests {
             block_size: 128,
             block_hashes: (0..10_000).map(|i| (i as u64) * 2654435761).collect(),
             tenant_id: "default".into(),
+            include_global: true,
         };
         let encoded = rmp_serde::to_vec(&req).unwrap();
         let decoded: QueryByHashRequest = rmp_serde::from_slice(&encoded).unwrap();
@@ -1058,6 +1108,8 @@ mod tests {
                 npu_end: 3,
                 cpu_end: 3,
                 disk_end: 0,
+                cpu_global_hit: 3,
+                disk_global_hit: 0,
             },
         );
         dp.insert(
@@ -1070,12 +1122,16 @@ mod tests {
                 npu_end: 1,
                 cpu_end: 4,
                 disk_end: 0,
+                cpu_global_hit: 4,
+                disk_global_hit: 0,
             },
         );
         instances.insert(
             "prefill-0".to_string(),
             InstanceMatchData {
                 longest_matched: 512,
+                cpu_global_hit: 4,
+                disk_global_hit: 0,
                 dp,
             },
         );

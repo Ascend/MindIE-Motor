@@ -271,7 +271,7 @@ The policy is selected per role by `SchedulerConfig.type_for_role()`: `prefill_s
 - `unified` (default) — single score fusing affinity and live load; pick the minimum
 - `load_gated` — keep the N least-loaded endpoints, then pick the longest cached prefix
 
-Tunables live under `CoordinatorConfig.scheduler_config.kv_affinity`: `mode`, `load_weight`, `overlap_credit`, `prefill_load_scale`, `load_gate_topn`, `w_npu`, `w_cpu`, `w_disk`, `hit_rate_threshold`.
+Tunables live under `CoordinatorConfig.scheduler_config.kv_affinity`: `mode`, `load_weight`, `overlap_credit`, `prefill_load_scale`, `load_gate_topn`, `w_npu`, `w_cpu`, `w_disk`, `w_cpu_remote`, `w_disk_remote`, `hit_rate_threshold`. The remote weights default to `0.0` and score the pool-global blocks beyond local coverage; `kv_conductor_config.global_hit` (default `true`) controls whether the conductor computes those fields at all.
 
 Dynamic-bucket tunables live directly under `scheduler_config`: `dynamic_bucket_boundaries` (inclusive upper bounds in tokens; the bucket count is boundaries plus one, default `[32768]`), `dynamic_bucket_medians`, `dynamic_bucket_counts` (per-bucket instance counts or ratio weights; every endpoint of one instance shares that instance's bucket; isolation is by instance count, not DP rank), and the per-bucket scales `dynamic_bucket_length_scales` / `dynamic_bucket_load_scales` (empty lists broadcast `1.0` / `4.0` to every bucket; explicit lists must contain one positive finite value per bucket). Deprecated two-bucket scalars (`dynamic_bucket_border`, `*_median`, `*_scale`, `*_bucket_count`) are migrated by `CoordinatorConfig.from_json` into the list layout with a warning; any list-based field present wins and the scalars are ignored. An internal `dynamic_bucket_legacy_layout` marker is forwarded through the connection manager and client: migrated medians retain independent `short > 0` / `long > border` validation, and a single positive legacy count fixes that side while the other gets the remainder (clamped to keep both nonempty). New list counts use whole-pool proportional quotas and largest remainders before repairing empty buckets; they do not reserve one slot per bucket before applying weights. `AsyncSchedulerClient` always builds `MultiBucketSelector`; a single boundary yields the classic short/long split. Prefill and Union use the bucket selector when `prefill_scheduler_type=dynamic_bucket`; Decode enables it independently with `decode_scheduler_type=dynamic_bucket`. Encode falls back to load balance and retains multimodal workload accounting when its shared prefill policy selects dynamic buckets. Either role setting enables tokenizer metadata extraction and eager tokenizer loading even without KV events or a Conductor service. Workers send every endpoint in the selected bucket so the CAS slow path can reselect the lightest member from its fresh workload view.
 
@@ -285,7 +285,10 @@ collected candidates before load-gated filtering, not over the final selected en
 
 **Candidate and fallback contract:** Conductor responses are sparse. When at least one current
 candidate instance is reported, `_collect_load_candidates` includes every available candidate,
-treating missing instances/DPs as zero-match. No current instance data or missing tenant data
+treating missing instances/DPs as zero-match. With remote weights enabled, a missing DP/instance
+inherits the instance-level (or tenant-level) pool-root hit, but only for media whose remote
+weight is positive; the fallback gate is per medium, so a non-zero global field for a zero-weight
+medium does not keep affinity alive. No current instance data (and no enabled tenant-root hit)
 returns `None` for load-balance fallback. Prompts shorter than a known block size (including
 empty tokenization results) skip the query and synthesize all-zero matches; the threshold still
 applies. Three consecutive query failures open a process-local circuit for 30 seconds.

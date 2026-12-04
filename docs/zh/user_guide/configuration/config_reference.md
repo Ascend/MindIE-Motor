@@ -488,12 +488,15 @@ motor_coordinator_config字段配置样例如下所示：
       "w_npu": 1.0,
       "w_cpu": 1.0,
       "w_disk": 0.0,
+      "w_cpu_remote": 0.0,
+      "w_disk_remote": 0.0,
       "hit_rate_threshold": 0.0
     },
     "kv_conductor_config": {
       "conductor_service": "",
       "http_server_port": 13333,
       "query_encoding": "msgpack",
+      "global_hit": false,
       "block_size": 128,
       "engine_type": "vLLM",
       "model_path": "",
@@ -707,8 +710,10 @@ motor_coordinator_config字段配置样例如下所示：
 | prefill_load_scale | float | unified 模式下（经亲和折扣后的）prefill 成本权重。默认值：`1.0`。 |
 | load_gate_topn | int | load_gated 模式下先保留负载最低的 N 个 endpoint 再做亲和择优；`0` 时回退为 `2`。默认值：`0`。 |
 | w_npu | float | 互斥 NPU 命中块权重。默认值：`1.0`。 |
-| w_cpu | float | 互斥 CPU 命中块权重。默认值：`1.0`。 |
-| w_disk | float | 互斥 Disk 命中块权重。默认值：`0.0`。 |
+| w_cpu | float | 本地互斥 CPU 命中块权重。默认值：`1.0`。 |
+| w_disk | float | 本地互斥 Disk 命中块权重。默认值：`0.0`。 |
+| w_cpu_remote | float | 共享池全局 CPU 命中中超出本地覆盖部分的权重；`0` 表示不计跨节点命中，`1.0` 表示视同本地复用。默认值：`0.0`。仅在所有节点可访问同一池化后端时启用。 |
+| w_disk_remote | float | 共享池全局 Disk 命中中超出本地覆盖部分的权重。默认值：`0.0`。节点隔离 SSD 应保持 `0`。 |
 | hit_rate_threshold | float | 亲和性命中率门槛，取值 `[0, 1]`。默认 `0` 只关闭该门槛，其他回退仍生效。大于 0 时，全部候选的最大加权前缀命中率必须 **严格大于** 该阈值；相等也回退 `load_balance`，`1` 始终回退。门槛在 `load_gated` 筛选之前计算，不保证最终 endpoint 自身超过阈值。 |
 | **scheduler_config 动态分桶旧字段（已废弃，仍兼容）** |-|-|
 | dynamic_bucket_border | int | **已废弃**。旧双桶请求初选分界（token）。仅存在旧字段时迁移为 `dynamic_bucket_boundaries=[border]`，缺省 `32768`。 |
@@ -797,6 +802,7 @@ motor_coordinator_config字段配置样例如下所示：
 | conductor_service |string|conductor服务IP或域名，默认为空。|
 | http_server_port |int|KV Conductor的HTTP服务端口，默认值：13333，取值范围：[1024,65535]。|
 | query_encoding |string|Conductor `/query` 请求编码，默认 `msgpack`，合法值为 `msgpack` / `json`。响应按服务器 Content-Type 解码，请求不自动降级。先升级 conductor 再升级 Coordinator；新 Coordinator 对接仅支持 JSON 的旧 conductor 时显式设为 `json`。不要写在旧 `prefill_kv_event_config` 下，该字段不在旧配置迁移列表中。|
+| global_hit |bool|是否在 `/query` 中计算共享池全局命中（`cpu_global_hit` / `disk_global_hit`）。默认 `false`，需要共享池全局评分时显式设为 `true`；此时 Coordinator 发送 `include_global=true`，Conductor 执行全局走查。设为 `false` 时响应全局字段为 0、默认查询不承担全局走查开销；若同时把任一远端权重设为正数，配置校验会报错。旧版 Conductor 不认识该查询字段，仍按自身行为处理。|
 | block_size |int|正整数，默认 `128`。必须对齐主注意力组 KV 事件的粒度；DeepSeek V4 / 混合 KV 不一定等于引擎 `--block-size`，也不固定为 512。各模型参考值见[常见模型的 block_size 参考](../features/inference_scheduling/kvcache_affinity.md#model-block-size)，排查步骤见[混合 KV 配置](../features/inference_scheduling/kvcache_affinity.md#deepseek-v4)。|
 | endpoint |string|HBM 事件端口的回退模式，默认为空；从 Prefill 或 Union 的 `kv-events-config.endpoint` 推导。格式 `tcp://*:<port>`，注册 HBM 时替换 IP 并加 DP 秩。|
 | replay_endpoint |string|引擎回放端口模式，默认为空；从 Prefill 或 Union 事件配置推导。格式 `tcp://*:<port>`，注册 HBM 时替换 IP 并加 DP 秩。回放受历史缓冲及首次实例注册限制，不保证每个 DP 自动恢复。|

@@ -720,8 +720,43 @@ def test_query_msgpack_wire_format(mock_http):
     assert decoded["model"] == "test-model"
     assert decoded["block_size"] == 128
     assert decoded["token_ids"] == token_ids
+    assert decoded["include_global"] is False
     # tenant_id is omitted on the wire when it equals the default.
     assert decoded.get("tenant_id", TENANT_ID) == TENANT_ID
+
+
+@patch("motor.coordinator.api_client.conductor_api_client.SafeHTTPSClient")
+def test_query_can_disable_global_hit(mock_http):
+    """global_hit=False asks the conductor to skip the pool-global walk."""
+    expected = {TENANT_ID: {"vllm-prefill-1": {"longest_matched": 100}}}
+    _mock_successful_query(mock_http, response=expected)
+    instances = [_make_mock_instance(1)]
+
+    with _setup_reg_config("Mooncake", global_hit=False):
+        result = ConductorApiClient.query_conductor(instances, [1, 2, 3])
+    assert result == expected
+
+    mock_client = mock_http.return_value.__enter__.return_value
+    body = mock_client.post_bytes.call_args[0][1]
+    decoded = msgspec.msgpack.decode(body)
+    assert decoded["include_global"] is False
+
+
+@patch("motor.coordinator.api_client.conductor_api_client.SafeHTTPSClient")
+def test_query_can_enable_global_hit(mock_http):
+    """global_hit=True asks the conductor to compute the pool-global fields."""
+    expected = {TENANT_ID: {"vllm-prefill-1": {"longest_matched": 100}}}
+    _mock_successful_query(mock_http, response=expected)
+    instances = [_make_mock_instance(1)]
+
+    with _setup_reg_config("Mooncake", global_hit=True):
+        result = ConductorApiClient.query_conductor(instances, [1, 2, 3])
+    assert result == expected
+
+    mock_client = mock_http.return_value.__enter__.return_value
+    body = mock_client.post_bytes.call_args[0][1]
+    decoded = msgspec.msgpack.decode(body)
+    assert decoded["include_global"] is True
 
 
 @patch("motor.coordinator.api_client.conductor_api_client.SafeHTTPSClient")
@@ -762,6 +797,7 @@ def test_identity_query_requires_confirmation_and_keeps_shared_wire_fields(mock_
         "model": "test-model",
         "block_size": 128,
         "token_ids": [1, 2],
+        "include_global": False,
         "cache_identity": identity.model_dump(),
     }
 
@@ -816,6 +852,7 @@ def _setup_reg_config(
     replay_endpoint="",
     query_encoding="msgpack",
     identity_mode="legacy",
+    global_hit=False,
 ):
     """Patch ConductorApiClient's config for registration testing."""
     from motor.config.coordinator import KvConductorConfig, SchedulerConfig
@@ -830,6 +867,7 @@ def _setup_reg_config(
         replay_endpoint=replay_endpoint,
         query_encoding=query_encoding,
         identity_mode=identity_mode,
+        global_hit=global_hit,
     )
     sched = SchedulerConfig(kv_conductor_config=reg)
     ConductorApiClient._pool_registered = False

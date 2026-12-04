@@ -51,6 +51,20 @@ def test_endpoint_outside_affinity_candidates_is_not_lb_abandoned():
     assert req._kv_obs_context["selected_matched"] == 0
 
 
+def test_selection_kv_context_uses_unweighted_prediction():
+    """Attribution compares engine cached tokens with the weighted-capped coverage."""
+    req = SimpleNamespace(
+        token_ids=[1] * 4096,
+        kv_affinity_debug={(1, 0): (1280, 1.0, 2816.0, None, 2560)},
+    )
+    record_selection_kv_context(
+        req, selected_instance_id=1, selected_endpoint_id=0, candidate_policy="kv_cache_affinity"
+    )
+    assert req._kv_obs_context["best_matched"] == 2560
+    assert req._kv_obs_context["selected_matched"] == 2560
+    assert req._kv_obs_context["lb_abandoned"] is False
+
+
 def test_lower_hit_inside_affinity_candidates_is_lb_abandoned():
     req = SimpleNamespace(
         token_ids=[1] * 128,

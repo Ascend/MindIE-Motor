@@ -899,6 +899,319 @@ class TestKvCacheAffinityPolicy(unittest.TestCase):
         )
         self.assertIsNone(rank)
 
+    def test_remote_matched_blocks_use_local_farthest_end(self):
+        """A local Disk prefix must not be counted again as remote CPU."""
+        raw = {
+            "npu_blocks": 0,
+            "cpu_blocks": 0,
+            "disk_blocks": 10,
+            "npu_end": 0,
+            "cpu_end": 0,
+            "disk_end": 10,
+            "cpu_global_hit": 9,
+            "disk_global_hit": 1,
+        }
+        self.assertEqual(KvCacheAffinityPolicy._remote_matched_blocks(raw), (0, 0))
+
+    def test_weighted_matched_tokens_adds_remote_credit(self):
+        raw = {
+            "npu_blocks": 2,
+            "cpu_blocks": 0,
+            "disk_blocks": 0,
+            "npu_end": 2,
+            "cpu_end": 2,
+            "disk_end": 2,
+            "cpu_global_hit": 9,
+            "disk_global_hit": 0,
+        }
+        # 2 local NPU + 9 remote CPU at half weight = 6.5 blocks.
+        self.assertEqual(
+            KvCacheAffinityPolicy._weighted_matched_tokens(raw, 128, 1.0, 1.0, 0.0, 0.5, 0.0),
+            832,
+        )
+        # Remote weights off -> local only (2 blocks).
+        self.assertEqual(KvCacheAffinityPolicy._weighted_matched_tokens(raw, 128, 1.0, 1.0, 0.0), 256)
+
+    def test_missing_multi_endpoint_dp_uses_instance_global_root(self):
+        raw, rank = KvCacheAffinityPolicy._matched_raw_for_endpoint(
+            {"2": {"matched_tokens": 128}},
+            _make_endpoint(0),
+            False,
+            instance_global=(11, 4),
+            remote_fold_weights=(1.0, 1.0),
+        )
+        self.assertIsNone(rank)
+        self.assertEqual(raw["cpu_global_hit"], 11)
+        self.assertEqual(raw["disk_global_hit"], 4)
+
+    def test_fold_missing_single_endpoint_dp_uses_instance_global_root(self):
+        raw, rank = KvCacheAffinityPolicy._matched_raw_for_endpoint(
+            {},
+            _make_endpoint(0),
+            True,
+            instance_global=(11, 0),
+            remote_fold_weights=(1.0, 0.0),
+        )
+        self.assertEqual(rank, 0)
+        self.assertEqual(raw["cpu_global_hit"], 11)
+
+    def test_fold_ignores_instance_global_when_remote_disabled(self):
+        _raw, rank = KvCacheAffinityPolicy._matched_raw_for_endpoint(
+            {},
+            _make_endpoint(0),
+            True,
+            instance_global=(11, 0),
+            remote_fold_weights=(0.0, 0.0),
+        )
+        self.assertIsNone(rank)
+
+    def test_collect_candidates_credits_absent_instance_via_tenant_global(self):
+        ep = _make_endpoint(0)
+        instance = Mock()
+        instance.id = 1
+        instance.role = PDRole.ROLE_P
+        instance.endpoints = {"group": {0: ep}}
+        instance.get_all_endpoints.return_value = (ep,)
+        tenant = {
+            "vllm-prefill-other": {
+                "longest_matched": 1408,
+                "cpu_global_hit": 11,
+                "disk_global_hit": 0,
+                "DP": {"0": {"matched_tokens": 0}},
+            }
+        }
+
+        candidates, any_instance, _ = KvCacheAffinityPolicy._collect_load_candidates(
+            [instance],
+            tenant,
+            isl=1600,
+            overlap_credit=1.0,
+            w_cpu_remote=0.5,
+            block_size=128,
+        )
+        self.assertTrue(any_instance)
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0][1], 704)  # 11 blocks * 0.5 * 128
+        self.assertEqual(candidates[0][6], 1408)  # unweighted 11 blocks * 128
+
+    def test_unweighted_prediction_ignores_disabled_remote_media(self):
+        """The attribution prediction only counts enabled remote media."""
+        ep = _make_endpoint(0)
+        instance = Mock()
+        instance.id = "inst"
+        instance.role = PDRole.ROLE_P
+        instance.endpoints = {"group": {0: ep}}
+        instance.get_all_endpoints.return_value = (ep,)
+        tenant = {
+            "vllm-prefill-inst": {
+                "DP": {
+                    "0": {
+                        "npu_blocks": 2,
+                        "npu_end": 2,
+                        "cpu_blocks": 0,
+                        "cpu_end": 2,
+                        "disk_blocks": 0,
+                        "disk_end": 2,
+                        "cpu_global_hit": 9,
+                        "disk_global_hit": 0,
+                    }
+                }
+            }
+        }
+
+        candidates, _, _ = KvCacheAffinityPolicy._collect_load_candidates(
+            [instance],
+            tenant,
+            isl=2048,
+            overlap_credit=1.0,
+            block_size=128,
+        )
+        self.assertEqual(candidates[0][6], 256)  # local 2 blocks only
+
+        candidates, _, _ = KvCacheAffinityPolicy._collect_load_candidates(
+            [instance],
+            tenant,
+            isl=2048,
+            overlap_credit=1.0,
+            w_cpu_remote=0.5,
+            block_size=128,
+        )
+        self.assertEqual(candidates[0][6], 1408)  # local 2 + remote 9 blocks
+
+    def test_collect_candidates_keeps_fallback_when_remote_disabled(self):
+        ep = _make_endpoint(0)
+        instance = Mock()
+        instance.id = 1
+        instance.role = PDRole.ROLE_P
+        instance.endpoints = {"group": {0: ep}}
+        instance.get_all_endpoints.return_value = (ep,)
+        tenant = {
+            "vllm-prefill-other": {
+                "longest_matched": 1408,
+                "cpu_global_hit": 11,
+                "disk_global_hit": 0,
+                "DP": {"0": {"matched_tokens": 0}},
+            }
+        }
+
+        _candidates, any_instance, _ = KvCacheAffinityPolicy._collect_load_candidates(
+            [instance],
+            tenant,
+            isl=1600,
+            overlap_credit=1.0,
+            block_size=128,
+        )
+        self.assertFalse(any_instance)
+
+    def test_fold_prefers_real_dp_over_synthetic_tie(self):
+        """A real DP payload wins a tie against the synthetic instance-root row."""
+        raw, rank = KvCacheAffinityPolicy._matched_raw_for_endpoint(
+            {
+                "1": {
+                    "npu_blocks": 3,
+                    "cpu_blocks": 0,
+                    "disk_blocks": 0,
+                    "npu_end": 3,
+                    "cpu_end": 3,
+                    "disk_end": 3,
+                    "cpu_global_hit": 8,
+                    "disk_global_hit": 0,
+                }
+            },
+            _make_endpoint(0),
+            True,
+            instance_global=(11, 0),
+            remote_fold_weights=(1.0, 0.0),
+        )
+        self.assertEqual(rank, 1)
+        self.assertEqual(raw["npu_blocks"], 3)
+
+    def test_fold_uses_configured_remote_weight(self):
+        """The fold compares remote blocks at the configured discount, not 1.0."""
+        dp0 = {
+            "npu_blocks": 10,
+            "npu_end": 10,
+            "cpu_blocks": 0,
+            "cpu_end": 10,
+            "disk_blocks": 0,
+            "disk_end": 10,
+            "cpu_global_hit": 0,
+            "disk_global_hit": 0,
+        }
+        dp1 = {
+            "npu_blocks": 0,
+            "npu_end": 0,
+            "cpu_blocks": 0,
+            "cpu_end": 0,
+            "disk_blocks": 0,
+            "disk_end": 0,
+            "cpu_global_hit": 16,
+            "disk_global_hit": 0,
+        }
+        raw, rank = KvCacheAffinityPolicy._matched_raw_for_endpoint(
+            {"0": dp0, "1": dp1},
+            _make_endpoint(0),
+            True,
+            remote_fold_weights=(0.5, 0.0),
+        )
+        self.assertEqual(rank, 0)
+        self.assertEqual(raw["npu_blocks"], 10)
+
+    def test_collect_candidates_fold_uses_remote_weight(self):
+        """The caller passes the configured remote weights into the fold."""
+        ep = _make_endpoint(0)
+        instance = Mock()
+        instance.id = "inst"
+        instance.role = PDRole.ROLE_P
+        instance.endpoints = {"group": {0: ep}}
+        instance.get_all_endpoints.return_value = (ep,)
+        tenant = {
+            "vllm-prefill-inst": {
+                "DP": {
+                    "0": {
+                        "npu_blocks": 10,
+                        "npu_end": 10,
+                        "cpu_blocks": 0,
+                        "cpu_end": 10,
+                        "disk_blocks": 0,
+                        "disk_end": 10,
+                        "cpu_global_hit": 0,
+                        "disk_global_hit": 0,
+                    },
+                    "1": {
+                        "npu_blocks": 0,
+                        "npu_end": 0,
+                        "cpu_blocks": 0,
+                        "cpu_end": 0,
+                        "disk_blocks": 0,
+                        "disk_end": 0,
+                        "cpu_global_hit": 16,
+                        "disk_global_hit": 0,
+                    },
+                }
+            }
+        }
+
+        _candidates, any_instance, routed = KvCacheAffinityPolicy._collect_load_candidates(
+            [instance],
+            tenant,
+            isl=4096,
+            overlap_credit=1.0,
+            w_cpu_remote=0.5,
+            block_size=128,
+        )
+        self.assertTrue(any_instance)
+        self.assertEqual(routed[(instance.id, ep.id)], 0)
+
+    def test_disabled_remote_medium_does_not_enable_fallback(self):
+        """A non-zero global field for a zero-weight medium must not gate affinity."""
+        ep = _make_endpoint(0)
+        instance = Mock()
+        instance.id = 1
+        instance.role = PDRole.ROLE_P
+        instance.endpoints = {"group": {0: ep}}
+        instance.get_all_endpoints.return_value = (ep,)
+        tenant = {
+            "vllm-prefill-other": {
+                "cpu_global_hit": 11,
+                "disk_global_hit": 0,
+                "DP": {"0": {"matched_tokens": 0}},
+            }
+        }
+
+        _candidates, any_instance, _ = KvCacheAffinityPolicy._collect_load_candidates(
+            [instance],
+            tenant,
+            isl=1600,
+            overlap_credit=1.0,
+            w_cpu_remote=0.0,
+            w_disk_remote=0.5,
+            block_size=128,
+        )
+        self.assertFalse(any_instance)
+
+    def test_disabled_remote_medium_does_not_credit_instance_global(self):
+        """A present instance's disabled-medium root hit is masked to zero."""
+        ep = _make_endpoint(0)
+        instance = Mock()
+        instance.id = "inst"
+        instance.role = PDRole.ROLE_P
+        instance.endpoints = {"group": {0: ep}}
+        instance.get_all_endpoints.return_value = (ep,)
+        tenant = {"vllm-prefill-inst": {"cpu_global_hit": 11, "disk_global_hit": 0, "DP": {}}}
+
+        candidates, any_instance, _ = KvCacheAffinityPolicy._collect_load_candidates(
+            [instance],
+            tenant,
+            isl=1600,
+            overlap_credit=1.0,
+            w_cpu_remote=0.0,
+            w_disk_remote=0.5,
+            block_size=128,
+        )
+        self.assertTrue(any_instance)
+        self.assertEqual(candidates[0][1], 0)
+
     def test_select_instance(self):
         """Test _select_instance function"""
         result = self.policy._select_instance()
@@ -1578,6 +1891,22 @@ class TestKvAffinityFallbackConsolidation(unittest.TestCase):
             any("kv_affinity.mode" in str(c.args[0]) for c in warn.call_args_list),
             "expected a warning mentioning kv_affinity.mode",
         )
+
+    def test_remote_weights_are_read_and_clamped(self):
+        from motor.coordinator.scheduler.runtime.scheduler_client import (
+            AsyncSchedulerClient,
+            SchedulerClientConfig,
+        )
+        from motor.config.coordinator import KvAffinityConfig
+
+        client = AsyncSchedulerClient(
+            SchedulerClientConfig(
+                scheduler_type="kv_cache_affinity",
+                kv_affinity=KvAffinityConfig(w_cpu_remote=-1.0, w_disk_remote=0.5),
+            )
+        )
+        self.assertEqual(client._kv_affinity_w_cpu_remote, 0.0)
+        self.assertEqual(client._kv_affinity_w_disk_remote, 0.5)
 
     def test_prefill_affinity_hit_uses_affinity(self):
         """ROLE_P with a conductor match returns the ranked affinity candidates, no fallback."""
@@ -2661,8 +2990,8 @@ def test_select_with_load_logs_all_candidates_when_enabled(monkeypatch, caplog):
     inst.id = 1
     inst.role = PDRole.ROLE_P
     raw = [
-        (3.0, 4, 1.0, inst, ep1, None),
-        (5.0, 2, 3.0, inst, ep2, None),
+        (3.0, 4, 1.0, inst, ep1, None, 4),
+        (5.0, 2, 3.0, inst, ep2, None, 2),
     ]
     req_info = Mock()
     req_info.req_id = "req-kva"

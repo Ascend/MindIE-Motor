@@ -264,8 +264,10 @@ fn query_result_response(
 /// Request body: `{ "model": "...", "block_size": 128, "token_ids": [...], "tenant_id": "default" }`
 ///
 /// Response: `{ "<tenant_id>": { "<instance_id>": { "longest_matched": N,
+/// "cpu_global_hit": N, "disk_global_hit": N,
 /// "DP": { "<rank>": { "matched_tokens": N, "npu_blocks": N,
-/// "cpu_blocks": N, "disk_blocks": N } } } } }`
+/// "cpu_blocks": N, "disk_blocks": N, "npu_end": N, "cpu_end": N,
+/// "disk_end": N, "cpu_global_hit": N, "disk_global_hit": N } } } } }`
 ///
 /// Both JSON (default) and MessagePack (`Content-Type: application/msgpack`)
 /// encodings are accepted; the response is returned in the request's encoding.

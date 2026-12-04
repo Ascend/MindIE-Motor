@@ -198,9 +198,69 @@ pub struct LowerTierIndexer {
     worker_blocks: RwLock<FxHashMap<WorkerKey, FxHashMap<SequenceBlockHash, TransitionKey>>>,
 }
 
+/// Pool-global walker that memoizes identical `(start_pos, last_hash)` tails.
+///
+/// Each walk acquires the edge read lock only for its own duration, so a large
+/// query cannot block event ingestion (`store_blocks` / `remove_blocks`) for the
+/// whole Phase 4. The cache deduplicates DPs that resume from the same
+/// breakpoint without holding the lock between walks.
+pub(crate) struct GlobalWalker<'a> {
+    indexer: &'a LowerTierIndexer,
+    hashes: &'a [LocalBlockHash],
+    tails: FxHashMap<(usize, SequenceBlockHash), ContiguousHit>,
+}
+
+impl<'a> GlobalWalker<'a> {
+    pub(crate) fn root(&mut self) -> ContiguousHit {
+        let edges = self.indexer.edges.read();
+        LowerTierIndexer::walk_chain(
+            &edges,
+            self.hashes,
+            &LowerTierContinuation::from_root(0),
+            None,
+        )
+    }
+
+    pub(crate) fn tail(&mut self, start_pos: usize, last_hash: SequenceBlockHash) -> ContiguousHit {
+        let empty = ContiguousHit {
+            count: 0,
+            start_pos,
+            last_matched_hash: None,
+        };
+        if start_pos >= self.hashes.len() {
+            return empty;
+        }
+        let key = (start_pos, last_hash);
+        if let Some(hit) = self.tails.get(&key) {
+            return *hit;
+        }
+        let edges = self.indexer.edges.read();
+        let hit = LowerTierIndexer::walk_chain(
+            &edges,
+            self.hashes,
+            &LowerTierContinuation::new(start_pos, last_hash),
+            None,
+        );
+        self.tails.insert(key, hit);
+        hit
+    }
+}
+
 impl LowerTierIndexer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Create a global walker; each walk takes its own read guard.
+    pub(crate) fn global_walker<'a>(
+        &'a self,
+        local_hashes: &'a [LocalBlockHash],
+    ) -> GlobalWalker<'a> {
+        GlobalWalker {
+            indexer: self,
+            hashes: local_hashes,
+            tails: FxHashMap::default(),
+        }
     }
 
     /// Workers owning the root edge for ``local_hash`` (parent = None).
@@ -367,6 +427,73 @@ impl LowerTierIndexer {
         self.worker_blocks.read().is_empty()
     }
 
+    /// Root walk for every worker owning the first edge, in one chain pass.
+    ///
+    /// Equivalent to walking each root owner separately, but the edge map is
+    /// looked up once per block and the active worker set shrinks as owners
+    /// drop out. Returns each worker's absolute end (and last sequence hash).
+    pub fn query_root_hits(
+        &self,
+        local_hashes: &[LocalBlockHash],
+    ) -> FxHashMap<WorkerKey, ContiguousHit> {
+        let mut hits = FxHashMap::default();
+        if local_hashes.is_empty() {
+            return hits;
+        }
+        let edges = self.edges.read();
+        let Some(first) = edges.get(&TransitionKey {
+            parent_hash: None,
+            local_hash: local_hashes[0],
+        }) else {
+            return hits;
+        };
+
+        let mut active: FxHashSet<WorkerKey> = first.collect_workers().into_iter().collect();
+        let mut last_hash = Some(first.child_hash());
+        let mut pos = 1usize;
+        while pos < local_hashes.len() && !active.is_empty() {
+            let key = TransitionKey {
+                parent_hash: last_hash,
+                local_hash: local_hashes[pos],
+            };
+            let Some(edge) = edges.get(&key) else {
+                break;
+            };
+            let mut remaining = FxHashSet::default();
+            for worker in active.drain() {
+                if edge.contains(&worker) {
+                    remaining.insert(worker);
+                } else {
+                    hits.insert(
+                        worker,
+                        ContiguousHit {
+                            count: pos,
+                            start_pos: 0,
+                            last_matched_hash: last_hash,
+                        },
+                    );
+                }
+            }
+            active = remaining;
+            last_hash = Some(edge.child_hash());
+            pos += 1;
+        }
+
+        // Workers still active matched the whole walked prefix (either the
+        // query end or the first globally missing edge).
+        for worker in active {
+            hits.insert(
+                worker,
+                ContiguousHit {
+                    count: pos,
+                    start_pos: 0,
+                    last_matched_hash: if pos == 0 { None } else { last_hash },
+                },
+            );
+        }
+        hits
+    }
+
     /// For each worker, walk contiguous lower-tier hits from its continuations.
     ///
     /// A worker may have several candidate continuations (a root walk plus one
@@ -384,30 +511,7 @@ impl LowerTierIndexer {
         for (worker, conts) in continuations {
             let mut best: Option<ContiguousHit> = None;
             for cont in conts {
-                let mut cur_pos = cont.start_pos;
-                let mut cur_hash = cont.last_matched_hash;
-                let start = cur_pos;
-
-                while cur_pos < local_hashes.len() {
-                    let key = TransitionKey {
-                        parent_hash: cur_hash,
-                        local_hash: local_hashes[cur_pos],
-                    };
-                    let Some(edge) = edges.get(&key) else {
-                        break;
-                    };
-                    if !edge.contains(worker) {
-                        break;
-                    }
-                    cur_hash = Some(edge.child_hash());
-                    cur_pos += 1;
-                }
-
-                let hit = ContiguousHit {
-                    count: cur_pos.saturating_sub(start),
-                    start_pos: start,
-                    last_matched_hash: if cur_pos > start { cur_hash } else { None },
-                };
+                let hit = Self::walk_chain(&edges, local_hashes, cont, Some(worker));
                 // Keep the candidate with the farthest absolute end (ties:
                 // later candidate wins — same end implies the same last hash).
                 best = match best {
@@ -422,6 +526,77 @@ impl LowerTierIndexer {
         }
 
         hits
+    }
+
+    /// Walk the pool-global chain for the given continuations, ignoring worker
+    /// ownership.
+    ///
+    /// An edge's presence means at least one worker still holds that block, so
+    /// a shared-pool query can follow it regardless of which node stored it.
+    /// The farthest absolute end across candidates wins, matching the local
+    /// walk's coverage semantics.
+    pub fn query_global_hits(
+        &self,
+        local_hashes: &[LocalBlockHash],
+        continuations: &[LowerTierContinuation],
+    ) -> ContiguousHit {
+        let empty = ContiguousHit {
+            count: 0,
+            start_pos: 0,
+            last_matched_hash: None,
+        };
+        if local_hashes.is_empty() {
+            return empty;
+        }
+        let edges = self.edges.read();
+        let mut best: Option<ContiguousHit> = None;
+        for cont in continuations {
+            if cont.start_pos >= local_hashes.len() {
+                continue;
+            }
+            let hit = Self::walk_chain(&edges, local_hashes, cont, None);
+            best = match best {
+                Some(b) if hit.end_pos() >= b.end_pos() => Some(hit),
+                Some(b) => Some(b),
+                None => Some(hit),
+            };
+        }
+        best.unwrap_or(empty)
+    }
+
+    /// Walk one candidate chain, optionally requiring `owner` on every edge.
+    fn walk_chain(
+        edges: &FxHashMap<TransitionKey, EdgeOwnersEntry>,
+        local_hashes: &[LocalBlockHash],
+        cont: &LowerTierContinuation,
+        owner: Option<&WorkerKey>,
+    ) -> ContiguousHit {
+        let mut cur_pos = cont.start_pos;
+        let mut cur_hash = cont.last_matched_hash;
+        let start = cur_pos;
+
+        while cur_pos < local_hashes.len() {
+            let key = TransitionKey {
+                parent_hash: cur_hash,
+                local_hash: local_hashes[cur_pos],
+            };
+            let Some(edge) = edges.get(&key) else {
+                break;
+            };
+            if let Some(worker) = owner {
+                if !edge.contains(worker) {
+                    break;
+                }
+            }
+            cur_hash = Some(edge.child_hash());
+            cur_pos += 1;
+        }
+
+        ContiguousHit {
+            count: cur_pos.saturating_sub(start),
+            start_pos: start,
+            last_matched_hash: if cur_pos > start { cur_hash } else { None },
+        }
     }
 }
 
@@ -510,6 +685,48 @@ mod tests {
     }
 
     #[test]
+    fn global_walk_stitches_chains_across_owners() {
+        let idx = LowerTierIndexer::new();
+        let w1 = worker("node-a");
+        let w2 = worker("node-b");
+        // Node A owns the root chain; node B owns the tail continuing from A's
+        // last block. Neither worker alone can walk the full prefix.
+        idx.store_blocks(&w1, &store(None, &[(101, 11), (102, 12)]));
+        idx.store_blocks(&w2, &store(Some(102), &[(201, 21), (202, 22)]));
+
+        let query = [
+            LocalBlockHash(11),
+            LocalBlockHash(12),
+            LocalBlockHash(21),
+            LocalBlockHash(22),
+        ];
+        let global = idx.query_global_hits(&query, &[LowerTierContinuation::from_root(0)]);
+        assert_eq!(global.count, 4);
+        assert_eq!(global.end_pos(), 4);
+        assert_eq!(global.last_matched_hash, Some(SequenceBlockHash(202)));
+    }
+
+    #[test]
+    fn global_walk_stops_at_missing_edge() {
+        let idx = LowerTierIndexer::new();
+        let w1 = worker("node-a");
+        let w2 = worker("node-b");
+        idx.store_blocks(&w1, &store(None, &[(101, 11), (102, 12)]));
+        idx.store_blocks(&w2, &store(Some(102), &[(201, 21), (202, 22)]));
+        idx.remove_blocks(&w1, &[102]);
+
+        let query = [
+            LocalBlockHash(11),
+            LocalBlockHash(12),
+            LocalBlockHash(21),
+            LocalBlockHash(22),
+        ];
+        let global = idx.query_global_hits(&query, &[LowerTierContinuation::from_root(0)]);
+        assert_eq!(global.count, 1);
+        assert_eq!(global.end_pos(), 1);
+    }
+
+    #[test]
     fn shared_edge_remove_preserves_other_owner() {
         let idx = LowerTierIndexer::new();
         let a = worker("a");
@@ -524,5 +741,73 @@ mod tests {
         let hits = idx.query_contiguous_hits(&[LocalBlockHash(11), LocalBlockHash(12)], &conts);
         assert_eq!(hits.get(&a).map(|h| h.count), Some(0));
         assert_eq!(hits.get(&b).map(|h| h.count), Some(2));
+    }
+}
+
+#[cfg(test)]
+mod root_hit_tests {
+    use super::*;
+    use crate::protocols::{KvCacheStoredBlockData, StorageMedium};
+
+    fn worker(id: &str) -> WorkerKey {
+        WorkerKey {
+            instance_id: id.into(),
+            backend_id: id.into(),
+            dp_rank: 0,
+            medium: StorageMedium::Cpu,
+        }
+    }
+
+    fn store(parent: Option<u64>, blocks: &[(u64, u64)]) -> KvCacheStoreData {
+        KvCacheStoreData {
+            parent_hash: parent,
+            start_position: None,
+            blocks: blocks
+                .iter()
+                .map(|&(bh, th)| KvCacheStoredBlockData {
+                    block_hash: bh,
+                    tokens_hash: th,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn query_root_hits_matches_per_worker_walks() {
+        let idx = LowerTierIndexer::new();
+        let a = worker("a");
+        let b = worker("b");
+        let c = worker("c");
+        idx.store_blocks(
+            &a,
+            &store(None, &[(101, 11), (102, 12), (103, 13), (104, 14)]),
+        );
+        idx.store_blocks(&b, &store(None, &[(101, 11), (102, 12)]));
+        idx.store_blocks(&c, &store(None, &[(101, 11)]));
+
+        let hashes = [11, 12, 13, 14].map(LocalBlockHash);
+        let mut conts = FxHashMap::default();
+        for worker in idx.root_workers(hashes[0]) {
+            conts.insert(worker, vec![LowerTierContinuation::from_root(0)]);
+        }
+        let per_worker = idx.query_contiguous_hits(&hashes, &conts);
+        let inverted = idx.query_root_hits(&hashes);
+        assert_eq!(inverted, per_worker);
+        assert_eq!(inverted[&a].end_pos(), 4);
+        assert_eq!(inverted[&b].end_pos(), 2);
+        assert_eq!(inverted[&c].end_pos(), 1);
+    }
+
+    #[test]
+    fn query_root_hits_stops_at_missing_edge() {
+        let idx = LowerTierIndexer::new();
+        let a = worker("a");
+        idx.store_blocks(&a, &store(None, &[(101, 11), (102, 12), (103, 13)]));
+        idx.remove_blocks(&a, &[102]);
+
+        let hits =
+            idx.query_root_hits(&[LocalBlockHash(11), LocalBlockHash(12), LocalBlockHash(13)]);
+        assert_eq!(hits[&a].end_pos(), 1);
+        assert_eq!(hits[&a].last_matched_hash, Some(SequenceBlockHash(101)));
     }
 }
