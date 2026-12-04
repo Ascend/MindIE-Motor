@@ -63,7 +63,7 @@ MindIE Motor依赖Kubernetes提供的容器编排能力，包括Pod部署、服�
 
 | **组件** | **版本要求** | **说明** |
 | --- | --- | --- |
-| Docker | 24.x.x 或更高版本 | 宿主机容器 |
+| Docker | 18.x.x 或更高版本 | 宿主机容器 |
 | Python | 3.11 或更高版本 | 宿主机运行环境 |
 | Kubernetes | 1.17.x 或更高版本 | 集群编排平台 |
 
@@ -72,7 +72,13 @@ MindIE Motor依赖Kubernetes提供的容器编排能力，包括Pod部署、服�
 ## Ascend HDK与Docker安装
 
 1. 所有服务器已经安装过Ascend HDK。如未安装，请参考[Ascend HDK安装部署指导](https://support.huawei.com/enterprise/zh/ascend-computing/ascend-hdk-pid-252764743?category=installation-upgrade&subcategory=software-deployment-guide)，根据产品系列和型号选择对应版本驱动。
-2. 用户在宿主机自行安装Docker（版本要求大于或等于24.x.x）。Docker的安装请参考[Docker安装指导](https://docs.docker.com/get-started/get-docker/)。
+
+    >[!NOTE] 说明
+    >对应的服务器需要参考对应的驱动和固件安装指南，并选择最新版本的文档进行参考，比如：
+    >- Atlas 800I A2推理服务器：参考《Atlas A2 中心推理和训练硬件 xxx NPU驱动和固件安装指南》
+    >- Atlas 800I A3超节点服务器：参考《Atlas A3 中心推理和训练硬件 xxx NPU驱动和固件安装指南》
+
+2. 用户在宿主机自行安装Docker（版本要求大于或等于18.x.x）。Docker的安装请参考[Docker安装指导](https://docs.docker.com/get-started/get-docker/)。
 
 ## Kubernetes安装
 

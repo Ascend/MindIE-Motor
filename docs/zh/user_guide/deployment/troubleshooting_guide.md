@@ -171,7 +171,7 @@ show_log中coordinator日志打印
 
 <a id="deployer-namespace-not-created"></a>
 
-### **1、namespace 未创建**
+### namespace未创建
 
 **问题现象**
 
@@ -219,7 +219,7 @@ user_config 中修改 job_id：
 
 <a id="deployer-missing-mindie-image"></a>
 
-### **2、缺少 mindie 镜像**
+### 缺少MindIE镜像
 
 **问题现象**
 
@@ -244,7 +244,7 @@ Pod 所在节点拉不到 `user_config` 里配置的镜像。
 
 <a id="deployer-insufficient-resources"></a>
 
-### **3、资源不足**
+### 资源不足
 
 **问题现象**
 
@@ -261,13 +261,13 @@ mindie-motor            vllm-p0-69b8846dd4-xxxxx                    0/1     Pend
 
 **定位思路/可能原因**
 
-此时 MindIE-Motor 未被实际执行。可能的原因是：
+此时MindIE Motor未被实际执行，可能的原因如下：
 
-1. 对应 npu 被其他任务占用
+1. 对应NPU被其他任务占用
 2. 机器空间不足
 3. 环境问题
 
-以上均属 Deployer 阶段，不单列环境阶段。
+以上均属Deployer阶段，不单列环境阶段。
 
 **解决方案**
 
@@ -277,7 +277,7 @@ mindie-motor            vllm-p0-69b8846dd4-xxxxx                    0/1     Pend
 npu-smi info
 ```
 
-确认 NPU 是否被占用。
+确认NPU是否被占用。
 
 在对应机器查询存储空间，/home、/root、公共盘/mnt：
 
@@ -287,17 +287,17 @@ df -h /root
 df -h /mnt
 ```
 
-空间满了或者接近满则会造成拉起时 pod 为 Pending 状态。
+空间满了或者接近满则会造成拉起时Pod为Pending状态。
 
-环境问题则有可能是机器网络问题、npu 与 cpu 状态、k8s 组件问题、mindcluster 问题等。
+环境问题则有可能是机器网络问题、NPU与CPU状态、K8s组件问题、MindCluster问题等。
 
 <a id="deployer-node-selector-mismatch"></a>
 
-### **4、nodeSelector 调度失败**
+### nodeSelector调度失败
 
 **问题现象**
 
-拉起服务后，server pod 出现 Pending，k8s 查询现象与资源不足相同：
+拉起服务后，Server Pod出现Pending，K8s查询现象与资源不足相同：
 
 ```bash
 [root@node-1 user]# kubectl get pods -A -owide | grep mindie-motor
@@ -330,11 +330,11 @@ kubectl describe pod -n mindie-motor vllm-p0-xxxxx
 kubectl get nodes --show-labels
 ```
 
-## Controller/Coordinator/NodeManager 控制面启动与注册失败
+## Controller/Coordinator/NodeManager控制面启动与注册失败
 
 <a id="control-plane-controller-startup"></a>
 
-### **1、Controller 启动失败**
+### Controller启动失败
 
 **问题现象**
 
@@ -390,7 +390,7 @@ OverflowError: bind(): port must be 0-65535.
 
 <a id="control-plane-coordinator-startup"></a>
 
-### **2、Coordinator 启动失败**
+### Coordinator启动失败
 
 **问题现象**
 
@@ -448,7 +448,7 @@ ValueError: Configuration validation failed:
 
 <a id="control-plane-endpoint-readiness"></a>
 
-### **3、大 EP / 多 Endpoint 场景 readiness 失败**
+### 大EP / 多 Endpoint 场景 readiness 失败
 
 **问题现象**
 
@@ -517,7 +517,7 @@ Current node role: ROLE=decode
 
 <a id="control-plane-prefill-readiness"></a>
 
-### **4、Readiness / liveness 探针长期 false、503 连发**
+### Readiness / liveness 探针长期 false、503 连发
 
 **问题现象**
 
@@ -582,7 +582,7 @@ coordinator showlog 可以没有任何 ERROR。推理请求返回 503：
 
 <a id="control-plane-node-manager-startup"></a>
 
-### **5、NodeManager 启动失败**
+### NodeManager 启动失败
 
 **问题现象**
 
@@ -652,7 +652,7 @@ ValueError: Configuration validation failed:
 
 <a id="control-plane-controller-registration"></a>
 
-### **6、向 Controller 注册失败**
+### 向Controller注册失败
 
 **问题现象**
 
@@ -705,7 +705,7 @@ coordinator showlog 可以没有任何 ERROR。推理请求返回 503：
 
 <a id="inference-engine-invalid-model-path"></a>
 
-### **1、user_config 类：错误权重路径**
+### user_config 类：错误权重路径
 
 **问题现象**
 

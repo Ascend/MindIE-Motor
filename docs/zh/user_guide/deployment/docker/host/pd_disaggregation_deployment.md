@@ -6,8 +6,6 @@ Ascend 950PR&950DT系列产品的 Docker 部署按 `--devices` 映射物理 NPU 
 
 在Ascend 950PR&950DT系列产品容器内通过 `--start --devices` 启动时，卡号列表的顺序决定各引擎端点的卡分配。每个端点内部按卡号升序启动并登记，以符合 CANN 的设备过滤要求。
 
----
-
 ## 准备镜像
 
 通过以下方式获取镜像：
@@ -25,8 +23,6 @@ Ascend 950PR&950DT系列产品的 Docker 部署按 `--devices` 映射物理 NPU 
    ```bash
    docker load -i xxxx.tar
    ```
-
----
 
 ## 准备服务启动脚本
 
@@ -109,8 +105,6 @@ Ascend 950PR&950DT系列产品的 Docker 部署按 `--devices` 映射物理 NPU 
 
     将整个/home/examples目录，**拷贝至所有服务器的相同路径**下。
 
----
-
 ## 启动服务
 
 1. 获取服务启动命令。
@@ -155,8 +149,10 @@ Ascend 950PR&950DT系列产品的 Docker 部署按 `--devices` 映射物理 NPU 
     ...
     ```
 
-    如果在user_config.json配置文件中开启了render和KV 亲和性调度功能，启动管理面容器时，会自动创建render和kv conductor两个辅助容器，确保业务功能正常。
-
+    >[!NOTE] 说明
+    >
+    >- 启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请在终端执行 `Ctrl+C` 停止该服务后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../../troubleshooting_guide.md)。
+    >- 如果在user_config.json配置文件中开启了render和KV 亲和性调度功能，启动管理面容器时，会自动创建render和kv conductor两个辅助容器，确保业务功能正常。
 2. 执行服务启动命令。
 
     请参照以下规则**修改上述启动指令**，**在不同服务器的宿主机执行服务启动命令**。
@@ -170,15 +166,11 @@ Ascend 950PR&950DT系列产品的 Docker 部署按 `--devices` 映射物理 NPU 
 
     【可选】如果需要**一台服务器部署多个推理容器**，请参考[同一服务器部署多个推理容器](#同一服务器部署多个推理容器)部署服务。
 
----
-
 ## 开启KV池化（可选）
 
 不开启池化可跳过本节。
 
 开启后，还需要单独部署一个 kv_store 容器。执行[启动服务](#启动服务)中的 `--show-commands` 后，回显会在服务器 1 增加容器名为 `motor-kvs` 的 kv_store 命令，管理面和 Prefill、Decode 命令增加 `--kv-store-ip`。user_config.json 的池化配置见 [KV池化能力](../../../features/inference_scheduling/kv_cache_store/README.md)。
-
----
 
 ## 推理验证
 
@@ -210,8 +202,6 @@ curl -X POST http://<coordinator管理服务所在服务器的IP地址>:1025/v1/
 python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/config --start --container-name motor-ctrl --role coordinator,controller --pod-ip <本机IP地址> --nic-name <本机主网卡名称>
 运行日志：examples/motor_workspace/motor-ctrl/ctrl/log/docker-coordinator-controller-<时间戳>.log
 ```
-
----
 
 ## 调优指导
 

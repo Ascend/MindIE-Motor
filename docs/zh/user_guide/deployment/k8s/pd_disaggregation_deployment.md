@@ -163,6 +163,11 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
     python3 deploy.py --config_dir ../config/ --skip-check
     ```
 
+    >[!NOTE] 说明
+    >
+    >- 启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请先参考[步骤 5](#step0001)，卸载集群后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../troubleshooting_guide.md)。
+    >- 若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](./README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+
     部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
 2. 使用以下命令查看服务状态。
@@ -235,7 +240,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
    - 返回{"detail":"Service is not available"}：表示服务尚未就绪，多为P/D或Coordinator尚未完全就绪，等待后重试，并查看各Pod日志。
    - 返回流式JSON：推理正常。更多接口请参考[业务接口](../../api/service_interfaces.md)。
 
-5. 使用以下命令终止服务。
+5. <a id="step0001"></a>使用以下命令终止服务。
 
    ```bash
    # 卸载服务：<namespace>与上文job_id一致，默认为mindie-motor
@@ -243,8 +248,6 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
    ```
 
    RBG手动扩缩容仍使用`deploy.py --update_instance_num`；自动扩缩容通过顶层`scaling_policy`生成HPA并启用对应Role的ScalingAdapter。详细配置和停用方法分别参见[手动扩缩容](../../features/scaling_deployment/manual_scaling.md)和[自动弹性扩缩容](../../features/scaling_deployment/auto_scaling.md#rbg自动扩缩容)。
-
----
 
 ## 特性配置
 

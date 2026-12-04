@@ -254,7 +254,8 @@
 | --kv-conductor-ip | KV Conductor 所在服务器的 IP。开启 KV 亲和后，管理面、kv_store 和混部容器必填，按实际创建 `motor-kvc` 的机器修改。 |
 | --render-ip | Render 所在服务器的 IP。开启 Render 后，管理面必填，按实际创建 Render 容器的机器修改。 |
 
-在对应容器的终端执行 `Ctrl+C` 即可停止该服务。
+>[!NOTE] 说明
+>启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请在终端执行 `Ctrl+C` 停止该服务后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../../troubleshooting_guide.md)。
 
 ## 推理验证
 
