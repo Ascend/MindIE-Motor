@@ -49,7 +49,7 @@ class StreamingDerenderProcessor:
         obfuscation_service: TokenObfuscationService | None = None,
     ) -> None:
         spec = get_render_api_spec(api)
-        if spec is None:
+        if spec is None or not spec.supports_derender:
             raise ValueError(f"Unsupported streaming Derender API: {api}")
         self._render_client = render_client
         self._api = spec.api

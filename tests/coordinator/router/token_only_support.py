@@ -81,8 +81,9 @@ def make_render_client(*, completion_count=1):
 
 
 class TokenOnlyEngineClient:
-    def __init__(self, role: PDRole, unsupported_status=None, native_response=None):
+    def __init__(self, role: PDRole, unsupported_status=None, native_response=None, prefill_usage=None):
         self.role = role
+        self.prefill_usage = prefill_usage
         self.unsupported_status = unsupported_status
         self.native_response = native_response or {
             "choices": [{"message": {"role": "assistant", "content": "fallback response"}}]
@@ -102,7 +103,10 @@ class TokenOnlyEngineClient:
         if is_generate and self.unsupported_status is not None:
             return httpx.Response(self.unsupported_status, json={"detail": "unsupported"}, request=request)
         if self.role == PDRole.ROLE_P:
-            return httpx.Response(200, json=make_prefill_response(body), request=request)
+            response = make_prefill_response(body)
+            if self.prefill_usage is not None:
+                response["usage"] = self.prefill_usage
+            return httpx.Response(200, json=response, request=request)
         if is_generate:
             return httpx.Response(200, json=make_generate_response(body), request=request)
         return httpx.Response(200, json=self.native_response, request=request)

@@ -10,6 +10,7 @@
 
 """Select and assemble how Render output is consumed by vLLM execution paths."""
 
+from collections import deque
 from collections.abc import AsyncIterator, Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
@@ -95,20 +96,29 @@ def is_render_protected(req_info: "RequestInfo", config: "CoordinatorConfig") ->
     return bool(req_info._token_obfuscation_service is not None or obfuscation.enable)
 
 
-def _is_text_only_chat_request(request: dict[str, Any]) -> bool:
+def _is_text_only_chat_request(request: dict[str, Any], *, anthropic: bool = False) -> bool:
     messages = request.get("messages")
     if not isinstance(messages, list):
         return False
+    contents = deque()
     for message in messages:
         if not isinstance(message, dict):
             return False
-        content = message.get("content")
+        contents.append(message.get("content"))
+    text_types = {"text", "thinking", "redacted_thinking", "tool_use"} if anthropic else {"text"}
+    while contents:
+        content = contents.popleft()
         if content is None or isinstance(content, str):
             continue
-        if not isinstance(content, list) or any(
-            not isinstance(part, dict) or part.get("type") != "text" for part in content
-        ):
+        if not isinstance(content, list):
             return False
+        for part in content:
+            if not isinstance(part, dict):
+                return False
+            if anthropic and part.get("type") == "tool_result":
+                contents.append(part.get("content"))
+            elif part.get("type") not in text_types:
+                return False
     return True
 
 
@@ -125,10 +135,16 @@ def resolve_render_execution_mode(
     if str(engine_type).strip().lower() != "vllm" or api not in {
         "v1/chat/completions",
         "v1/completions",
+        "v1/messages",
     }:
         return RenderExecutionMode.NATIVE_FULL
     if not rendered:
         return RenderExecutionMode.NATIVE_FULL
+
+    if api == "v1/messages":
+        if is_render_protected(req_info, config) or not _is_text_only_chat_request(req_info.req_data, anthropic=True):
+            return RenderExecutionMode.NATIVE_FULL
+        return RenderExecutionMode.RENDER_PREFILL_NATIVE_DECODE
 
     if is_render_protected(req_info, config):
         return RenderExecutionMode.TOKEN_ONLY_DERENDER

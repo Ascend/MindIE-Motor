@@ -25,6 +25,7 @@ from motor.coordinator.router.render_execution import (
     resolve_render_execution_mode,
 )
 from motor.coordinator.router.rescheduler.rescheduler import RetryRequestPlan
+from motor.coordinator.router.token_only import build_streaming_render_session
 
 
 NATIVE = RenderExecutionMode.NATIVE_FULL
@@ -41,6 +42,7 @@ def _case(
     enable_token_only_decode=False,
     image_obfuscation=False,
     engine_type="vllm",
+    source=TokenizerSource.RENDER,
 ):
     render_config = SimpleNamespace()
     if enable_token_only_decode is not None:
@@ -53,7 +55,7 @@ def _case(
         api=api,
         entry_api=api,
         tokenized_requests=[
-            TokenizedRequest(prompt_token_ids=[index + 1], tokenizer_source=TokenizerSource.RENDER)
+            TokenizedRequest(prompt_token_ids=[index + 1], tokenizer_source=source)
             for index in range(len(prompt) if isinstance(prompt, list) else 1)
         ],
     )
@@ -100,10 +102,53 @@ def _case(
         ),
         _case({"prompt": "hi"}, RENDER_NATIVE, image_obfuscation=True),
         _case({"prompt": "hi"}, NATIVE, engine_type="sglang"),
+        _case(
+            {"messages": [{"role": "user", "content": "hi"}], "stream": True},
+            RENDER_NATIVE,
+            api="v1/messages",
+            enable_token_only_decode=True,
+        ),
+        _case(
+            {"messages": [{"role": "user", "content": "hi"}]}, NATIVE, api="v1/messages", source=TokenizerSource.LOCAL
+        ),
+        _case(
+            {"messages": [{"role": "user", "content": [{"type": "image", "source": {}}]}]}, NATIVE, api="v1/messages"
+        ),
+        _case(
+            {
+                "messages": [
+                    {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "f", "input": {}}]},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "ok"}]}
+                        ],
+                    },
+                ]
+            },
+            RENDER_NATIVE,
+            api="v1/messages",
+        ),
+        _case(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "t", "content": [{"type": "image", "source": {}}]}
+                        ],
+                    }
+                ]
+            },
+            NATIVE,
+            api="v1/messages",
+        ),
     ],
 )
 def test_resolve_render_execution_mode(req_info, config, engine_type, expected) -> None:
     assert resolve_render_execution_mode(req_info, config, engine_type) is expected
+    if req_info.api == "v1/messages" and req_info.req_data.get("stream"):
+        assert build_streaming_render_session(req_info, object()) is None
 
 
 def test_is_render_protected_ignores_image_switch_when_outer_obfuscation_disabled() -> None:

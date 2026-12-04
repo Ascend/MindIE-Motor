@@ -147,12 +147,12 @@ class VllmProtocolAdapter:
         api: str,
         tokenized_requests: Sequence[TokenizedRequest],
     ) -> bool:
-        """Reuse one Render prompt through vLLM's native OpenAI request shape."""
+        """Reuse one Render prompt through vLLM's native request shape."""
         if len(tokenized_requests) != 1:
             return False
         prompt_token_ids = list(tokenized_requests[0].physical_prompt_token_ids)
         normalized_api = api.strip("/")
-        if normalized_api == "v1/chat/completions":
+        if normalized_api in {"v1/chat/completions", "v1/messages"}:
             kv_transfer_params = body.get("kv_transfer_params")
             if kv_transfer_params is None:
                 kv_transfer_params = {}
@@ -250,6 +250,18 @@ class VllmProtocolAdapter:
                 phase=phase,
             )
             body["kv_transfer_params"] = deepcopy(dict(kv_transfer_params))
+        # Older Rust Render emits null instead of omitting unset numeric sampling fields.
+        for sampling_field in (
+            "presence_penalty",
+            "frequency_penalty",
+            "repetition_penalty",
+            "temperature",
+            "top_p",
+            "top_k",
+            "min_p",
+        ):
+            if sampling_params.get(sampling_field) is None:
+                sampling_params.pop(sampling_field, None)
         if max_tokens is not None:
             sampling_params["max_tokens"] = max_tokens
         if min_tokens is not None:

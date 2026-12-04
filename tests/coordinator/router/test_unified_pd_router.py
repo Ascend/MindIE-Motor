@@ -35,7 +35,7 @@ from motor.config.coordinator import CoordinatorConfig, ExceptionConfig, Schedul
 from motor.coordinator.domain import ScheduledResource
 from motor.coordinator.domain.request_manager import RequestManager
 from motor.coordinator.models.request import RequestInfo, ReqState
-from motor.coordinator.render.models import DerenderedStreamChunk
+from motor.coordinator.render.models import DerenderedStreamChunk, TokenizerSource
 from motor.coordinator.render.vllm_render_client import RenderTimeoutError
 from motor.coordinator.router.adapters.pd_protocol import EngineProtocolError, EngineRequest
 from motor.coordinator.router.dispatch_session import (
@@ -308,13 +308,37 @@ async def _run_vllm_handoff(
 
 
 def _render_info(request_id, *, api="v1/chat/completions", stream=False, prompts=None):
-    is_chat = api == "v1/chat/completions"
+    is_chat = api in {"v1/chat/completions", "v1/messages"}
     data = {"model": "m", "stream": stream, "max_tokens": 8}
     if is_chat:
         data["messages"] = [{"role": "user", "content": "hello"}]
     else:
         data["prompt"] = ["first", "second"] if prompts and isinstance(prompts[0], list) else "hello"
     return make_render_request_info(request_id, data, api, prompts or [10, 20])
+
+
+@pytest.mark.parametrize(
+    "prefill_usage,expected",
+    [
+        ({"input_tokens": 2, "cache_read_input_tokens": 2, "cache_creation_input_tokens": 1}, (2, 2, 1)),
+        ({"prompt_tokens": 5, "prompt_tokens_details": {"cached_tokens": 2, "created_cache_tokens": 1}}, (2, 2, 1)),
+        ({"prompt_tokens_details": {"cached_tokens": 0}}, (4, 0, 1)),
+        ({"input_tokens": 5}, (3, 1, 1)),
+        ({"prompt_tokens_details": {"cached_tokens": None, "created_cache_tokens": -1}}, (3, 1, 1)),
+    ],
+)
+def test_messages_merges_prefill_cache_usage_without_double_counting(prefill_usage, expected):
+    req_info = _render_info("messages-usage", api="v1/messages")
+    config = _config()
+    router = UnifiedPDRouter(req_info, config, scheduler=_Scheduler(), request_manager=RequestManager(config))
+    router._capture_prompt_tokens_details({"usage": prefill_usage})
+    usage = {"input_tokens": 3, "output_tokens": 7, "cache_read_input_tokens": 1, "cache_creation_input_tokens": 1}
+    body = {"type": "message", "usage": usage}
+    router._merge_prompt_tokens_details(body)
+    assert router._merge_prompt_tokens_details(body) is False
+    assert usage == dict(
+        zip(("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"), expected), output_tokens=7
+    )
 
 
 class _NativeSglangPrefillClient(_Client):
@@ -860,12 +884,28 @@ async def test_unified_pd_stream_render_uses_token_only_handoff_round_trip(monke
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("api", "enable_token_only_decode"),
-    [("v1/chat/completions", None), ("v1/completions", False)],
+    [("v1/chat/completions", None), ("v1/completions", False), ("v1/messages", True)],
 )
 async def test_unified_pd_stream_native_decode_reuses_render_prompt_tokens(monkeypatch, api, enable_token_only_decode):
     req_info = _render_info("root-native-stream", api=api, stream=True, prompts=[10, 20, 30])
-    p_client = TokenOnlyEngineClient(PDRole.ROLE_P)
+    p_client = TokenOnlyEngineClient(
+        PDRole.ROLE_P, prefill_usage={"prompt_tokens": 3, "prompt_tokens_details": {"cached_tokens": 2}}
+    )
     d_client = _StreamClient("decode")
+    if api == "v1/messages":
+        d_client = _SequenceStreamClient(
+            "decode",
+            [
+                _StreamResponse(
+                    [
+                        b'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":3,"output_tokens":0}}}\n\n',
+                        b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"A"}}\n\n',
+                        b'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":1}}\n\n',
+                        b'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+                    ]
+                )
+            ],
+        )
     render_client = AsyncMock()
 
     response, d_client = await _run_vllm_handoff(
@@ -881,12 +921,18 @@ async def test_unified_pd_stream_native_decode_reuses_render_prompt_tokens(monke
     assert p_client.paths == ["/inference/v1/generate"]
     assert p_client.requests[0]["token_ids"] == [10, 20, 30]
     assert d_client.requests[0]["stream"] is True
-    if api == "v1/chat/completions":
+    if api in {"v1/chat/completions", "v1/messages"}:
         assert d_client.requests[0]["kv_transfer_params"]["prompt_token_ids"] == [10, 20, 30]
     else:
         assert d_client.requests[0]["prompt"] == [10, 20, 30]
     assert b'"A"' in b"".join(chunks)
     render_client.derender_stream_chunk.assert_not_awaited()
+    if api == "v1/messages":
+        assert b"event: message_stop" in b"".join(chunks)
+        assert b"prompt_tokens_details" not in b"".join(chunks)
+        events = [json.loads(chunk.decode().split("data: ", 1)[1]) for chunk in chunks]
+        assert events[0]["message"]["usage"] == {"input_tokens": 1, "output_tokens": 0, "cache_read_input_tokens": 2}
+        assert events[-2]["usage"] == {"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 2}
 
 
 @pytest.mark.asyncio
@@ -1062,10 +1108,24 @@ async def test_unified_pd_stream_completion_batch_uses_per_prompt_decode_timeout
 
 
 @pytest.mark.asyncio
-async def test_unified_pd_nonstream_native_decode_reuses_render_prompt_tokens(monkeypatch):
-    req_info = _render_info("root-native-nonstream", prompts=[10, 20, 30])
+@pytest.mark.parametrize(
+    "api,source",
+    [
+        ("v1/chat/completions", TokenizerSource.RENDER),
+        ("v1/messages", TokenizerSource.RENDER),
+        ("v1/messages", TokenizerSource.LOCAL),
+    ],
+)
+async def test_unified_pd_nonstream_native_decode_reuses_render_prompt_tokens(monkeypatch, api, source):
+    req_info = _render_info("root-native-nonstream", api=api, prompts=[10, 20, 30])
+    req_info.tokenized_requests[0].tokenizer_source = source
     render_client = AsyncMock()
-    p_client = TokenOnlyEngineClient(PDRole.ROLE_P)
+    prefill_usage = (
+        {"input_tokens": 1, "cache_read_input_tokens": 2}
+        if source is TokenizerSource.LOCAL
+        else {"prompt_tokens": 3, "prompt_tokens_details": {"cached_tokens": 2}}
+    )
+    p_client = TokenOnlyEngineClient(PDRole.ROLE_P, prefill_usage=prefill_usage)
     d_client = TokenOnlyEngineClient(
         PDRole.ROLE_D,
         native_response={
@@ -1074,6 +1134,14 @@ async def test_unified_pd_nonstream_native_decode_reuses_render_prompt_tokens(mo
         },
     )
 
+    if api == "v1/messages":
+        req_info.req_data["system"] = "system"
+        d_client.native_response = {
+            "type": "message",
+            "content": [{"type": "text", "text": "native"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 3, "output_tokens": 1},
+        }
     response, _ = await _run_vllm_handoff(
         monkeypatch,
         req_info,
@@ -1083,10 +1151,22 @@ async def test_unified_pd_nonstream_native_decode_reuses_render_prompt_tokens(mo
     )
     body = json.loads(response.body)
 
-    assert p_client.paths == ["/inference/v1/generate"]
-    assert d_client.paths == ["/v1/chat/completions"]
-    assert d_client.requests[0]["kv_transfer_params"]["prompt_token_ids"] == [10, 20, 30]
+    assert p_client.paths == (["/inference/v1/generate"] if source is TokenizerSource.RENDER else ["/" + api])
+    assert d_client.paths == ["/" + api]
+    params = d_client.requests[0]["kv_transfer_params"]
+    assert params["remote_host"]
+    if source is TokenizerSource.RENDER:
+        assert params["prompt_token_ids"] == [10, 20, 30]
+    else:
+        assert "prompt_token_ids" not in params
     render_client.derender.assert_not_awaited()
+    if api == "v1/messages":
+        assert body == {
+            **d_client.native_response,
+            "usage": {"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 2},
+        }
+        assert d_client.requests[0]["system"] == "system"
+        return
     assert body["choices"][0]["message"]["content"] == "fallback response"
     assert "prompt_token_ids" not in body
     assert "token_ids" not in body["choices"][0]

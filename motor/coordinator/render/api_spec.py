@@ -16,8 +16,8 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class RenderApiSpec:
     api: str
-    request_payload_field: str
-    generate_payload_field: str
+    request_payload_field: str | None
+    generate_payload_field: str | None
     output_budget_fields: tuple[str, ...]
     supports_prompt_batch: bool
 
@@ -26,11 +26,22 @@ class RenderApiSpec:
         return f"/{self.api}/render"
 
     @property
-    def derender_path(self) -> str:
-        return f"/{self.api}/derender"
+    def supports_derender(self) -> bool:
+        return self.request_payload_field is not None
+
+    @property
+    def derender_path(self) -> str | None:
+        return f"/{self.api}/derender" if self.supports_derender else None
 
 
 _API_SPECS = {
+    "v1/messages": RenderApiSpec(
+        api="v1/messages",
+        request_payload_field=None,
+        generate_payload_field=None,
+        output_budget_fields=("max_tokens",),
+        supports_prompt_batch=False,
+    ),
     "v1/chat/completions": RenderApiSpec(
         api="v1/chat/completions",
         request_payload_field="chat_request",

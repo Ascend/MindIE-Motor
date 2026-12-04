@@ -203,6 +203,7 @@ class UnifiedPDRouter(BaseRouter):
         self._pd_uses_trigger: bool | None = None
         self._render_client: VLLMRenderClient | None = None
         self._streaming_render_session: StreamingRenderSession | None = None
+        self._messages_prefill_usage: dict[str, int] = {}
         # Task -> its bookkeeping record (dedup key, logging context, computed work item).
         self._release_records: dict[asyncio.Task[bool], _ReleaseTaskRecord] = {}
         # Dedup reverse index: release key -> the single in-flight task for that key.
@@ -276,6 +277,8 @@ class UnifiedPDRouter(BaseRouter):
 
         for candidate in candidates:
             usage = candidate.get("usage")
+            if self.req_info.effective_entry_api().strip("/") == "v1/messages" and isinstance(usage, dict):
+                self._capture_messages_prefill_usage(usage)
             if not isinstance(usage, dict) or "prompt_tokens_details" not in usage:
                 continue
             details = usage["prompt_tokens_details"]
@@ -283,6 +286,29 @@ class UnifiedPDRouter(BaseRouter):
                 details = {"cached_tokens": 0}
             self.req_info.update_prompt_tokens_details(details)
             return
+
+    def _capture_messages_prefill_usage(self, usage: dict[str, Any]) -> None:
+        """Normalize native Messages or Generate cache counts; absent counts stay unknown."""
+        counts = {}
+        details = usage.get("prompt_tokens_details")
+        for native_key, generate_key in (
+            ("cache_read_input_tokens", "cached_tokens"),
+            ("cache_creation_input_tokens", "created_cache_tokens"),
+        ):
+            value = (
+                usage.get(native_key)
+                if native_key in usage
+                else (details.get(generate_key) if isinstance(details, dict) else None)
+            )
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                counts[native_key] = value
+        total = usage.get("prompt_tokens")
+        native_input = usage.get("input_tokens")
+        if isinstance(native_input, int) and not isinstance(native_input, bool) and native_input >= 0:
+            total = native_input + sum(counts.values())
+        if counts and isinstance(total, int) and not isinstance(total, bool) and total >= 0:
+            counts["prompt_tokens"] = total
+        self._messages_prefill_usage = counts
 
     def _record_prefill_complete(self, body: dict[str, Any]) -> None:
         self._capture_prompt_tokens_details(body)
@@ -320,6 +346,8 @@ class UnifiedPDRouter(BaseRouter):
         self._record_prefill_complete(body)
 
     def _merge_prompt_tokens_details(self, body: dict[str, Any]) -> bool:
+        if self.req_info.effective_entry_api().strip("/") == "v1/messages":
+            return self._merge_messages_prefill_usage(body)
         details = self.req_info.prompt_tokens_details
         usage = body.get("usage")
         if not details or not isinstance(usage, dict) or not usage:
@@ -329,8 +357,33 @@ class UnifiedPDRouter(BaseRouter):
         usage["prompt_tokens_details"] = details
         return True
 
+    def _merge_messages_prefill_usage(self, body: dict[str, Any]) -> bool:
+        message = body.get("message") if body.get("type") == "message_start" else body
+        usage = message.get("usage") if isinstance(message, dict) else None
+        if not self._messages_prefill_usage or not isinstance(usage, dict) or not usage:
+            return False
+        merged = dict(usage)
+        total = self._messages_prefill_usage.get("prompt_tokens")
+        native_input = usage.get("input_tokens")
+        if total is None and isinstance(native_input, int) and not isinstance(native_input, bool):
+            total = usage["input_tokens"] + sum(
+                usage.get(key, 0) or 0 for key in ("cache_read_input_tokens", "cache_creation_input_tokens")
+            )
+        for key in ("cache_read_input_tokens", "cache_creation_input_tokens"):
+            if key in self._messages_prefill_usage:
+                merged[key] = self._messages_prefill_usage[key]
+        if total is not None:
+            merged["input_tokens"] = max(
+                0,
+                total - (merged.get("cache_read_input_tokens") or 0) - (merged.get("cache_creation_input_tokens") or 0),
+            )
+        if merged == usage:
+            return False
+        usage.update(merged)
+        return True
+
     def _merge_prompt_tokens_details_into_stream_chunk(self, chunk: bytes) -> bytes:
-        if not self.req_info.prompt_tokens_details:
+        if not self.req_info.prompt_tokens_details and not self._messages_prefill_usage:
             return chunk
         # Only usage-bearing chunks (typically just the final include_usage chunk) can carry
         # prompt_tokens_details; skip the JSON parse for the vast majority that have no usage.
@@ -865,6 +918,7 @@ class UnifiedPDRouter(BaseRouter):
         return f"{resource.endpoint.ip} {resource.instance.job_name}"
 
     async def _create_attempt(self, session: PDDispatchSession) -> AttemptContext:
+        self._messages_prefill_usage = {}
         attempt_seq = session._attempt_seq + 1
         if await self._pd_cluster_uses_trigger():
             self._ensure_trigger_metaserver()

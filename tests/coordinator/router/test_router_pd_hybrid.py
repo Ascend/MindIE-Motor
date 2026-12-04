@@ -560,10 +560,12 @@ class TestRouterPDHybrid:
         assert payload["choices"][0]["message"]["content"] == "hello"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("api", ["v1/chat/completions", "v1/messages"])
     async def test_pd_hybrid_render_uses_native_decode(
         self,
         monkeypatch: MonkeyPatch,
         setup_pd_hybrid,
+        api,
     ):
         requests = []
 
@@ -584,7 +586,7 @@ class TestRouterPDHybrid:
             "stream": False,
             "max_tokens": 8,
         }
-        req_info = make_render_request_info("rid-native-hybrid", req_data, "v1/chat/completions", [10, 20], req_len=99)
+        req_info = make_render_request_info("rid-native-hybrid", req_data, api, [10, 20], req_len=99)
         render_client = AsyncMock()
         router = self._render_router(req_info, render_client)
         # setup_pd_hybrid replaces CoordinatorConfig with a MagicMock; pin the three
@@ -595,7 +597,7 @@ class TestRouterPDHybrid:
         response = await router.handle_request()
         payload = json.loads(response.body.decode())
 
-        assert requests[0][0] == "v1/chat/completions"
+        assert requests[0][0] == api
         assert requests[0][1]["kv_transfer_params"]["prompt_token_ids"] == [10, 20]
         render_client.derender.assert_not_awaited()
         assert payload["choices"][0]["message"]["content"] == "native"

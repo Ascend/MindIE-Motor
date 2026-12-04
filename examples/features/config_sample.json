@@ -216,6 +216,7 @@
     },
     "render_config": {
       "enable": false,
+      "backend": "rust",
       "enable_token_only_decode": false,
       "endpoint": {
         "host": "127.0.0.1",
@@ -225,9 +226,7 @@
       "image_name": "",
       "model": "",
       "served_model_name": [],
-      "launch_args": {
-        "renderer_num_workers": 4
-      }
+      "launch_args": {}
     },
     "token_obfuscation_config": {
       "enable": false,

@@ -442,6 +442,7 @@ motor_coordinator_config字段配置样例如下所示：
   "context_budget_mode": "off",
   "render_config": {
     "enable": false,
+    "backend": "rust",
     "enable_token_only_decode": false,
     "endpoint": {
       "host": "127.0.0.1",
@@ -449,9 +450,7 @@ motor_coordinator_config字段配置样例如下所示：
     },
     "timeout_ms": 5000,
     "image_name": "",
-    "launch_args": {
-      "renderer_num_workers": 4
-    }
+    "launch_args": {}
   },
   "token_obfuscation_config": {
     "enable": false,
@@ -632,14 +631,15 @@ motor_coordinator_config字段配置样例如下所示：
 |--------|------|------------------|
 | context_budget_mode | string | 请求路由前使用模型 tokenizer 计算 prompt token 数，并将实际生效的 `max_tokens` / `max_completion_tokens` 裁剪到模型剩余上下文。适用于 `load_balance`、`round_robin`、`kv_cache_affinity`。可选值：`off`（默认）或 `on`；开启 `on` 时，P/D 引擎配置必须提供 `model` 与 `max_model_len`。 |
 | **render_config字段** |-|-|
-| enable | bool | 是否启用 Python vLLM Render。显式配置时以该值为准；未配置时，vLLM 部署的 Prefill 使用 `kv_cache_affinity` 调度则默认启用，其他场景默认关闭。启用后，Coordinator 优先调用 Render；Render 不可用、超时或接口不支持时回退本地 tokenizer，请求校验错误（400/422，以及带结构化错误响应的 404）直接返回客户端。vLLM 0.30+ 对 token-only Generate 新增了 `--enable-scale-out` 门禁，Motor 会在支持时为 P/D/Union 引擎自动开启，无需手动配置。 |
-| enable_token_only_decode | bool | 是否让流式和非流式请求的 Decode 统一使用 token-only Generate 与 Derender。默认值：`false`；此时 Render 仍参与路由前分词和 PD Prefill，Decode 使用 vLLM 原生 OpenAI 接口。设置为 `true` 后两种请求均切换为 token-only，版本要求见“Render 使用限制”。数据混淆要求设置为 `true`。 |
+| enable | bool | 是否启用 vLLM Render。显式配置时以该值为准；未配置时，vLLM 部署的 Prefill 使用 `kv_cache_affinity` 调度则默认启用，其他场景默认关闭。启用后，Coordinator 优先调用 Render；Render 不可用、超时或接口不支持时回退本地 tokenizer，请求校验错误（400/422，以及带结构化错误响应的 404）直接返回客户端。vLLM 0.30+ 对 token-only Generate 新增了 `--enable-scale-out` 门禁，Motor 会在支持时为 P/D/Union 引擎自动开启，无需手动配置。 |
+| backend | string | Render 后端：`rust`（默认，运行 `vllm-rs render`）或 `python`（运行 `vllm launch render`）。所选镜像或本地环境必须提供对应可执行程序。Rust 不提供独立 Derender。 |
+| enable_token_only_decode | bool | 是否让流式和非流式请求的 Decode 统一使用 token-only Generate 与 Derender。默认值：`false`；此时 Render 仍参与路由前分词和 PD Prefill，Decode 使用 vLLM 原生 OpenAI 接口。设置为 `true` 时必须显式选择 `backend=python`，两种请求均切换为 token-only，版本要求见“Render 使用限制”。数据混淆要求设置为 `true`。 |
 | endpoint | object | Coordinator 连接 Render 的地址。默认 `127.0.0.1:8100`。K8s sidecar 和 coordinator-only 仅允许 `127.0.0.1`、`localhost`、`::1`；Docker 独立容器可使用远程地址，监听地址由部署方式确定。 |
 | timeout_ms | int | Render、Derender 与健康检查的 HTTP 超时时间，单位：毫秒。默认值：`5000`。 |
 | image_name | string | Render Sidecar 镜像。配置后使用该独立镜像；为空时复用 `motor_deploy_config.image_name`。默认值为空。 |
-| model | string | Render 环境内的模型目录。完整部署缺省继承 Prefill/Union；coordinator-only 开启 Render 时必填，不读取引擎配置补值。 |
-| served_model_name | string/array | Render 接受的服务模型名。完整部署缺省继承引擎，显式填写须与引擎一致；coordinator-only 必填。与模型目录分开配置。 |
-| launch_args | object | Python Render 额外参数。完整部署继承兼容的引擎参数，coordinator-only 由用户填写；显式同名参数优先。`renderer_num_workers` 默认 `4`，`hf_overrides.quantization_config` 默认 `null`。模型、服务名、地址、端口和访问日志过滤由 Motor 管理。继承规则、部署差异和示例见 [Render 分词能力部署](../features/inference_scheduling/render.md)。 |
+| launch_args | object | 所选后端的启动参数，默认 `{}`，模型目录和服务名也在其中配置。完整部署只继承该后端支持的引擎参数，显式参数覆盖默认值；用户显式填写不受支持的参数会在启动命令生成时报错。Python 后端额外默认 `renderer_num_workers=4`、`hf_overrides.quantization_config=null`；Rust 不注入这些默认值。地址和端口仍通过 `endpoint` 配置。继承规则、部署差异和示例见 [Render 分词能力部署](../features/inference_scheduling/render.md)。 |
+| launch_args.model | string | Render 环境内的模型目录。完整部署缺省继承 Prefill/Union，可显式覆盖；coordinator-only 开启 Render 时必填，不读取引擎配置补值。启动时转换为模型位置参数。 |
+| launch_args.served_model_name | string/array | Render 接受的服务模型名。完整部署缺省继承引擎，显式填写须与引擎一致；coordinator-only 必填。 |
 | **token_obfuscation_config字段** |-|-|
 | enable | bool | 是否启用与数据混淆权重配套的 token 混淆。默认值：`false`。要求 `render_config.enable=true` 且 `render_config.enable_token_only_decode=true`。开启后支持流式和非流式 vLLM Render token-only 请求，任何混淆或 Render 失败都会拒绝请求，不回退原生 OpenAI 推理。 |
 | model_path | string | 可选，显式指定被服务的权重目录（用于从其中读取 `vocab_size`）。默认值为空，此时使用 `motor_engine_{prefill,decode,encode,union}_config.engine_config.model`（多模型共存时必须显式指定）。 |

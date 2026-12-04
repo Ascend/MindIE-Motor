@@ -60,6 +60,11 @@ def anyio_backend():
             {"model": "test-model", "messages": [{"role": "user", "content": "hello"}]},
         ),
         (
+            "v1/messages",
+            "/v1/messages/render",
+            {"model": "test-model", "messages": [{"role": "user", "content": "hello"}], "max_tokens": 10},
+        ),
+        (
             "/v1/completions",
             "/v1/completions/render",
             {"model": "test-model", "prompt": "hello"},
@@ -259,8 +264,8 @@ async def test_render_rejects_unsupported_api_without_http_call():
         pytest.fail("unsupported API must not issue an HTTP request")
 
     async with _client(handler) as client:
-        with pytest.raises(RenderUnsupportedError, match="v1/messages"):
-            await client.render("v1/messages", {"messages": []})
+        with pytest.raises(RenderUnsupportedError, match="v1/responses"):
+            await client.render("v1/responses", {"input": "hi"})
 
 
 @pytest.mark.parametrize(
@@ -346,3 +351,13 @@ async def test_derender_rejects_invalid_response():
     async with _client(handler) as client:
         with pytest.raises(RenderInvalidResponseError, match="choices"):
             await client.derender("v1/chat/completions", {"model": "test-model"})
+
+
+async def test_messages_has_no_derender_http_calls():
+    async def handler(_request):
+        pytest.fail("Messages must not call Derender")
+
+    async with _client(handler) as client:
+        for method in (client.derender, client.derender_stream_chunk):
+            with pytest.raises(RenderUnsupportedError, match="v1/messages"):
+                await method("v1/messages", {})

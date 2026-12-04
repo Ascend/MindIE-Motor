@@ -22,6 +22,7 @@ from motor.coordinator.render.tokenization_service import TokenizationService
 from motor.coordinator.render.vllm_render_client import (
     RenderRequestError,
     RenderTimeoutError,
+    RenderUnsupportedError,
     VLLMRenderClient,
 )
 from motor.coordinator.scheduler.policy.kv_cache_affinity import TokenizerManager
@@ -262,21 +263,25 @@ async def test_render_request_error_does_not_fallback(service_factory, render_cl
     local.encode.assert_not_called()
 
 
-async def test_unsupported_render_api_uses_local_chat_tokenizer(service_factory, render_client, local):
+@pytest.mark.parametrize("error", [None, RenderUnsupportedError("404")])
+async def test_messages_prefers_render_and_reuses_local_fallback(service_factory, render_client, local, error):
     request = {
         "model": "model",
         "messages": [{"role": "user", "content": "hello"}],
+        "system": "system",
+        "tools": [{"name": "tool", "input_schema": {"type": "object"}}],
+        "thinking": {"type": "disabled"},
         "max_tokens": 10,
     }
-
-    result = await service_factory().tokenize("request-messages", "v1/messages", request)
-
-    assert (result[0].prompt_token_ids, result[0].tokenizer_source) == (
-        [21, 22],
-        TokenizerSource.LOCAL,
-    )
-    render_client.render.assert_not_awaited()
-    local.apply_chat_template.assert_called_once_with(request["messages"], None, req_data=request)
+    render_client.render.side_effect = error
+    result = await service_factory(context_budget_mode="on").tokenize("request-messages", "v1/messages", request)
+    assert request["max_tokens"] == 10
+    assert render_client.render.await_args.args[1] == {**request, "max_tokens": 1}
+    assert result[0].tokenizer_source is (TokenizerSource.LOCAL if error else TokenizerSource.RENDER)
+    if error:
+        local.apply_chat_template.assert_called_once_with(request["messages"], request["tools"], req_data=request)
+    else:
+        local.apply_chat_template.assert_not_called()
 
 
 @pytest.mark.parametrize(

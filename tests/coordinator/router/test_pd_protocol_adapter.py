@@ -12,6 +12,7 @@ from copy import deepcopy
 
 import pytest
 
+from motor.coordinator.render.models import TokenizedRequest, TokenizerSource
 from motor.coordinator.router.adapters.pd_protocol import (
     ADAPTERS,
     NATIVE_GENERATE_API,
@@ -230,6 +231,7 @@ DECODE_KV = {"do_remote_prefill": True, "remote_host": "10.0.0.1"}
 def test_vllm_tokenized_builders_preserve_metadata_and_shape(builder, expected_kv, expected_max_tokens):
     metadata = _token_metadata()
     metadata.update(model="sql@v1", cache_salt="session")
+    metadata["sampling_params"].update(top_k=0, seed=None, logprobs=None)
     original = deepcopy(metadata)
     request = builder(VllmProtocolAdapter(), [10, 20], metadata, _context())
 
@@ -240,6 +242,8 @@ def test_vllm_tokenized_builders_preserve_metadata_and_shape(builder, expected_k
     assert request.body["stream"] is False
     assert request.body["sampling_params"]["max_tokens"] == expected_max_tokens
     assert request.body["sampling_params"]["extra_args"]["render_flag"] == "keep"
+    assert request.body["sampling_params"]["temperature"] == 0.2
+    assert request.body["sampling_params"]["top_k"] == 0
     assert request.body["features"] == metadata["features"]
     assert request.body["model"] == "sql@v1"
     assert request.body["cache_salt"] == "session"
@@ -251,6 +255,22 @@ def test_vllm_tokenized_builders_preserve_metadata_and_shape(builder, expected_k
     else:
         assert request.body["kv_transfer_params"] == expected_kv
         assert request.body["sampling_params"]["extra_args"]["kv_transfer_params"] == expected_kv
+
+    null_fields = (
+        "presence_penalty",
+        "frequency_penalty",
+        "repetition_penalty",
+        "temperature",
+        "top_p",
+        "top_k",
+        "min_p",
+    )
+    metadata["sampling_params"].update(dict.fromkeys(null_fields))
+    original = deepcopy(metadata)
+    params = builder(VllmProtocolAdapter(), [10, 20], metadata, _context()).body["sampling_params"]
+    assert set(null_fields).isdisjoint(params)
+    assert params["seed"] is None and params["logprobs"] is None
+    assert metadata == original
 
 
 def test_vllm_tokenized_request_requires_render_sampling_params():
@@ -523,7 +543,8 @@ def test_trim_vllm_engine_request_id_strips_openai_prefixes():
     assert trim_vllm_engine_request_id("raw-id") == "raw-id"
 
 
-def test_vllm_trigger_decode_request_keeps_generation_and_sets_metaserver():
+@pytest.mark.parametrize("api", ["v1/chat/completions", "v1/messages"])
+def test_vllm_trigger_decode_request_keeps_generation_and_sets_metaserver(api):
     adapter = VllmProtocolAdapter()
     request = {
         "model": "glm",
@@ -534,7 +555,9 @@ def test_vllm_trigger_decode_request_keeps_generation_and_sets_metaserver():
     }
     original = deepcopy(request)
 
-    engine_request = adapter.build_trigger_decode_request(request, _context(), "http://127.0.0.1:12000/v1/metaserver")
+    engine_request = adapter.build_trigger_decode_request(
+        request, _context(api=api), "http://127.0.0.1:12000/v1/metaserver"
+    )
 
     assert request == original
     assert engine_request.body["request_id"] == "engine-1"
@@ -545,6 +568,17 @@ def test_vllm_trigger_decode_request_keeps_generation_and_sets_metaserver():
         "do_remote_prefill": True,
         "metaserver": "http://127.0.0.1:12000/v1/metaserver",
     }
+
+    ticket = deepcopy(engine_request.body["kv_transfer_params"])
+    assert adapter.inject_render_prompt_tokens(
+        engine_request.body,
+        api,
+        [
+            TokenizedRequest(prompt_token_ids=[10, 20], tokenizer_source=TokenizerSource.RENDER),
+        ],
+    )
+    assert engine_request.body["kv_transfer_params"] == {**ticket, "prompt_token_ids": [10, 20]}
+    assert request == original
 
 
 def test_vllm_trigger_prefill_request_uses_decode_kv_params():

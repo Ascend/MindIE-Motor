@@ -132,30 +132,32 @@ def test_dispatch_allows_streaming_for_obfuscated_inference(dispatch_request):
     assert captured["routed"]._token_obfuscation_service is not None
 
 
-def test_dispatch_rejects_render_less_api_for_obfuscated_inference(dispatch_request):
-    """Routes without a Render contract must never forward a plaintext prompt to a protected model."""
+@pytest.mark.parametrize("api", ["v1/responses", "v1/messages"])
+def test_dispatch_rejects_render_less_api_for_obfuscated_inference(dispatch_request, api):
+    """Routes without a Derender contract must never forward plaintext to a protected model."""
     captured = dispatch_request(
         [_tokenized([10, 20])],
         {"model": "model", "input": "hello"},
         obfuscation_service=MagicMock(),
-        path="/v1/responses",
+        path="/" + api,
         expect_status=HTTPStatus.NOT_IMPLEMENTED,
     )
 
-    assert "v1/responses" in captured["response"].json()["detail"]
+    assert api in captured["response"].json()["detail"]
 
 
-def test_dispatch_rejects_render_less_api_for_image_only_obfuscation(dispatch_request):
-    """Image-only obfuscation needs the same Render contract guards as token obfuscation."""
+@pytest.mark.parametrize("api", ["v1/responses", "v1/messages"])
+def test_dispatch_rejects_render_less_api_for_image_only_obfuscation(dispatch_request, api):
+    """Image-only obfuscation needs the same Derender contract guards as token obfuscation."""
     captured = dispatch_request(
         [_tokenized([10, 20])],
         {"model": "model", "input": "hello"},
         image_obfuscation_service=MagicMock(),
-        path="/v1/responses",
+        path="/" + api,
         expect_status=HTTPStatus.NOT_IMPLEMENTED,
     )
 
-    assert "v1/responses" in captured["response"].json()["detail"]
+    assert api in captured["response"].json()["detail"]
 
 
 def test_dispatch_allows_streaming_for_image_only_obfuscation(dispatch_request):

@@ -215,6 +215,12 @@ class TestRouterNativeTrigger:
                 {"choices": [{"index": 0, "text": "token response"}]},
                 "completion_request",
             ),
+            (
+                "v1/messages",
+                {"model": "test-model", "messages": [{"role": "user", "content": "first"}], "max_tokens": 8},
+                {"type": "message", "content": [{"type": "text", "text": "native"}]},
+                None,
+            ),
         ],
     )
     async def test_nonstream_trigger_single_request_uses_expected_render_decode_path(
@@ -244,14 +250,19 @@ class TestRouterNativeTrigger:
 
         assert response.status_code == 200
         batch_runner.assert_not_awaited()
-        expected_path = "/inference/v1/generate" if enable_token_only_decode else f"/{api.strip('/')}"
+        token_only = enable_token_only_decode and api != "v1/messages"
+        expected_path = "/inference/v1/generate" if token_only else f"/{api.strip('/')}"
         assert d_client.paths == [expected_path]
         assert (d_client.requests[0]["request_id"], p_client.requests) == ("test-id#a1#g0#p0", [])
-        if enable_token_only_decode:
+        if token_only:
             derender_request = render_client.derender.await_args.args[1]
             assert derender_request[request_field] == req_data
         else:
             render_client.derender.assert_not_awaited()
+        if api == "v1/messages":
+            assert d_client.requests[0]["kv_transfer_params"]["prompt_token_ids"] == [10, 20]
+            assert "metaserver" in d_client.requests[0]["kv_transfer_params"]
+            assert json.loads(response.body) == response_data
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("enable_token_only_decode", [False, True])

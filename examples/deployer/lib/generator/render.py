@@ -27,6 +27,44 @@ ASCEND_DRIVER_VOLUME_NAME = "ascend-driver-lib64"
 ASCEND_DRIVER_PATH = "/usr/local/Ascend/driver/lib64"
 LOCAL_RENDER_HOSTS = {"127.0.0.1", "localhost", "::1"}
 DEFAULT_RENDERER_NUM_WORKERS = 4
+COMMON_RENDER_LAUNCH_ARGS = {
+    "model",
+    "served_model_name",
+    "chat_template",
+    "chat_template_content_format",
+    "default_chat_template_kwargs",
+    "tokenizer",
+    "tokenizer_mode",
+    "tokenizer_revision",
+    "revision",
+    "hf_config_path",
+    "max_model_len",
+    "max_logprobs",
+    "tool_call_parser",
+    "reasoning_parser",
+    "language_model_only",
+    "dtype",
+    "limit_mm_per_prompt",
+    "mm_processor_kwargs",
+    "trust_request_chat_template",
+    "exclude_tools_when_tool_choice_none",
+    "lora_modules",
+    "skip_tokenizer_init",
+}
+RENDER_BACKEND_LAUNCH_ARGS = {
+    "rust": COMMON_RENDER_LAUNCH_ARGS | {"reasoning_effort_map", "tool_strict_level"},
+    "python": COMMON_RENDER_LAUNCH_ARGS
+    | {
+        "hf_overrides",
+        "renderer_num_workers",
+        "enable_auto_tool_choice",
+        "trust_remote_code",
+        "allowed_media_domains",
+        "allowed_local_media_path",
+        "mm_processor_cache_gb",
+        "disable_mm_preprocessor_cache",
+    },
+}
 SHARED_RENDER_ENGINE_ARGS = {
     "chat_template",
     "chat_template_content_format",
@@ -35,6 +73,10 @@ SHARED_RENDER_ENGINE_ARGS = {
     "tokenizer_mode",
     "tokenizer_revision",
     "trust_remote_code",
+    "dtype",
+    "language_model_only",
+    "limit_mm_per_prompt",
+    "mm_processor_kwargs",
 }
 PREFILL_RENDER_ENGINE_ARGS = {"max_model_len"}
 DECODE_RENDER_ENGINE_ARGS = {
@@ -46,12 +88,23 @@ INHERITED_RENDER_ENGINE_ARGS = SHARED_RENDER_ENGINE_ARGS | PREFILL_RENDER_ENGINE
 MANAGED_RENDER_LAUNCH_ARGS = {
     "disable_access_log_for_endpoints",
     "host",
-    "model",
     "model_tag",
     "port",
-    "served_model_name",
 }
 RENDER_CACHE_ROOT = "/tmp/vllm-render-cache"  # nosec B108 - container-local cache
+RUST_RENDER_LAUNCHER = """\
+import importlib.util
+import os
+import sys
+
+spec = importlib.util.find_spec("vllm")
+binary = "vllm-rs"
+if spec and spec.origin:
+    candidate = os.path.join(os.path.dirname(spec.origin), "vllm-rs")
+    if os.path.isfile(candidate):
+        binary = candidate
+os.execvp(binary, [binary, *sys.argv[1:]])
+"""
 CPU_RENDER_LAUNCHER = "from vllm.entrypoints.cli.main import main; main()"
 CPU_RENDER_SITECUSTOMIZE = """\
 import importlib.util
@@ -81,6 +134,7 @@ class RenderLaunchSpec:
     port: int
     launch_args: dict[str, Any]
     bind_host: str
+    backend: str
 
 
 def _normalize_served_model_names(value: Any, field: str = "vLLM engine_config.served_model_name") -> list[str]:
@@ -212,6 +266,7 @@ def _normalize_launch_arg_name(name: object, source: str) -> str:
 def _derive_render_launch_args(
     engine_sections: list[tuple[str, dict[str, Any]]],
     overridden_names: set[str],
+    supported: set[str],
 ) -> dict[str, Any]:
     derived: dict[str, Any] = {}
     sources: dict[str, str] = {}
@@ -222,7 +277,7 @@ def _derive_render_launch_args(
         section_args: dict[str, Any] = {}
         for raw_name, value in engine_config.items():
             normalized_name = _normalize_launch_arg_name(raw_name, f"{section_name}.engine_config")
-            if normalized_name not in INHERITED_RENDER_ENGINE_ARGS:
+            if normalized_name not in INHERITED_RENDER_ENGINE_ARGS or normalized_name not in supported:
                 continue
             if normalized_name in PREFILL_RENDER_ENGINE_ARGS and section_index > 0:
                 continue
@@ -265,9 +320,21 @@ def _resolve_launch_args(
 ) -> dict[str, Any]:
     """Merge Motor defaults, Engine compatibility args, then explicit Render overrides."""
     user_launch_args = _normalize_user_launch_args(render_config)
+    backend = _resolve_backend(render_config)
+    _serialize_launch_args(user_launch_args)
+    supported = RENDER_BACKEND_LAUNCH_ARGS[backend]
+    unsupported = set(user_launch_args) - supported
+    if unsupported:
+        raise ValueError(
+            f"render_config.launch_args unsupported for backend='{backend}': {', '.join(sorted(unsupported))}; "
+            "see the Render deployment parameter table"
+        )
+    inherited = _derive_render_launch_args(engine_sections, set(user_launch_args), supported)
+    if backend == "rust":
+        return {**inherited, **user_launch_args}
     launch_args = {
         "renderer_num_workers": DEFAULT_RENDERER_NUM_WORKERS,
-        **_derive_render_launch_args(engine_sections, set(user_launch_args)),
+        **inherited,
         **user_launch_args,
     }
     hf_overrides = launch_args.get("hf_overrides", {})
@@ -280,6 +347,15 @@ def _resolve_launch_args(
     return launch_args
 
 
+def _resolve_backend(render_config: dict[str, Any]) -> str:
+    backend = render_config.get("backend", "rust")
+    if backend not in ("rust", "python"):
+        raise ValueError("render_config.backend must be 'rust' or 'python'")
+    if backend == "rust" and render_config.get("enable_token_only_decode"):
+        raise ValueError("Rust Render has no Derender; enable_token_only_decode=true requires backend='python'")
+    return backend
+
+
 def _build_render_command(
     use_cpu_image: bool,
     model: str,
@@ -287,10 +363,9 @@ def _build_render_command(
     port: int,
     launch_args: dict[str, Any],
     bind_host: str,
+    backend: str,
 ) -> tuple[list[str], list[str]]:
     render_args = [
-        "vllm",
-        "launch",
         "render",
         model,
         "--served-model-name",
@@ -299,10 +374,18 @@ def _build_render_command(
         bind_host,
         "--port",
         str(port),
+    ]
+    serialized_args = _serialize_launch_args(launch_args)
+    if backend == "rust":
+        return ["python3", "-c"], [RUST_RENDER_LAUNCHER, *render_args, *serialized_args]
+    render_args = [
+        "vllm",
+        "launch",
+        *render_args,
         "--disable-access-log-for-endpoints",
         "/health,/v1/chat/completions/derender,/v1/completions/derender",
+        *serialized_args,
     ]
-    render_args.extend(_serialize_launch_args(launch_args))
     if use_cpu_image:
         return ["vllm"], render_args[1:]
 
@@ -333,25 +416,12 @@ def _build_render_container(
     port: int,
     launch_args: dict[str, Any],
     bind_host: str,
+    backend: str,
 ) -> dict[str, Any]:
-    command, args = _build_render_command(use_cpu_image, model, served_model_names, port, launch_args, bind_host)
-    env = [
-        {C.NAME: "HF_HUB_OFFLINE", C.VALUE: "1"},
-        {C.NAME: "TRANSFORMERS_OFFLINE", C.VALUE: "1"},
-        {C.NAME: "VLLM_LOGGING_LEVEL", C.VALUE: "INFO"},
-        # Render performs preprocessing only; disabling MLA avoids vLLM CPU MLA+Mamba cache validation conflicts.
-        {C.NAME: "VLLM_MLA_DISABLE", C.VALUE: "1"},
-        {C.NAME: "OMP_NUM_THREADS", C.VALUE: "4"},
-    ]
-    if not use_cpu_image:
-        env.extend(
-            [
-                {C.NAME: "VLLM_PLUGINS", C.VALUE: ""},
-                {C.NAME: "TORCH_DEVICE_BACKEND_AUTOLOAD", C.VALUE: "0"},
-                {C.NAME: "VLLM_CACHE_ROOT", C.VALUE: RENDER_CACHE_ROOT},
-                {C.NAME: "TRITON_CACHE_DIR", C.VALUE: f"{RENDER_CACHE_ROOT}/triton"},
-            ]
-        )
+    command, args = _build_render_command(
+        use_cpu_image, model, served_model_names, port, launch_args, bind_host, backend
+    )
+    env = [{C.NAME: name, C.VALUE: value} for name, value in render_runtime_env(use_cpu_image, backend).items()]
 
     return {
         C.NAME: RENDER_CONTAINER_NAME,
@@ -495,18 +565,18 @@ def resolve_render_launch_spec(user_config: dict[str, Any], *, local: bool = Fal
         host = _local_render_host(host)
     bind_host = "::" if ":" in host else "0.0.0.0"
     engine_model, engine_names = resolve_render_model(user_config)
-    model = render.get("model", "")
+    launch_args = _resolve_launch_args(render, _resolve_render_engine_sections(user_config))
+    model = launch_args.pop("model", engine_model)
     if not isinstance(model, str):
-        raise ValueError("render_config.model must be a string")
+        raise ValueError("render_config.launch_args.model must be a string")
     model = model or engine_model
     if not model.strip():
-        raise ValueError("render_config.model is required when Render is enabled")
-    served = render.get("served_model_name", [])
+        raise ValueError("render_config.launch_args.model is required when Render is enabled")
+    served = launch_args.pop("served_model_name", [])
     if not isinstance(served, (str, list)):
-        raise ValueError("render_config.served_model_name must be a string or list of strings")
-    if served and _normalize_served_model_names(served, "render_config.served_model_name") != engine_names:
-        raise ValueError("render_config.served_model_name must match the engine served_model_name")
-    launch_args = _resolve_launch_args(render, _resolve_render_engine_sections(user_config))
+        raise ValueError("render_config.launch_args.served_model_name must be a string or list of strings")
+    if served and _normalize_served_model_names(served, "render_config.launch_args.served_model_name") != engine_names:
+        raise ValueError("render_config.launch_args.served_model_name must match the engine served_model_name")
     _serialize_launch_args(launch_args)
     image, use_cpu_image = resolve_render_image(user_config)
     return RenderLaunchSpec(
@@ -517,17 +587,20 @@ def resolve_render_launch_spec(user_config: dict[str, Any], *, local: bool = Fal
         port=port,
         launch_args=launch_args,
         bind_host=bind_host,
+        backend=_resolve_backend(render),
     )
 
 
-def render_runtime_env(use_cpu_image: bool) -> dict[str, str]:
+def render_runtime_env(use_cpu_image: bool, backend: str = "rust") -> dict[str, str]:
     env = {
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
         "VLLM_LOGGING_LEVEL": "INFO",
-        "VLLM_MLA_DISABLE": "1",
         "OMP_NUM_THREADS": "4",
     }
+    if backend == "rust":
+        return env
+    env["VLLM_MLA_DISABLE"] = "1"
     if not use_cpu_image:
         env.update(
             {
@@ -542,7 +615,7 @@ def render_runtime_env(use_cpu_image: bool) -> dict[str, str]:
 
 
 def build_render_exec_argv(user_config: dict[str, Any]) -> list[str]:
-    """Argv to exec ``vllm launch render`` inside an existing container."""
+    """Argv to exec the selected Render backend inside an existing container."""
     spec = resolve_render_launch_spec(user_config)
     command, args = _build_render_command(
         spec.use_cpu_image,
@@ -551,6 +624,7 @@ def build_render_exec_argv(user_config: dict[str, Any]) -> list[str]:
         spec.port,
         spec.launch_args,
         spec.bind_host,
+        spec.backend,
     )
     return [*command, *args]
 
@@ -558,7 +632,7 @@ def build_render_exec_argv(user_config: dict[str, Any]) -> list[str]:
 def exec_render_in_place(user_config: dict[str, Any]) -> None:
     """Replace this process with vLLM Render (Docker ``--start --role render``)."""
     spec = resolve_render_launch_spec(user_config)
-    os.environ.update(render_runtime_env(spec.use_cpu_image))
+    os.environ.update(render_runtime_env(spec.use_cpu_image, spec.backend))
     command, args = _build_render_command(
         spec.use_cpu_image,
         spec.model,
@@ -566,6 +640,7 @@ def exec_render_in_place(user_config: dict[str, Any]) -> None:
         spec.port,
         spec.launch_args,
         spec.bind_host,
+        spec.backend,
     )
     argv = [*command, *args]
     os.execvp(argv[0], argv)
@@ -589,6 +664,7 @@ def build_docker_render_run_argv(container_name: str, user_config: dict[str, Any
         spec.port,
         spec.launch_args,
         spec.bind_host,
+        spec.backend,
     )
 
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
@@ -603,17 +679,9 @@ def build_docker_render_run_argv(container_name: str, user_config: dict[str, Any
         "--net=host",
         "-u",
         "root",
-        "-e",
-        "HF_HUB_OFFLINE=1",
-        "-e",
-        "TRANSFORMERS_OFFLINE=1",
-        "-e",
-        "VLLM_LOGGING_LEVEL=INFO",
-        "-e",
-        "VLLM_MLA_DISABLE=1",
-        "-e",
-        "OMP_NUM_THREADS=4",
     ]
+    for name, value in render_runtime_env(spec.use_cpu_image, spec.backend).items():
+        argv.extend(["-e", f"{name}={value}"])
     seen_binds: set[str] = set()
 
     def add_bind(spec: str) -> None:
@@ -627,21 +695,7 @@ def build_docker_render_run_argv(container_name: str, user_config: dict[str, Any
     add_bind("/mnt:/mnt:ro")
     if weight_mount_path:
         add_bind(f"{weight_mount_path}:{weight_mount_path}:ro")
-    if not spec.use_cpu_image:
-        argv.extend(
-            [
-                "-e",
-                "VLLM_PLUGINS=",
-                "-e",
-                "TORCH_DEVICE_BACKEND_AUTOLOAD=0",
-                "-e",
-                f"VLLM_CACHE_ROOT={RENDER_CACHE_ROOT}",
-                "-e",
-                f"TRITON_CACHE_DIR={RENDER_CACHE_ROOT}/triton",
-                "-e",
-                "LD_LIBRARY_PATH=/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64/driver",
-            ]
-        )
+    if spec.backend == "python" and not spec.use_cpu_image:
         add_bind(f"{ASCEND_DRIVER_PATH}:{ASCEND_DRIVER_PATH}:ro")
     argv.append(spec.image)
     argv.extend(command)
@@ -662,7 +716,14 @@ def configure_render_sidecar(pod_spec: dict[str, Any], user_config: dict[str, An
 
     spec = resolve_render_launch_spec(user_config, local=True)
     container = _build_render_container(
-        spec.image, spec.use_cpu_image, spec.model, spec.served_model_names, spec.port, spec.launch_args, spec.bind_host
+        spec.image,
+        spec.use_cpu_image,
+        spec.model,
+        spec.served_model_names,
+        spec.port,
+        spec.launch_args,
+        spec.bind_host,
+        spec.backend,
     )
     input_paths = [spec.model, spec.launch_args.get("tokenizer"), spec.launch_args.get("chat_template")]
     for mount in containers[0].get(C.VOLUME_MOUNTS, []):
@@ -677,6 +738,6 @@ def configure_render_sidecar(pod_spec: dict[str, Any], user_config: dict[str, An
         from lib.generator.engine import set_weight_mount
 
         set_weight_mount(pod_spec, container, weight_mount_path)
-    if not spec.use_cpu_image:
+    if spec.backend == "python" and not spec.use_cpu_image:
         _ensure_readonly_host_mount(pod_spec, container, ASCEND_DRIVER_VOLUME_NAME, ASCEND_DRIVER_PATH)
     containers.append(container)
