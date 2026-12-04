@@ -319,7 +319,7 @@ curl --fail "$CONDUCTOR_URL/workers"
 #### MemCache：在 vLLM PD 分离部署上开启 CPU 亲和
 
 1. 按 [MemCache 的 KV events 配置](kv_cache_store/memcache.md#kv-events-affinity)开启 MetaService 广播。当前启动脚本中的 `kv_events_enable` 等配置默认被注释，需要按该指导启用，设置事件端口、模型标识和块粒度，并重启 kv_store。所用 MemCache 版本须支持这些事件配置项。
-2. 检查引擎能发布 Store Connector 的 offload 事件。使用 MultiConnector 时，核对所用版本是否已支持子 Connector 事件转发；缺失时按上述 MemCache 指导应用对应补丁。
+2. 检查引擎能发布 Store Connector 的 offload 事件。当前官方配套 vLLM-Ascend 已支持 MultiConnector 下的子 Connector 事件转发，无需额外补丁。
 3. 在已有 `user_config.json` 顶层 `kv_conductor_config` 中合并以下增量：
 
     ```json
