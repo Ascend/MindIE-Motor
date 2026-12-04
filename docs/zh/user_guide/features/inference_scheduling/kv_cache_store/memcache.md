@@ -25,7 +25,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 | 引擎 | 仅支持 vLLM 推理引擎。 |
 | 部署模式 | Atlas 800I A3超节点服务器保持 `standalone`。Atlas 800I A2推理服务器与 Ascend 950PR系列产品的运行时会强制 `inprocess`，在 `user_config.json` 里写成 `standalone` 也不会按独立进程拉起。 |
 | 特性互斥 | <ul><li>请勿将 `"backend"` 配置为 `"ucm"`，UCM 不通过 `AscendStoreConnector` 的 backend 机制接入。</li><li>`AscendStoreConnector` 与 `kv_cache_store_config` 必须配置一致，且均为 `"memcache"`。</li><li>`MooncakeConnectorV1` / `MooncakeHybridConnector` 等属于 P/D 实时传输层，与 MemCache 池化后端不是同一层配置，切勿混淆。</li></ul> |
-| 软件依赖 | 基础能力开箱即用，无需额外安装（memcache_hybrid 已预装）。开启 KV events 时，memcache_hybrid 版本需包含 KvEvent 功能（**MemCache Hybrid v1.2.0 及以后版本**，对应 memcache PR #334）；若使用 `MultiConnector`，则需应用 `vllm_ascend_multi_connector_kv_events.patch` 补丁。 |
+| 软件依赖 | 基础能力开箱即用，无需额外安装（memcache_hybrid 已预装）。开启 KV events 时，memcache_hybrid 版本需包含 KvEvent 功能（**MemCache Hybrid v1.2.0 及以后版本**，对应 memcache PR #334）。 |
 | 其他限制 | <ul><li>SSD 需要独占块设备。已经带文件系统的整盘不要分区、不要格式化。</li><li>`ubsio.disk.path` 填写容器内路径 `/dev/memcache-ubsio0`，不要填写宿主机 `/dev/nvme*` 或 `/dev/loop*`。</li><li>`ubsio.standalone.device_count` 的合法范围是 0～16，等于本节点上 `dram.size` 大于 0 的 LocalService 进程数。standalone 填 `1`。它不等于 vLLM worker 数，填 32 会在启动时被 UBSIO 拒绝。</li><li>入池粒度是 128 token。短于 128 token 的 prompt 不会 put，也不会在 SSD 上留下对应写入。</li><li>新 put 必须先在 DRAM 分配连续 blob。SSD 盘剩余空间很大时，DRAM 碎片仍会使这次 put 返回 -1。</li><li>`MooncakeConnectorV1` 的 P2P 失败不能当成 SSD 失败，二者不是同一层。</li></ul> |
 
 ## 特性使用
@@ -124,8 +124,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
       每个引擎节点 LocalService 的 ock.mmc.local_service.backend_id 由 deployer 在部署时自动替换为本节点 Pod IP，无需用户配置。kv-conductor 据此区分 KV 块所属节点。
 
         >[!NOTE] 说明
-        >MultiConnector 补丁（必装）：vLLM 上游未实现 MultiConnector.get_kv_connector_kv_cache_events()（TODO），kv_transfer_config.kv_connector 使用 MultiConnector 时 worker 侧 AscendStoreConnector 收集的 KV 事件会被静默丢弃，导致引擎 offload 事件到不了 kv-conductor、两阶段匹配永远缺引擎侧。vllm-ascend 已将 MultiConnector 注册替换为 AscendMultiConnector，部署时应用 examples/deployer/patch/vllm_ascend_multi_connector_kv_events.patch（为 AscendMultiConnector 补充子 connector 事件代理，一个补丁适配 v0.20.2 ~ v0.26.0）。已同步建议上游 vLLM 合入。
-        **前提**：memcache_hybrid 需为包含 KvEvent 功能的版本（**MemCache Hybrid v1.2.0 及以后版本**，对应 memcache PR #334），否则 MetaConfig 不识别 kv_events_* 字段。
+        >开启 KV events 时，memcache_hybrid 需为包含 KvEvent 功能的版本（**MemCache Hybrid v1.2.0 及以后版本**，对应 memcache PR #334），否则 MetaConfig 不识别 `kv_events_*` 字段。
 
 6. （可选）启用 SSD 三级缓存。
 
@@ -256,12 +255,12 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 
 **原因分析**
 
-vLLM 上游未实现 `MultiConnector.get_kv_connector_kv_cache_events()`，导致 AscendStoreConnector 收集的 KV 事件被静默丢弃。
+vLLM 上游 `MultiConnector` 仍未实现 `get_kv_connector_kv_cache_events()`。旧版 vLLM-Ascend（配套 vLLM 0.20.2～0.26.0）的 `AscendMultiConnector` 也缺少子 connector 事件代理，worker 侧 `AscendStoreConnector` 收集的 KV 事件会被静默丢弃。vLLM-Ascend **0.30.0 及以后**已内置该方法，官方配套镜像不会再出现此问题。
 
 **解决步骤**
 
-1. 应用 `examples/deployer/patch/vllm_ascend_multi_connector_kv_events.patch` 补丁。
-2. 重启服务使补丁生效。
+1. 确认镜像中的 vLLM-Ascend 版本。**0.30.0 / 0.32.0 无需打补丁**，请改查 MetaService 广播、`pool_endpoint` 和 `kv_events_model_name`。
+2. 仅当引擎为 vLLM 0.20.2～0.26.0 时，应用 `examples/deployer/patch/vllm_ascend_multi_connector_kv_events.patch`，再重启服务。
 
 ### 把宿主机盘路径写进 ubsio.disk.path 后 SSD 不生效
 
