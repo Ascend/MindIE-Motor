@@ -58,7 +58,7 @@ chmod -R 755 /mnt/weight
 
      其中包含user_config.json与env.json配置文件。选用典配后，按实际场景修改镜像名（image_name）、权重路径（weight_mount_path/model）等少量字段即可部署。
 
-     当前已提供的模型目录包括：deepseek_v3.1、deepseek_v4_flash、deepseek_v4_pro、glm_5、glm_5.1、qwen_235b。
+     当前已提供的模型目录包括：deepseek_v3.1、deepseek_v4_flash、deepseek_v4_pro、glm_5.1、qwen_235b。
 
    - **方式二：自动生成**
 

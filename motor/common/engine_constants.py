@@ -48,6 +48,7 @@ KV_BOTH = "kv_both"
 DP_SIZE = "dp_size"
 TP_SIZE = "tp_size"
 PP_SIZE = "pp_size"
+PCP_SIZE = "pcp_size"
 
 # engine config
 ENGINE_ID = "engine_id"

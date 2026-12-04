@@ -106,6 +106,10 @@ engine backends are stateless converters: they turn a validated `LaunchContext` 
 `LaunchSpec` containing a `CommandSpec` and a `ProbeSpec`. The Coordinator and Controller do not
 depend on these node-local runtime states.
 
+The vLLM backend derives Mooncake transport DP/TP/PP/PCP metadata for both roles from
+the deployment's parallel configuration, including inside `MultiConnector`. Model presets
+retain connector-specific metadata such as `pp_layer_partition` without duplicating PCP sizes.
+
 ### DP Scale-down Proxy Transaction
 
 Controller is the sole orchestration owner and derives NodeManager's private

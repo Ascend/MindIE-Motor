@@ -175,6 +175,7 @@ class VLLMConfig:
                 constants.DP_SIZE: prefill_parallel.dp_size,
                 constants.TP_SIZE: prefill_parallel.tp_size,
                 constants.PP_SIZE: prefill_parallel.pp_size,
+                constants.PCP_SIZE: prefill_parallel.pcp_size,
             }
         )
         extra_config[constants.KV_PREFILL] = prefill_extra
@@ -185,6 +186,7 @@ class VLLMConfig:
                 constants.DP_SIZE: decode_parallel.dp_size,
                 constants.TP_SIZE: decode_parallel.tp_size,
                 constants.PP_SIZE: decode_parallel.pp_size,
+                constants.PCP_SIZE: decode_parallel.pcp_size,
             }
         )
         extra_config[constants.KV_DECODE] = decode_extra

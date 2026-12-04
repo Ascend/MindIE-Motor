@@ -48,6 +48,28 @@ examples/deployer/config_tool/
    未配置时默认关闭，配置生成器不自动添加此字段。Slurm 部署无需配置此开关。具体说明见
    [deployer 环境变量配置](../../../examples/deployer/README.md#envjson)。
 
+6. GLM-5.2/GLM-5.3 A5 典配设置了 `PROMETHEUS_MULTIPROC_DIR=/dev/shm/vllm_metrics`。
+   请在每个 P/D 容器的初始化阶段、引擎启动前创建该目录，并确保引擎运行用户可写：
+
+    ```bash
+    mkdir -p /dev/shm/vllm_metrics
+    test -w /dev/shm/vllm_metrics
+    ```
+
+## GLM 1M 上下文配置
+
+GLM-5.2 和 GLM-5.3 的 A3、A5 目录提供 `user_config_1m.json` 和配套的 `env_1m.json`，
+对应上游[1M 上下文部署示例](https://github.com/vllm-project/vllm-ascend/blob/main/docs/source/tutorials/models/GLM5.2.md#52-1m-context-configuration)。
+两侧上下文上限均为 1048576；该示例使用普通 PD，不启用 MemCache 池化。A2 尚无对应的上游 1M 示例。
+
+使用 `--config_dir` 时，部署工具读取 `user_config.json` 和 `env.json`，请将两份 1M 配置成对复制到独立目录后再修改镜像和权重路径。例如从仓库根目录执行：
+
+```bash
+mkdir -p /tmp/glm53-a3-1m
+cp model_configs/vllm/models/glm_5.3/A3/user_config_1m.json /tmp/glm53-a3-1m/user_config.json
+cp model_configs/vllm/models/glm_5.3/A3/env_1m.json /tmp/glm53-a3-1m/env.json
+```
+
 ## 使用方法
 
 1. 进入配置脚本主目录。

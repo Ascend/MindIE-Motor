@@ -416,6 +416,30 @@ def test_mooncake_connector_preserves_pp_layer_partition():
     assert "pp_size" in extra["decode"]
 
 
+@pytest.mark.parametrize("pcp_size", [1, 8, 16])
+@pytest.mark.parametrize("inline_pcp", [None, 4])
+def test_mooncake_connector_uses_deployment_pcp_sizes(pcp_size, inline_pcp):
+    """Both roles must get current deployment PCP, including defaults and stale metadata."""
+    endpoint_config = _make_endpoint_config(pcp_size=pcp_size)
+    config = VLLMConfig(endpoint_config=endpoint_config)
+    prefill = {"pp_layer_partition": "41,37"}
+    decode = {}
+    if inline_pcp is not None:
+        prefill["pcp_size"] = inline_pcp
+        decode["pcp_size"] = inline_pcp
+    kv_config = {
+        "kv_connector": "MooncakeConnectorV2",
+        "kv_connector_extra_config": {"prefill": prefill, "decode": decode},
+    }
+
+    config._process_mooncake_connector(kv_config, add_engine_id=False)
+
+    extra = kv_config["kv_connector_extra_config"]
+    assert extra["prefill"]["pcp_size"] == pcp_size
+    assert extra["decode"]["pcp_size"] == 1
+    assert extra["prefill"]["pp_layer_partition"] == "41,37"
+
+
 def test_access_log_endpoints_excluded_by_default():
     """Health, metrics, and FT polling are excluded from access logs by default."""
     endpoint_config = _make_endpoint_config()

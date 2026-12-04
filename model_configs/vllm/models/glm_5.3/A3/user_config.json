@@ -10,7 +10,7 @@
     "image_name": "<请按实际情况填写镜像名称>",
     "job_id": "mindie-motor",
     "hardware_type": "800I_A3",
-    "weight_mount_path": "<请按实际情况填写模型权重文件的访问路径>"
+    "weight_mount_path": "<请填写GLM-5.3-w8a8c8权重目录>"
   },
   "motor_controller_config": {},
   "motor_coordinator_config": {
@@ -21,116 +21,152 @@
   "motor_engine_prefill_config": {
     "engine_type": "vllm",
     "engine_config": {
-      "data_parallel_size": 1,
-      "tensor_parallel_size": 16,
-      "pipeline_parallel_size": 2,
-      "data_parallel_rpc_port": 9000,
-      "nnodes": 2,
-      "master-port": 7060,
-      "distributed-executor-backend": "mp",
-      "served_model_name": "glm5",
-      "model": "<请按实际情况填写模型权重文件的访问路径>",
-      "seed": 1024,
+      "model": "<请填写GLM-5.3-w8a8c8权重目录>",
       "enable_expert_parallel": true,
-      "max_model_len": 200000,
-      "max-num-batched-tokens": 16384,
-      "max-num-seqs": 64,
-      "enforce-eager": true,
+      "distributed-executor-backend": "mp",
+      "master-port": 7060,
+      "enable-chunked-prefill": true,
       "async-scheduling": true,
       "enable-prefix-caching": true,
-      "enable-chunked-prefill": true,
+      "seed": 1024,
+      "served_model_name": "glm5",
+      "max-model-len": 135000,
+      "max-num-batched-tokens": 16384,
       "trust-remote-code": true,
+      "max-num-seqs": 64,
       "gpu_memory_utilization": 0.92,
       "quantization": "ascend",
       "safetensors-load-strategy": "prefetch",
-      "tool-call-parser": "glm47",
       "enable-auto-tool-choice": true,
+      "tool-call-parser": "glm47",
       "reasoning-parser": "glm47",
+      "enforce-eager": true,
       "kv-cache-dtype": "int8",
       "attention_config": {
         "indexer_kv_dtype": "int8"
       },
-      "additional_config": {
-        "enable_dsa_cp": true,
+      "additional-config": {
         "enable_fused_mc2": 2,
         "enable_flashcomm1": true,
         "enable_shared_expert_dp": true
       },
       "speculative-config": {
         "num_speculative_tokens": 1,
-        "method": "deepseek_mtp",
+        "method": "mtp",
         "enforce_eager": true
       },
+      "prefill-context-parallel-size": 16,
       "kv_transfer_config": {
-        "kv_connector": "MooncakeConnectorV2",
+        "kv_connector": "MultiConnector",
         "kv_role": "kv_producer",
-        "kv_port": "30000",
-        "engine_id": "0",
         "kv_connector_extra_config": {
-          "use_ascend_direct": true,
-          "prefill": {
-            "pp_layer_partition": "42,36"
-          }
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_producer",
+              "kv_port": "30000",
+              "kv_connector_extra_config": {
+                "use_ascend_direct": true,
+                "use_layerwise": true,
+                "prefill": {
+                  "pp_layer_partition": "41,37"
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_producer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "use_layerwise": true,
+                "layerwise_prefetch_layers": 3
+              }
+            }
+          ]
         }
-      }
+      },
+      "data_parallel_size": 1,
+      "tensor_parallel_size": 1,
+      "pipeline_parallel_size": 2,
+      "data_parallel_rpc_port": 12325,
+      "nnodes": 2
     }
   },
   "motor_engine_decode_config": {
     "engine_type": "vllm",
     "engine_config": {
-      "data_parallel_size": 16,
-      "tensor_parallel_size": 2,
-      "pipeline_parallel_size": 1,
-      "data_parallel_rpc_port": 9000,
-      "served_model_name": "glm5",
-      "model": "<请按实际情况填写模型权重文件的访问路径>",
-      "seed": 1024,
+      "model": "<请填写GLM-5.3-w8a8c8权重目录>",
       "enable_expert_parallel": true,
-      "max_model_len": 200000,
-      "max-num-batched-tokens": 256,
-      "max-num-seqs": 64,
-      "async-scheduling": true,
-      "enable-prefix-caching": true,
       "enable-chunked-prefill": true,
+      "enable-prefix-caching": true,
+      "seed": 1024,
+      "served_model_name": "glm5",
+      "max-model-len": 135000,
+      "max-num-batched-tokens": 288,
       "trust-remote-code": true,
+      "max-num-seqs": 48,
       "gpu_memory_utilization": 0.92,
+      "async-scheduling": true,
       "quantization": "ascend",
       "safetensors-load-strategy": "prefetch",
-      "tool-call-parser": "glm47",
       "enable-auto-tool-choice": true,
+      "tool-call-parser": "glm47",
       "reasoning-parser": "glm47",
       "kv-cache-dtype": "int8",
       "attention_config": {
         "indexer_kv_dtype": "int8"
       },
-      "additional_config": {
-        "recompute_scheduler_enable": true,
-        "ascend_compilation_config": {
-          "enable_npugraph_ex": true,
-          "enable_static_kernel": false
+      "additional-config": {
+        "scheduler_config": {
+          "recompute_scheduler_enable": true
         },
-        "multistream_overlap_shared_expert": true
+        "enable_fused_mc2": 2,
+        "enable_shared_expert_dp": true
       },
       "speculative-config": {
         "num_speculative_tokens": 5,
-        "method": "deepseek_mtp",
+        "method": "mtp",
         "enforce_eager": true
       },
       "compilation-config": {
         "cudagraph_mode": "FULL_DECODE_ONLY"
       },
       "kv_transfer_config": {
-        "kv_connector": "MooncakeConnectorV2",
+        "kv_connector": "MultiConnector",
         "kv_role": "kv_consumer",
-        "kv_port": "30100",
-        "engine_id": "1",
         "kv_connector_extra_config": {
-          "use_ascend_direct": true,
-          "prefill": {
-            "pp_layer_partition": "42,36"
-          }
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_consumer",
+              "kv_port": "30200",
+              "kv_connector_extra_config": {
+                "use_ascend_direct": true,
+                "use_layerwise": true,
+                "prefill": {
+                  "pp_layer_partition": "41,37"
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_consumer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "use_layerwise": false
+              }
+            }
+          ]
         }
-      }
+      },
+      "data_parallel_size": 16,
+      "tensor_parallel_size": 2,
+      "pipeline_parallel_size": 1,
+      "data_parallel_rpc_port": 16600
     }
+  },
+  "kv_cache_store_config": {
+    "backend": "memcache",
+    "local_service_mode": "standalone"
   }
 }

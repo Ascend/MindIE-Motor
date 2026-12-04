@@ -165,8 +165,8 @@ def test_vllm_pd_cli_golden_injects_handoff_metadata(role, kv_role):
         "kv_role": kv_role,
         "engine_id": "0",
         "kv_connector_extra_config": {
-            "prefill": {"dp_size": 2, "tp_size": 2, "pp_size": 1},
-            "decode": {"dp_size": 2, "tp_size": 2, "pp_size": 1},
+            "prefill": {"dp_size": 2, "tp_size": 2, "pp_size": 1, "pcp_size": 1},
+            "decode": {"dp_size": 2, "tp_size": 2, "pp_size": 1, "pcp_size": 1},
         },
     }
 
@@ -265,8 +265,8 @@ def test_vllm_multi_connector_and_d2d_cli_contract():
                     "kv_connector": "NixlConnector",
                     "kv_role": "kv_producer",
                     "kv_connector_extra_config": {
-                        "prefill": {"dp_size": 1, "tp_size": 2, "pp_size": 1},
-                        "decode": {"dp_size": 1, "tp_size": 2, "pp_size": 1},
+                        "prefill": {"dp_size": 1, "tp_size": 2, "pp_size": 1, "pcp_size": 1},
+                        "decode": {"dp_size": 1, "tp_size": 2, "pp_size": 1, "pcp_size": 1},
                     },
                 },
                 {
