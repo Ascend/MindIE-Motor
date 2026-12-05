@@ -579,3 +579,58 @@ MindIE Motor依赖Kubernetes提供的容器编排能力，包括Pod部署、服�
     done
    ```
     <!-- end id3 -->
+
+## Deployer依赖检测和安装
+
+Deployer 的额外 Python 依赖仅需要在 Kubernetes 集群的 Master 节点安装，Worker 节点无需执行本章节操作。
+
+### 检查 Python 和 pip
+
+依赖检测和安装必须使用后续运行 Deployer 的同一个 Python 环境。在 Master 节点执行：
+
+```bash
+PYTHON_BIN=$(command -v python3)
+echo "$PYTHON_BIN"
+"$PYTHON_BIN" --version
+"$PYTHON_BIN" -m pip --version
+```
+
+如果 Deployer 在 venv 中运行，请先进入对应 venv 再执行上述命令，或显式设置 `PYTHON_BIN` 为该 venv 的 Python 路径。
+
+### 检测 PyYAML
+
+```bash
+"$PYTHON_BIN" -c 'import yaml; from importlib.metadata import version; print(version("PyYAML"))'
+```
+
+如果命令成功且输出版本不低于 `6.0.2`，无需继续安装。命令失败或版本低于 `6.0.2` 时执行下一步。
+
+### 通过 pip 源安装 PyYAML
+
+配置可用的 Python 包源。以下以 Huawei Cloud PyPI 镜像为例：
+
+```bash
+PIP_INDEX_URL=${PIP_INDEX_URL:-https://repo.huaweicloud.com/repository/pypi/simple}
+
+"$PYTHON_BIN" -m pip install \
+  --disable-pip-version-check \
+  --index-url "$PIP_INDEX_URL" \
+  "PyYAML>=6.0.2"
+```
+
+该命令不会在已满足 `>=6.0.2` 时升级 PyYAML；仅在缺失或版本不满足约束时安装。
+
+### 验证 PyYAML
+
+```bash
+"$PYTHON_BIN" - <<'PY'
+from importlib.metadata import version
+import yaml
+
+data = yaml.safe_load("a: 1\n")
+assert yaml.safe_load(yaml.safe_dump(data)) == data
+print("PyYAML", version("PyYAML"), "ready")
+PY
+```
+
+如果系统 Python 不允许直接安装软件包，请使用 venv，并确保后续 Deployer 命令也使用该 venv 的 Python。
