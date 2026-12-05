@@ -80,6 +80,7 @@ class FtRuntime:
             }
             and self.serving_published
             and not self.recovery_paused
+            and not (self.phase == FtPhase.WARMING_UP and self.stage == "failed")
         )
         return result
 
@@ -149,7 +150,10 @@ class FtRuntimeStore:
                 if not hasattr(runtime, name):
                     raise ValueError("unknown FT runtime field: %s" % name)
                 value = copy.deepcopy(value)
-                durable_changed = durable_changed or (name in self._DURABLE_FIELDS and getattr(runtime, name) != value)
+                durable_field = name in self._DURABLE_FIELDS or (
+                    name == "stage" and "failed" in {getattr(runtime, name), value}
+                )
+                durable_changed = durable_changed or (durable_field and getattr(runtime, name) != value)
                 setattr(runtime, name, value)
             snapshot = copy.deepcopy(runtime)
         if durable_changed and self._persist_callback is not None:
@@ -165,11 +169,13 @@ class FtRuntimeStore:
 
     def settle_recovery(self, instance_id: int, recovery_id: str, *, failed: bool) -> None:
         """Derive the final observation under the same lock as owner validation."""
+        failure_changed = False
         with self._lock:
             runtime = self._instances.get(instance_id)
             if runtime is None or runtime.recovery_id != recovery_id:
                 return
             if failed:
+                failure_changed = runtime.stage != "failed"
                 runtime.stage = "failed"
             elif runtime.reconfiguration_dispatched:
                 runtime.stage = "dispatched"
@@ -177,6 +183,8 @@ class FtRuntimeStore:
                 runtime.stage = "publication_pending"
             else:
                 runtime.stage = "completed"
+        if failure_changed and self._persist_callback is not None:
+            self._persist_callback()
 
     def get(self, instance_id: int) -> dict[str, Any] | None:
         with self._lock:
@@ -226,6 +234,8 @@ class FtRuntimeStore:
                 }
                 if runtime.action:
                     payload["action"] = runtime.action
+                if runtime.stage == "failed":
+                    payload["stage"] = runtime.stage
                 if runtime.fallback_reason:
                     payload["fallback_reason"] = runtime.fallback_reason
                 if runtime.last_error:
@@ -263,17 +273,19 @@ class FtRuntimeStore:
                 reconfiguration_dispatched = raw.get("reconfiguration_dispatched") is True
                 action = str(raw.get("action", ""))
                 fallback_reason = raw.get("fallback_reason")
-                if phase in self._COMMITTED_PHASES:
+                if phase == FtPhase.RECONFIGURING and reconfiguration_dispatched:
+                    restored_phase = FtPhase.RECONFIGURING
+                    error = None
+                elif phase in self._COMMITTED_PHASES:
                     restored_phase = FtPhase.SCALED_DOWN_RUNNING
                     error = None
-                elif phase == FtPhase.RECONFIGURING and reconfiguration_dispatched:
-                    restored_phase = FtPhase.RECONFIGURING
-                    error = None
-                elif phase in self._INCOMPLETE_PHASES:
-                    restored_phase = FtPhase.RECONFIGURING
+                elif raw.get("stage") == "failed" or phase in self._INCOMPLETE_PHASES:
+                    restored_phase = phase
                     fallback = fallback or "InstanceReconfigurationStrategy"
                     interrupted[instance_id] = fallback
-                    if phase == FtPhase.WARMING_UP:
+                    if raw.get("stage") == "failed" and raw.get("last_error"):
+                        error = raw["last_error"]
+                    elif phase == FtPhase.WARMING_UP:
                         error = "controller restarted during DP scale-up; original fallback required"
                     elif phase == FtPhase.RELAUNCHING or action == "RELAUNCH":
                         error = "controller restarted during engine relaunch; original fallback required"
@@ -292,12 +304,12 @@ class FtRuntimeStore:
                 restored[instance_id] = FtRuntime(
                     instance_id=instance_id,
                     phase=restored_phase,
-                    action="RECONFIGURE" if restored_phase == FtPhase.RECONFIGURING else action,
+                    action=action,
                     stage="dispatched"
                     if reconfiguration_dispatched
                     else (
-                        "fallback"
-                        if restored_phase == FtPhase.RECONFIGURING
+                        "failed"
+                        if instance_id in interrupted
                         else "publication_pending"
                         if restored_phase == FtPhase.SCALED_DOWN_RUNNING
                         else "idle"
@@ -486,6 +498,12 @@ def partial_loss_policy(instance_id: int) -> PartialLossPolicy:
     if runtime is None:
         return PartialLossPolicy()
     phase = runtime["phase"]
+    if (
+        runtime["stage"] == "failed"
+        and not runtime["reconfiguration_dispatched"]
+        and phase not in {FtPhase.NORMAL, FtPhase.DISABLED, FtPhase.SCALED_DOWN_RUNNING}
+    ):
+        return PartialLossPolicy(protect_transaction=True, suppress_legacy_shutdown=True)
     if phase in _PARTIAL_LOSS_TRANSACTION_PHASES:
         return PartialLossPolicy(protect_transaction=True, suppress_legacy_shutdown=True)
     if phase in (FtPhase.SCALED_DOWN_RUNNING.value, FtPhase.WARMING_UP.value):

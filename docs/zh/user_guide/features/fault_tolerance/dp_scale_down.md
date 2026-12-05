@@ -177,7 +177,7 @@ kubectl get pod -n {namespace} \
     curl "http://{controller-ip}:{port}/controller/fault_tolerance/status?instance_id={id}"
     ```
 
-    响应中的 `phase` 在准备期间保持 `WAITING_ENGINE_FAULT`，下发后进入 `SCALING_DOWN`，完成后为 `SCALED_DOWN_RUNNING`；失败可回退到 `RELAUNCHING` 或 `RECONFIGURING`。Controller 总开关 `enable_fault_tolerance` 为 false 时返回 `DISABLED`，单独关闭缩容不禁用状态查询。
+    `phase` 在准备、执行、成功后分别为 `WAITING_ENGINE_FAULT`、`SCALING_DOWN`、`SCALED_DOWN_RUNNING`。失败保留原 phase，通过 `stage=failed` 和 `last_error` 表达结果；旧任务及清理退出后统一进入公共 fallback，是否可服务以 `can_serve` 为准。总开关 `enable_fault_tolerance=false` 时返回 `DISABLED`，单独关闭缩容不禁用查询。
 
 4. 观察Controller/NodeManager日志中`DpScaleDownStrategy`与`scale-down`相关记录，确认`removed_dp_ranks`与幸存rank符合预期。
 5. 缩容完成后向Coordinator发送推理请求，确认实例在较小DP规模下仍可服务；若启用[虚推健康探测](sim_inference.md)，NodeManager会在DP master变更后迁移虚推monitor。
@@ -197,7 +197,7 @@ kubectl get pod -n {namespace} \
 
 ### 缩容超时或回退整实例恢复
 
-`execution_deadline_sec`内引擎FT状态未回到HEALTHY时，Motor会标记失败并进入`RECONFIGURING`等回退路径。对齐结论要求**正常缩容恢复时间小于30秒**；若因Atlas 800I A3超节点服务器超时代答（默认约23秒）、空闲DP无流量导致感知滞后或算子超时配平不当，可能偶发超时并走实例重调度。可适当增大`execution_deadline_sec`（上限600），并与`cpu_distributed_timeout_seconds`、`ft-communication-abort-timeout`、`HCCL_EXEC_TIMEOUT`一并评估；确认已应用0.30.0容错补丁。
+`execution_deadline_sec`内引擎FT状态未回到HEALTHY时，Motor会保留实际阶段并记录`stage=failed`，待旧任务及清理退出后交给公共 fallback 决策。对齐结论要求**正常缩容恢复时间小于30秒**；若因Atlas 800I A3超节点服务器超时代答（默认约23秒）、空闲DP无流量导致感知滞后或算子超时配平不当，可能偶发超时并走实例重调度。可适当增大`execution_deadline_sec`（上限600），并与`cpu_distributed_timeout_seconds`、`ft-communication-abort-timeout`、`HCCL_EXEC_TIMEOUT`一并评估；确认已应用0.30.0容错补丁。
 
 ### 与手动/自动实例扩缩容的区别
 

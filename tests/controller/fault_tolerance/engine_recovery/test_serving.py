@@ -159,12 +159,14 @@ def _put_warming(instance_id: int) -> None:
     )
 
 
-def test_warming_up_view_keeps_survivor_ranks_when_joiner_status_is_normal():
+@pytest.mark.parametrize("failed", [False, True])
+def test_warming_up_view_keeps_survivor_ranks_when_joiner_status_is_normal(failed):
     instance = _warming_instance()
     get_ft_runtime_store().put(
         FtRuntime(
             instance_id=11,
             phase=FtPhase.WARMING_UP,
+            stage="failed" if failed else "executing",
             original_dp_ranks=[0, 1, 2, 3],
             serving_dp_ranks=[0, 1],
         )
@@ -172,6 +174,9 @@ def test_warming_up_view_keeps_survivor_ranks_when_joiner_status_is_normal():
 
     projected = ServingOverlay.project(instance)
 
+    if failed:
+        assert projected is None
+        return
     assert projected is not None
     assert sorted(endpoint.id for endpoint in projected.get_all_endpoints(True)) == [0, 1]
     assert list(projected.endpoints) == ["10.0.0.2"]

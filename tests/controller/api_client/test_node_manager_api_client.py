@@ -32,6 +32,14 @@ def mock_http_client():
         yield mock_client
 
 
+def test_readiness_probe_respects_timeout_and_releases_client(node_mgr):
+    with patch("motor.controller.api_client.node_manager_api_client.SafeHTTPSClient") as client:
+        client.return_value.__enter__.return_value.get.return_value = {"status": False}
+        assert NodeManagerApiClient.query_status(node_mgr, timeout=0.5) == {"status": False}
+    assert client.call_args.kwargs["timeout"] == 0.5
+    client.return_value.__exit__.assert_called_once()
+
+
 def test_restart_engine_posts_restart(node_mgr, mock_http_client):
     assert NodeManagerApiClient.restart_engine(node_mgr, action="restart", instance_id=7) is True
     posted = mock_http_client.post.call_args

@@ -421,7 +421,7 @@ def test_terminal_status_falls_back_without_apply_retry(terminal):
         ]
     )
 
-    assert result.runtime["phase"] == FtPhase.RECONFIGURING.value
+    assert result.runtime["phase"] == FtPhase.SCALING_DOWN.value
     result.apply.assert_called_once()
     assert result.finalize.call_args.args[3] is False
 
@@ -434,10 +434,21 @@ def test_status_query_failure_falls_back_without_apply_retry():
         ]
     )
 
-    assert result.runtime["phase"] == FtPhase.RECONFIGURING.value
+    assert result.runtime["phase"] == FtPhase.SCALING_DOWN.value
     assert result.runtime["last_error"] == "scale-down status query failed: status unavailable"
     result.apply.assert_called_once()
     assert result.finalize.call_args.args[3] is False
+
+
+@pytest.mark.parametrize("error", [RuntimeError("FT apply rejected: HTTP 409"), TimeoutError("FT apply timed out")])
+def test_apply_failure_keeps_original_reason_when_abort_also_times_out(error):
+    result = _execute(apply_error=error, finalize_error=TimeoutError("abort timed out"))
+    assert result.strategy.is_failed()
+    assert str(error) in result.runtime["last_error"]
+    assert "cleanup failed: abort timed out" in result.runtime["last_error"]
+    assert result.strategy.recovery_result.requires_reconfiguration
+    assert result.strategy.recovery_result.evaluate_without_fault
+    result.apply.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -477,7 +488,7 @@ def test_gate_ignores_removed_flags_in_legacy_capability_snapshot():
 def test_transaction_stage_failure_aborts_without_retry(execute_kwargs, expected_applies):
     result = _execute(**execute_kwargs)
 
-    assert result.runtime["phase"] == (FtPhase.RECONFIGURING if expected_applies else FtPhase.WAITING_ENGINE_FAULT)
+    assert result.runtime["phase"] == (FtPhase.SCALING_DOWN if expected_applies else FtPhase.WAITING_ENGINE_FAULT)
     assert result.finalize.call_args.args[3] is False
     assert result.apply.call_count == expected_applies
 
@@ -499,7 +510,7 @@ def test_commit_failure_or_expired_ack_aborts_without_publishing(failure):
         result = _execute(finalize_error=finalize)
 
     assert result.strategy.is_failed()
-    assert result.runtime["phase"] == FtPhase.RECONFIGURING.value
+    assert result.runtime["phase"] == FtPhase.SCALING_DOWN.value
     assert result.runtime["dead_committed"] == []
     assert [call.args[3] for call in result.finalize.call_args_list] == [True, False]
 
@@ -973,7 +984,7 @@ def test_apply_dispatch_uses_execution_budget_before_result_poll():
     assert result.strategy.is_failed()
     assert result.query.call_count == 1  # readiness only; dispatch used the execution budget
     result.apply.assert_called_once()
-    assert result.runtime["phase"] == FtPhase.RECONFIGURING
+    assert result.runtime["phase"] == FtPhase.SCALING_DOWN
 
 
 def test_collected_snapshot_does_not_restart_readiness_budget():

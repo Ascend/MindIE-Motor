@@ -19,6 +19,7 @@ from motor.config.controller import ControllerConfig
 from motor.controller.fault_tolerance.engine_recovery.planner import (
     engine_recovery_eligible,
     build_failure_plan,
+    build_native_plan,
     build_recovery_plan,
     fast_recovery_policy,
 )
@@ -88,7 +89,10 @@ def test_incomplete_evidence_waits_then_routes_actionable_hardware_fallback(hard
     assert build_recovery_plan(config, context, None, FaultLevel.L2).strategy is EngineRecoveryStrategy
     expired = replace(context, collection_timed_out=True)
     expected = InstanceReconfigurationStrategy if hardware else EngineRelaunchStrategy
-    assert build_recovery_plan(config, expired, None, FaultLevel.L2).strategy is expected
+    assert (
+        build_recovery_plan(config, expired, EngineRelaunchStrategy if not hardware else None, FaultLevel.L2).strategy
+        is expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -117,13 +121,14 @@ def test_shrink_fallback_uses_current_actionable_hardware(hardware, severe, mapp
         hardware_affected_ranks=(1,) if hardware and mapped else (),
     )
     expected = EngineRelaunchStrategy if relaunch and not hardware else InstanceReconfigurationStrategy
-    plan = build_recovery_plan(config, context, None, FaultLevel.L2)
+    native = EngineRelaunchStrategy if relaunch and not hardware else None
+    plan = build_recovery_plan(config, context, native, FaultLevel.L2)
     assert plan.fallback is expected
     assert plan.strategy is (expected if hardware and not mapped else DpScaleDownStrategy)
     if plan.strategy is DpScaleDownStrategy:
         assert plan.context == replace(context, fallback_strategy=expected.__name__)
     result = RecoveryResult(failure_policy=FailurePolicy.IN_PLACE)
-    assert build_failure_plan(result, config, plan.context) is expected
+    assert build_failure_plan(result, config, plan.context, generated_strategy=native) is expected
     assert build_failure_plan(result, config, replace(plan.context, hardware_fault_observed=True)) is (
         InstanceReconfigurationStrategy
     )
@@ -134,7 +139,7 @@ def test_shrink_fallback_uses_current_actionable_hardware(hardware, severe, mapp
     [
         ("fast_recovery", "relaunch", False, True, EngineRelaunchStrategy),
         ("fast_recovery", "relaunch", True, True, InstanceReconfigurationStrategy),
-        ("fast_recovery", "reconfigure", False, True, InstanceReconfigurationStrategy),
+        ("fast_recovery", "reconfigure", False, True, EngineRelaunchStrategy),
         ("fast_recovery", "reconfigure", True, True, InstanceReconfigurationStrategy),
         ("relaunch", "default", False, True, InstanceReconfigurationStrategy),
         ("native", "default", False, False, None),
@@ -156,12 +161,15 @@ def test_shrink_fallback_uses_current_actionable_hardware(hardware, severe, mapp
         "reconfiguration-no-action-before-advice",
     ],
 )
-def test_failure_plan_preserves_advice_and_hardware_safety(policy, advice, hardware, relaunch, expected):
+def test_failure_plan_uses_native_selection_and_preserves_terminal_upgrades(
+    policy, advice, hardware, relaunch, expected
+):
     config = ControllerConfig()
     config.fault_tolerance_config.enable_engine_relaunch = relaunch
     result = RecoveryResult(failure_policy=policy, advice=advice)
-    context = RecoveryContext(hardware_fault_observed=hardware)
-    assert build_failure_plan(result, config, context) is expected
+    context = RecoveryContext(hardware_fault_observed=hardware, engine_fault_observed=True)
+    native = EngineRelaunchStrategy if relaunch and not hardware else None
+    assert build_failure_plan(result, config, context, generated_strategy=native) is expected
 
 
 @pytest.mark.parametrize(
@@ -216,7 +224,7 @@ def test_disabled_recovery_preserves_native_plan(relaunch, unmapped_hardware):
     config.fault_tolerance_config.enable_engine_relaunch = relaunch
     context = RecoveryContext(engine_fault_observed=True, hardware_fault_observed=unmapped_hardware)
     native = EngineRelaunchStrategy if relaunch else None
-    expected = InstanceReconfigurationStrategy if unmapped_hardware and native is None else native
+    expected = native
     assert build_recovery_plan(config, context, native, FaultLevel.L2).strategy is expected
 
 
@@ -269,6 +277,7 @@ def test_legacy_failure_records_preserve_behavior_fields(name, fallback, policy,
         "failure_policy": policy,
         "advice": advice,
         "protect_relaunch": protect,
+        "requires_reconfiguration": False,
         "evaluate_without_fault": policy in {"preparation", "fast_recovery"},
         "scale_up_reconfiguration": policy == "in_place",
     }
@@ -321,9 +330,47 @@ def test_scene_classification_preserves_evidence_priority(evidence, generated, e
     plan = build_recovery_plan(config, context, generated, FaultLevel.L2)
     assert plan.strategy is expected
     expected_context = (
-        replace(context, fallback_strategy=EngineRelaunchStrategy.__name__)
+        replace(context, fallback_strategy=InstanceReconfigurationStrategy.__name__)
         if expected is DpScaleDownStrategy
         else context
     )
     assert plan.context == expected_context
     assert context.fallback_strategy == ""
+
+
+@pytest.mark.parametrize(
+    "policy,mode,level,expected",
+    [
+        ("in_place", "external-force-pod-failed", FaultLevel.HEALTHY, None),
+        ("fast_recovery", "external-force-pod-failed", FaultLevel.L1, None),
+        ("in_place", "external-force-pod-failed", FaultLevel.L3, InstanceReconfigurationStrategy),
+        ("fast_recovery", "external-force-pod-failed", FaultLevel.L5, InstanceReconfigurationStrategy),
+        ("in_place", "grace", FaultLevel.L5, None),
+        ("fast_recovery", "external-force", FaultLevel.L3, None),
+    ],
+)
+def test_native_none_requires_recovery_and_motor_owned_reclamation(policy, mode, level, expected):
+    """Manual Pod policy works independently of fast/shrink switches; L1 never stops Pods."""
+    context = RecoveryContext(hardware_fault_observed=True, fault_scheduling=mode)
+    config = ControllerConfig()
+    config.fault_tolerance_config.enable_dp_scale_down = False
+    config.fault_tolerance_config.enable_fast_recovery = False
+    assert build_recovery_plan(config, context, None, level).strategy is expected
+    assert build_failure_plan(RecoveryResult(failure_policy=policy), config, context, fault_level=level) is expected
+    assert build_native_plan(context, EngineRelaunchStrategy, level) is expected
+
+
+@pytest.mark.parametrize(
+    "policy,level,expected",
+    [
+        (FailurePolicy.IN_PLACE, FaultLevel.HEALTHY, InstanceReconfigurationStrategy),
+        (FailurePolicy.IN_PLACE, FaultLevel.L1, InstanceReconfigurationStrategy),
+        (FailurePolicy.IN_PLACE, FaultLevel.L3, None),
+        (FailurePolicy.PREPARATION, FaultLevel.L3, InstanceReconfigurationStrategy),
+    ],
+)
+def test_failed_mutation_and_explicit_preparation_handoff_have_a_terminal_action(policy, level, expected):
+    result = RecoveryResult(
+        failure_policy=policy, advice="reconfigure", requires_reconfiguration=policy == FailurePolicy.IN_PLACE
+    )
+    assert build_failure_plan(result, ControllerConfig(), RecoveryContext(), fault_level=level) is expected

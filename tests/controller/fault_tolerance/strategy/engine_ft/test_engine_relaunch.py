@@ -97,14 +97,14 @@ def test_execute_dispatch_and_poll_until_all_normal(nm_a, nm_b):
     assert mock_client.query_status.call_count >= 6
 
 
-def test_success_prepares_ft_runtime_for_republication(nm_a):
+def test_strict_success_prepares_publication_without_publishing(nm_a):
     instance = _make_instance([nm_a])
     store = get_ft_runtime_store()
     store.clear()
     store.put(
         FtRuntime(
             instance_id=1,
-            phase=FtPhase.RECONFIGURING,
+            phase=FtPhase.RELAUNCHING,
             serving_published=False,
             last_error="scale-down failed",
         )
@@ -121,7 +121,6 @@ def test_success_prepares_ft_runtime_for_republication(nm_a):
     assert runtime["phase"] == FtPhase.NORMAL.value
     assert runtime["serving_published"] is False
     assert runtime["can_serve"] is False
-    assert runtime["last_error"] is None
     store.clear()
 
 
@@ -177,6 +176,8 @@ def test_execute_timeout_escalates_but_keeps_dispatched_freeze(nm_a):
     abort_calls = [c for c in mock_client.restart_engine.call_args_list if c.kwargs.get("action") == "abort"]
     assert len(abort_calls) == 0
     assert strategy.context.dispatch_results.get(nm_a.pod_ip) is True
+    assert strategy.recovery_result.requires_reconfiguration
+    assert strategy.recovery_result.evaluate_without_fault
 
 
 def test_execute_partial_dispatch_aborts_only_failed_nm(nm_a, nm_b):
@@ -256,8 +257,8 @@ def test_relaunch_failure_exposes_error_in_runtime():
     store.clear()
 
 
-def test_native_relaunch_keeps_relaxed_polling_without_coordinator_dependency(nm_a):
-    """Model loading and Coordinator availability must retain native relaunch semantics."""
+def test_native_relaunch_waits_for_strict_readiness_without_coordinator_dependency(nm_a):
+    """Strict readiness stays in the strategy worker and does not publish by itself."""
     instance = _make_instance([nm_a])
     instance.is_all_endpoints_ready.return_value = False
     instance.is_all_endpoints_heartbeat_fresh.return_value = False
@@ -275,4 +276,5 @@ def test_native_relaunch_keeps_relaxed_polling_without_coordinator_dependency(nm
     assert not strategy.is_failed()
     assert strategy.context.current_state == RelaunchState.SUCCESS
     publish.assert_not_called()
-    assert any(call.kwargs.get("relaxed") is True for call in client.query_status.call_args_list)
+    assert all(not call.kwargs.get("relaxed") for call in client.query_status.call_args_list)
+    assert any(0 < call.kwargs.get("timeout", 5) <= 0.02 for call in client.query_status.call_args_list)

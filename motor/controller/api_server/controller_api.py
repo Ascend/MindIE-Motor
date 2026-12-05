@@ -76,6 +76,26 @@ def observability_enabled_required(func: Callable):
     return wrapper
 
 
+_FAULT_TOLERANCE_STATUS_PATH = "/controller/fault_tolerance/status"
+
+
+class FaultToleranceStatusAccessFilter(logging.Filter):
+    """Hide successful status polling while retaining failures and control requests."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if record.name != "uvicorn.access" or not isinstance(args, tuple) or len(args) != 5:
+            return True
+        _, method, path, _, status_code = args
+        return not (
+            record.levelno < logging.WARNING
+            and method == "GET"
+            and isinstance(path, str)
+            and path.split("?", 1)[0] == _FAULT_TOLERANCE_STATUS_PATH
+            and status_code == 200
+        )
+
+
 class ControllerAPI:
     def __init__(
         self,
@@ -262,6 +282,7 @@ class ControllerAPI:
             "/liveness": logging.ERROR,
         }
         logging.getLogger("uvicorn.access").addFilter(ApiAccessFilter(api_filters))
+        logging.getLogger("uvicorn.access").addFilter(FaultToleranceStatusAccessFilter())
 
         # Register routes
         post_methods = ["POST"]
@@ -295,7 +316,7 @@ class ControllerAPI:
             methods=post_methods,
         )
         app.add_api_route(
-            "/controller/fault_tolerance/status",
+            _FAULT_TOLERANCE_STATUS_PATH,
             self._get_fault_tolerance_status,
             methods=get_methods,
         )
@@ -371,6 +392,7 @@ class ControllerAPI:
         return {
             "instance_id": runtime["instance_id"],
             "phase": phase,
+            "stage": runtime["stage"],
             "can_serve": can_serve,
             "alive_dp_ranks": sorted(ranks - retired - set(runtime["pending_removed_ranks"])),
             "dead_dp_ranks": list(runtime["dead_committed"]),

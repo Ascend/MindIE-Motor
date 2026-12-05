@@ -10,6 +10,7 @@
 
 import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
@@ -182,6 +183,47 @@ def _decode_instance(*, engine_type="vllm", capabilities=None):
             else [DispatchPlan.PREFILL_HANDOFF_DECODE.value, DispatchPlan.DECODE_COLOCATION.value]
         ),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "paused_roles,fallback_enabled,routable",
+    [
+        (("prefill",), True, True),
+        (("decode",), True, True),
+        (("prefill", "decode"), True, False),
+        (("prefill",), False, False),
+    ],
+)
+async def test_recovery_pause_degrades_new_requests_and_resume_restores_pd(paused_roles, fallback_enabled, routable):
+    from motor.coordinator.scheduler.runtime.scheduler_client import AsyncSchedulerClient, SchedulerClientConfig
+
+    client = AsyncSchedulerClient(SchedulerClientConfig())
+    client.get_available_instances = AsyncMock(return_value={})
+    prefill = Instance(
+        job_name="p",
+        model_name="m",
+        id=1,
+        role="prefill",
+        engine_type="vllm",
+        dispatch_capabilities=[DispatchPlan.PREFILL_HANDOFF_DECODE.value],
+    )
+    instances = [prefill, _decode_instance()]
+    for instance in instances:
+        instance.recovery_paused = instance.role in paused_roles
+    await client._cache.apply_add(instances)
+    config = _config()
+    config.scheduler_config.enable_pd_separation_fallback_to_hybrid = fallback_enabled
+    if routable:
+        assert await dispatch.select_router_class(client, config=config) is dispatch.PDHybridRouter
+    else:
+        with pytest.raises(HTTPException) as error:
+            await dispatch.select_router_class(client, config=config)
+        assert error.value.status_code == 503
+    for instance in instances:
+        instance.recovery_paused = False
+    await client._cache.apply_add(instances)
+    assert await dispatch.select_router_class(client, config=config) is dispatch.UnifiedPDRouter
 
 
 def test_dispatch_uses_decode_colocation_fallback_for_supported_vllm(monkeypatch):

@@ -207,7 +207,7 @@ class NodeManagerApiClient:
                 client.close()
 
     @classmethod
-    def query_status(cls, node_mgr: NodeManagerInfo, relaxed: bool = False) -> dict[str, Any]:
+    def query_status(cls, node_mgr: NodeManagerInfo, relaxed: bool = False, timeout: float = 5) -> dict[str, Any]:
         """Query the NodeManager's endpoint readiness.
 
         ``relaxed=True`` (engine-relaunch flow): True when no endpoint is
@@ -215,10 +215,9 @@ class NodeManagerApiClient:
         counts as recovering; the strict mode requires all NORMAL.
         """
         client_args = NodeManagerApiClient._generate_client_args(node_mgr)
-        client = SafeHTTPSClient(**client_args)
-        params = {"relaxed": "true"} if relaxed else None
-        response = client.get("/node-manager/status", params=params)
-        return response
+        with SafeHTTPSClient(**client_args, timeout=timeout) as client:
+            params = {"relaxed": "true"} if relaxed else None
+            return client.get("/node-manager/status", params=params)
 
     @classmethod
     def query_engine_ft_entries(

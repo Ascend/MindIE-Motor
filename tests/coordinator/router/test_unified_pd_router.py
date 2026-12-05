@@ -36,6 +36,7 @@ from motor.coordinator.domain import ScheduledResource
 from motor.coordinator.domain.request_manager import RequestManager
 from motor.coordinator.models.request import RequestInfo, ReqState
 from motor.coordinator.render.models import DerenderedStreamChunk, TokenizerSource
+from motor.coordinator.scheduler.runtime.scheduler_client import AsyncSchedulerClient, SchedulerClientConfig
 from motor.coordinator.render.vllm_render_client import RenderTimeoutError
 from motor.coordinator.router.adapters.pd_protocol import EngineProtocolError, EngineRequest
 from motor.coordinator.router.dispatch_session import (
@@ -3579,7 +3580,11 @@ async def test_unified_pd_pool_node_fault_reschedules_without_peer_stop(
             await asyncio.sleep(0)
 
         first_pair_id = next(iter(d_client._cancellers))
-        await d_client.cancel_all()
+        pause_client = AsyncSchedulerClient(SchedulerClientConfig(tls_config=config.infer_tls_config))
+        scheduler.d.recovery_paused = True
+        await pause_client._cache.apply_add([scheduler.d])
+        await pause_client._notify_instance_refreshed()
+        scheduler.d.recovery_paused = False
 
         messages = await asyncio.wait_for(response_task, timeout=5)
         body = b"".join(message["body"] for message in messages if message["type"] == "http.response.body")
@@ -3588,8 +3593,8 @@ async def test_unified_pd_pool_node_fault_reschedules_without_peer_stop(
         assert len(prefill_calls) == 2
         assert len(decode_calls) == 2
         assert decode_calls[1]["prompt"] == [1, 2, 10]
-        assert b'"text":"A"' in body
-        assert b'"text":"B"' in body
+        assert decode_calls[0]["rid"] != decode_calls[1]["rid"]
+        assert body.count(b'"text":"A"') == body.count(b'"text":"B"') == 1
         assert req_info.state == ReqState.DECODE_END
     finally:
         await pool.close_client(

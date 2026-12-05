@@ -172,6 +172,10 @@ class _PersistenceMixin:
                     )
                     metadata.prev_strategy_fallback = fallback
                     metadata.prev_recovery_result = legacy_recovery_result(metadata.prev_strategy_name, fallback)
+                    if raw_runtime.get("phase") in {"SCALING_DOWN", "FAST_RECOVERING", "WARMING_UP", "RECONFIGURING"}:
+                        metadata.prev_recovery_result = metadata.prev_recovery_result.model_copy(
+                            update={"requires_reconfiguration": True, "evaluate_without_fault": True}
+                        )
 
             logger.info(
                 "Successfully restored fault manager data: %d nodes, %d instances",

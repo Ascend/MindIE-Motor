@@ -373,7 +373,7 @@ There is **no DeployMode → router class map**. `select_router_class()` (`route
 
 ``` text
 P and D roles both online AND a compatible dispatch pair exists
-  (both roles have non-blocked instances)          → UnifiedPDRouter
+  (both roles have instances neither circuit-broken nor recovery-paused) → UnifiedPDRouter
 otherwise, degrade (fallback to hybrid enabled or
   hybrid deployment) with an unblocked U/P instance, or a supported
   vLLM D instance with decode_colocation capability     → PDHybridRouter
@@ -550,6 +550,10 @@ validity, matching the External Deployer protocol, which resolves roles earlier 
 batch caller can fix the right entry. Role validity is not checked for DEL or PAUSE, which write no role pool (the role
 only participates in the DEL identity comparison). `_resume_instances` also restores the entry to the paused pool when
 the re-insert fails, so a failed RESUME never leaves an instance in none of the pools.
+
+Recovery pause blocks new scheduling and cancels old attempts through cached HTTP clients without closing them.
+Instance refresh handles both PUB and SHM refresh paths; retries and Token continuation retain their existing gates.
+Controller FT retry remains independent; resume allows new attempts and never revives cancelled attempts.
 
 The foreground standalone entry point `python3 -m motor.coord` accepts one instance per repeated
 `--prefill` / `--decode` flag, formatted as `IPv4:PORT[,PORT...][;IPv4:PORT...]`. The launcher

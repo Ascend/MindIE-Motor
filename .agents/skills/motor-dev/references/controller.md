@@ -130,11 +130,9 @@ When persistence is enabled (`etcd_config.enable_etcd_persistence`):
 - `_data_version` is a monotonic counter (incremented on every write) to prevent stale writes from overwriting newer data
 - `forced_separated_instances` is **memory-only and not persisted to or restored from ETCD** — after a controller restart the set starts empty, so force-isolation protection does not survive a restart
 
-DP runtime persistence stores only `phase`, `original_dp_ranks`, `dead_committed`, `fallback_strategy`, and
-`reconfiguration_dispatched`, plus the committed DP master; observation-only updates do not write ETCD. Interrupted
-transactions resume their original fallback as `RECONFIGURING` without repeating engine apply. After whole-instance reconfiguration is
-successfully dispatched, the old instance remains `RECONFIGURING`; Controller restart restores the dispatch marker
-and does not submit the same reconfiguration again.
+DP runtime persists committed topology, fallback, action/error and failed stage; routine polling does not write ETCD.
+Interrupted recovery retains phase/action with `stage=failed` and returns to the common failure planner.
+An acknowledged reconfiguration remains `RECONFIGURING` after restart and is not dispatched again.
 
 ### FaultManager Internals
 
@@ -186,10 +184,24 @@ The execution deadline spans apply through commit; `mutation_started` is set imm
   strategy-specific planning and execution stay in their modules.
 - `EngineRecoveryStrategy` owns preparation, one selected child and cleanup in one Future with one `recovery_id`.
   A handoff submits the next task only after the previous Future returns; cancellation is forwarded to the child.
+  Submission logs retain the planned strategy and owner; child selection and completion log the concrete name
+  and `recovery_id`. Repeated hardware-evidence snapshots are DEBUG, not per-poll INFO.
 - Strategies declare `runs_under_recovery_owner` / `requires_recovery_preparation` for wrapping, binding and submission
   rollback. Common scheduling does not identify these behaviors through class-name strings.
 - `engine_recovery/planner.py` maps recovery causes to fast-recovery strategies, classified evidence scenes to
-  initial strategies, and `FailurePolicy` to failure handlers; scene classification preserves evidence priority.
+  initial strategies, and `FailurePolicy` directly to selected strategies; scene classification preserves evidence priority.
+- `build_native_plan` completes native level/code/role selection after fast recovery or DP shrink fails;
+  FM passes the current native mapping only after the previous task returns. HEALTHY/L1 faults alone never trigger teardown.
+  Severe faults without a native strategy use whole-instance reconfiguration when the actual engine Pod policy
+  is `external-force-pod-failed`; other modes retain external reclamation after isolation. This is independent of
+  optional recovery switches. Planning and execution share the Pod policy, falling back to `FAULT_SCHEDULING`
+  when the lookup or label is missing.
+- Shrink failure uses the common planner regardless of `enable_dp_scale_up`; the legacy
+  `scale_up_reconfiguration` field cannot authorize dispatch. Post-mutation failure retains phase/action with `stage=failed`
+  and `last_error`, also returned by read-only list/detail queries. Failed warmup yields to fallback and stays
+  withdrawn; safe pre-apply waiting and committed publication retain their existing reconciliation paths.
+  Failed mutation/cleanup still requires reconciliation after faults clear. Restart preserves committed topology
+  and DP master. Relaunch succeeds only after strict readiness within its completion deadline.
 - `RecoveryResult` carries failure policy, next-action advice and scheduling/protection requirements. FM persists the
   concrete child's result; Planner reads behavior fields. Names are for logs/history; old records are decoded on read.
 - `engine_recovery/runtime.py` stores shared runtime; `engine_recovery/serving.py` owns serving projections. Common consumers depend on

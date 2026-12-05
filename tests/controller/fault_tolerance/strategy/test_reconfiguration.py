@@ -76,6 +76,7 @@ def test_failed_original_recovery_remains_reconfiguring_without_using_pod_lifecy
     assert strategy.is_failed() is True
     assert runtime["phase"] == FtPhase.RECONFIGURING.value
     assert runtime["last_error"] == "whole-instance recovery dispatch failed"
+    assert runtime["stage"] == "failed"
     assert runtime["can_serve"] is False
     stop_pods.assert_not_called()
     store.clear()

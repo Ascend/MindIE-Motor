@@ -104,10 +104,13 @@ class StrategyBase(ABC):
     @property
     def recovery_result(self) -> RecoveryResult:
         """Expose behavior without requiring the orchestrator to identify the concrete policy."""
+        requires_reconfiguration = self.mutation_started or self.cleanup_failed
         return RecoveryResult(
             failure_policy=self.failure_policy,
             advice=legacy_advice(getattr(self, "failure_fallback", "")),
-            evaluate_without_fault=self.failure_policy in {FailurePolicy.PREPARATION, FailurePolicy.FAST_RECOVERY},
+            evaluate_without_fault=self.failure_policy in {FailurePolicy.PREPARATION, FailurePolicy.FAST_RECOVERY}
+            or requires_reconfiguration,
+            requires_reconfiguration=requires_reconfiguration,
             protect_relaunch=self.protect_relaunch,
             scale_up_reconfiguration=self.failure_policy == FailurePolicy.IN_PLACE,
         )

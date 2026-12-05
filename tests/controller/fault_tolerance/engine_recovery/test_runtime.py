@@ -177,15 +177,51 @@ def test_runtime_restore_resumes_committed_view_and_fails_interrupted_attempt():
     assert store.get(7)["stage"] == "publication_pending"
     store.mark_serving_published({7})
     assert store.get(7)["stage"] == "completed"
-    assert store.get(8)["phase"] == FtPhase.RECONFIGURING.value
+    assert store.get(8)["phase"] == FtPhase.SCALING_DOWN.value
+    assert store.get(8)["stage"] == "failed"
     assert store.get(8)["pending_removed_ranks"] == []
     assert store.get(9)["phase"] == FtPhase.RECONFIGURING.value
     assert store.get(9)["reconfiguration_dispatched"] is True
-    assert store.get(10)["phase"] == FtPhase.RECONFIGURING.value
+    assert store.get(10)["phase"] == FtPhase.WARMING_UP.value
+    assert store.get(10)["stage"] == "failed"
     assert store.get(10)["dead_committed"] == []
     assert store.get(10)["last_error"] == "controller restarted during DP scale-up; original fallback required"
     assert store.get("bad") is None
     assert interrupted == {8: "ScaleP2DStrategy", 10: "InstanceReconfigurationStrategy"}
+
+
+@pytest.mark.parametrize("phase", [FtPhase.POST_SCALE_CLEANUP, FtPhase.SCALED_DOWN_RUNNING])
+def test_failed_committed_restore_preserves_topology_and_master(phase):
+    store = FtRuntimeStore()
+    store.transition(7, phase=phase, stage="failed", dead_committed=[0], dp_master_rank=1, dp_master_ip="192.0.2.2")
+    saved = store.persistent_data()
+    assert store.restore_persistent_data(saved) == {}
+    assert store.get(7)["phase"] == FtPhase.SCALED_DOWN_RUNNING
+    assert store.get(7)["dp_master_rank"] == 1
+    assert store.get(7)["dp_master_ip"] == "192.0.2.2"
+    assert store.get(7)["dead_committed"] == [0]
+    assert not store.get(7)["can_serve"]
+
+
+@pytest.mark.parametrize("phase", [FtPhase.SCALING_DOWN, FtPhase.WARMING_UP])
+def test_failed_status_preserves_action_without_claiming_reconfiguration(phase, monkeypatch):
+    from motor.controller.fault_tolerance.engine_recovery.runtime import partial_loss_policy
+
+    store = FtRuntimeStore()
+    monkeypatch.setattr("motor.controller.fault_tolerance.engine_recovery.runtime._RUNTIME_STORE", store)
+    store.transition(7, recovery_id="owner", phase=phase, action="SCALE_DOWN", last_error="apply failed")
+    store.settle_recovery(7, "owner", failed=True)
+    status = store.get(7)
+    assert status["phase"] == phase
+    assert status["stage"] == "failed"
+    assert status["action"] == "SCALE_DOWN"
+    assert not status["can_serve"]
+    assert partial_loss_policy(7).suppress_legacy_shutdown
+    restored = FtRuntimeStore()
+    restored.restore_persistent_data(store.persistent_data())
+    assert restored.get(7)["phase"] == phase
+    assert restored.get(7)["stage"] == "failed"
+    assert restored.get(7)["last_error"] == "apply failed"
 
 
 def test_runtime_status_reports_effective_alive_ranks_and_serving_state():

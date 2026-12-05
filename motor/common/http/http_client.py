@@ -431,6 +431,16 @@ class HTTPClientPool(ThreadSafeSingleton):
         """Return pool_key set for given endpoints and TLS config (for cleanup)."""
         return {self._get_pool_key(ip, str(port), tls_config) for ip, port in endpoints}
 
+    async def cancel_requests_for_endpoints(
+        self, endpoints: list[tuple[str, str]], tls_config: TLSConfig | None = None
+    ) -> None:
+        """Cancel in-flight requests while retaining clients for recovery."""
+        keys = self.get_pool_keys_for_endpoints(endpoints, tls_config)
+        with self._lock:
+            clients = [client for key, client in self._client_pool.items() if key in keys]
+        for client in clients:
+            await client.cancel_all()
+
     async def cleanup_unused_clients(
         self,
         active_endpoints: set[str],  # set of pool_key
