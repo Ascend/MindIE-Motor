@@ -634,6 +634,19 @@ def test_kubelet_hook_uses_local_pause_for_provider_exit(
     assert refused.value.code == 1
 
 
+@pytest.mark.parametrize("reason", ["FT apply rejected: HTTP 409", "FT apply timed out"])
+def test_scale_down_proxy_preserves_engine_failure_reason(client, reason):
+    with patch("motor.node_manager.api_server.node_manager_api.Daemon") as daemon:
+        daemon.return_value.config = _ft_config(True)
+        daemon.return_value.engine_ft_manager.apply.side_effect = RuntimeError(reason)
+        response = client.post(
+            "/node-manager/fault-tolerance/apply",
+            json={"endpoint_ids": [1], "instruction": "scale_down", "request_id": "round-1"},
+        )
+    assert response.status_code == 502
+    assert reason in response.json()["detail"]
+
+
 def test_fast_only_proxy_uses_rank_scoped_retry_without_enabling_shrink(client):
     config = _ft_config(False)
     config.fault_tolerance_config.enable_fast_recovery_proxy = True

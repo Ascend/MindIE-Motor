@@ -263,6 +263,8 @@ class ScaleP2DStrategy(StrategyBase):
         the error is logged and Prefill preemption still runs.
         """
         mode = os.environ.get(_FAULT_SCHEDULING_ENV, "").strip()
+        if self.strategy_context is not None:
+            mode = self.strategy_context.fault_scheduling
         if mode != _EXTERNAL_FORCE_POD_FAILED:
             return
 

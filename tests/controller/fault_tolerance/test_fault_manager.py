@@ -50,6 +50,7 @@ from motor.controller.fault_tolerance.strategy import (
     EngineRelaunchStrategy,
     InstanceReconfigurationStrategy,
     EngineFastRecoveryStrategy,
+    NmSuicideStrategy,
     ScaleP2DStrategy,
 )
 from motor.controller.fault_tolerance.engine_recovery.runner import EngineRecoveryStrategy
@@ -1955,9 +1956,10 @@ def _mk_active_instance(instance_id, job_name, role="decode"):
 
 
 def _mk_core_im(instance):
-    """Build a mock InstanceManager whose get_instance returns *instance*."""
+    """Build a mock InstanceManager with consistent instance lookups."""
     mock_im = MagicMock()
     mock_im.get_instance.return_value = instance
+    mock_im.find_instance.return_value = instance
     return mock_im
 
 
@@ -2111,9 +2113,9 @@ def test_pre_separate_l6_triggers_scale_p2d(fault_manager_with_instances):
     "previous,enable_scale_down,enable_relaunch,expected",
     [
         (None, True, True, EngineRelaunchStrategy),
-        ("EngineFastRecoveryStrategy", True, True, InstanceReconfigurationStrategy),
+        ("EngineFastRecoveryStrategy", True, True, EngineRelaunchStrategy),
         ("EngineFastRecoveryStrategy", True, False, InstanceReconfigurationStrategy),
-        ("EngineFastRecoveryStrategy", False, True, InstanceReconfigurationStrategy),
+        ("EngineFastRecoveryStrategy", False, True, EngineRelaunchStrategy),
         ("EngineFastRecoveryStrategy", False, False, InstanceReconfigurationStrategy),
         ("DpScaleDownStrategy", True, False, InstanceReconfigurationStrategy),
         ("EngineRelaunchStrategy", True, True, InstanceReconfigurationStrategy),
@@ -2121,7 +2123,7 @@ def test_pre_separate_l6_triggers_scale_p2d(fault_manager_with_instances):
     ],
     ids=[
         "baseline-to-relaunch",
-        "fast-recovery-skips-enabled-relaunch",
+        "fast-recovery-returns-to-native-relaunch",
         "fast-recovery-without-relaunch-to-reconfiguration",
         "fast-recovery-without-scale-down-to-reconfiguration",
         "fast-recovery-without-optional-policies-to-reconfiguration",
@@ -2159,7 +2161,7 @@ def test_failed_strategy_uses_next_fallback(
         assert metadata.strategy._controller_config is manager.config
 
 
-def test_healthy_scale_down_failure_reconfigures_only_when_scale_up_enabled(fault_manager_with_instances):
+def test_healthy_legacy_scale_down_failure_uses_planner_with_either_scale_up_setting(fault_manager_with_instances):
     manager = fault_manager_with_instances
     metadata = manager.instances[1]
     metadata.fault_level = FaultLevel.HEALTHY
@@ -2178,8 +2180,8 @@ def test_healthy_scale_down_failure_reconfigures_only_when_scale_up_enabled(faul
     manager.config.fault_tolerance_config.enable_dp_scale_up = True
     with patch.object(manager.executor, "submit") as submit:
         manager._process_instance_strategy(1)
-    submit.assert_called_once()
-    assert isinstance(metadata.strategy, InstanceReconfigurationStrategy)
+    submit.assert_not_called()
+    assert metadata.strategy is None
 
 
 def test_late_hardware_fault_escalates_failed_reconfiguration_to_scale_p2d(fault_manager_with_instances):
@@ -2344,7 +2346,7 @@ def test_incomplete_ft_status_round_times_out_to_fallback(fault_manager_with_ins
     assert isinstance(metadata.strategy, expected)
 
 
-def test_fast_recovery_failure_falls_back_directly_to_reconfiguration(fault_manager_with_instances):
+def test_fast_recovery_failure_returns_to_native_relaunch(fault_manager_with_instances):
     manager = fault_manager_with_instances
     manager.config.fault_tolerance_config.enable_dp_scale_down = True
     metadata = manager.instances[1]
@@ -2371,7 +2373,7 @@ def test_fast_recovery_failure_falls_back_directly_to_reconfiguration(fault_mana
         manager._process_instance_strategy(1)
 
     submit.assert_called_once()
-    assert isinstance(metadata.strategy, InstanceReconfigurationStrategy)
+    assert isinstance(metadata.strategy, EngineRelaunchStrategy)
     submit.return_value.add_done_callback.assert_called_once_with(manager._on_strategy_finished)
 
 
@@ -2585,7 +2587,7 @@ def test_pre_ready_engine_dead_uses_baseline_recovery_without_dp_collection(
 
 
 def test_pre_ready_relaunch_success_does_not_repeat_without_new_fault(fault_manager_with_instances):
-    """Settling a startup relaunch must clear the old L2 before the next scheduling pass."""
+    """Consume old faults without reporting NORMAL before restarted engines are ready."""
     from motor.controller.fault_tolerance.strategy.engine_ft.engine_relaunch import RelaunchState
 
     manager = fault_manager_with_instances
@@ -2605,11 +2607,12 @@ def test_pre_ready_relaunch_success_does_not_repeat_without_new_fault(fault_mana
     with (
         patch("motor.controller.fault_tolerance.fault_manager.InstanceManager", return_value=instance_manager),
         patch.object(manager.executor, "submit") as submit,
+        patch.object(ServingOverlay, "publish", return_value=True),
     ):
         assert manager.report_software_fault(fault, pod_ip="192.168.1.1", instance_id=1).accepted
         strategy = EngineRelaunchStrategy()
         manager._prepare_recovery_task(1, strategy, manager._capture_software_evidence(1))
-        get_ft_runtime_store().prepare_after_engine_relaunch(1, strategy.recovery_id)
+        get_ft_runtime_store().transition(1, phase=FtPhase.RELAUNCHING, serving_published=False)
         strategy._finish(RelaunchState.SUCCESS)
         metadata.strategy = strategy
         metadata.strategy_future = _done_future()
@@ -2618,6 +2621,11 @@ def test_pre_ready_relaunch_success_does_not_repeat_without_new_fault(fault_mana
         assert metadata.fault_level == FaultLevel.HEALTHY
         assert metadata.fault_code == 0
         manager._process_instance_strategy(1)
+        assert get_ft_runtime_store().get(1)["phase"] == FtPhase.RELAUNCHING.value
+        assert get_ft_runtime_store().get(1)["can_serve"] is False
+        get_ft_runtime_store().prepare_after_engine_relaunch(1, strategy.recovery_id)
+        manager._process_instance_strategy(1)
+        assert get_ft_runtime_store().get(1)["phase"] == FtPhase.NORMAL.value
         submit.assert_not_called()
 
 
@@ -2659,7 +2667,7 @@ def test_higher_hardware_fault_uses_scale_down_despite_engine_unhealthy(fault_ma
     assert isinstance(strategy, EngineRecoveryStrategy)
     assert strategy.strategy_context.pending_removed_ranks == (1,)
     assert strategy.strategy_context.source == "hardware"
-    assert strategy.strategy_context.fallback_strategy == "InstanceReconfigurationStrategy"
+    assert strategy.strategy_context.fallback_strategy == "ScaleP2DStrategy"
 
 
 def test_next_collection_excludes_previously_committed_dead_rank(
@@ -2691,6 +2699,7 @@ def test_hardware_first_waits_five_seconds_then_reconfigures_without_ft(
     fault_manager_with_instances,
 ):
     manager = fault_manager_with_instances
+    manager.k8s_client.get_fault_scheduling.return_value = "external-force-pod-failed"
     manager.config.fault_tolerance_config.enable_dp_scale_down = True
     manager.config.fault_tolerance_config.hardware_ft_correlation_window_sec = 5
     metadata = manager.instances[1]
@@ -2708,6 +2717,7 @@ def test_hardware_first_waits_five_seconds_then_reconfigures_without_ft(
 
     instance_manager = MagicMock()
     instance_manager.get_instance.return_value = _hardware_dp_instance()
+    instance_manager.get_instance.return_value.add_node_mgr("192.168.1.1", "9000")
     with (
         patch("motor.controller.fault_tolerance.fault_manager.InstanceManager", return_value=instance_manager),
         patch("motor.controller.fault_tolerance.fault_manager.time.time", return_value=14.9),
@@ -2963,12 +2973,13 @@ def test_all_dp_on_faulty_node_reconfigures_instead_of_scaling_down(fault_manage
         hardware_fault_observed=True,
         hardware_affected_ranks=(0, 1),
         hardware_ft_observed=True,
+        fault_scheduling="external-force-pod-failed",
     )
 
     plan = build_recovery_plan(
         fault_manager.config,
         context,
-        DpScaleDownStrategy,
+        None,
         FaultLevel.L5,
     )
 
@@ -2986,7 +2997,7 @@ def test_inactive_instance_without_fault_evidence_waits_for_rescheduling(fault_m
     )
 
     assert plan.strategy is None
-    assert plan.fallback is InstanceReconfigurationStrategy
+    assert plan.fallback is None
 
 
 def test_hardware_fault_without_engine_fault_does_not_start_l2_recovery(
@@ -3044,7 +3055,7 @@ def test_unmapped_hardware_fault_keeps_original_scale_p2d(fault_manager_with_ins
     assert isinstance(manager.instances[1].strategy, ScaleP2DStrategy)
 
 
-def test_failed_hardware_scale_down_uses_reconfiguration_fallback(fault_manager_with_instances):
+def test_failed_hardware_scale_down_returns_to_decode_native_scale_p2d(fault_manager_with_instances):
     manager = fault_manager_with_instances
     manager.config.fault_tolerance_config.enable_dp_scale_down = True
     metadata = manager.instances[1]
@@ -3062,15 +3073,15 @@ def test_failed_hardware_scale_down_uses_reconfiguration_fallback(fault_manager_
             fault_level=FaultLevel.L5,
         )
     }
-    instance_manager = MagicMock()
-    instance_manager.get_instance.return_value = _hardware_dp_instance()
+    instance_manager = _mk_core_im(_hardware_dp_instance())
     with (
         patch("motor.controller.fault_tolerance.fault_manager.InstanceManager", return_value=instance_manager),
+        patch(_CORE_IM, return_value=instance_manager),
         patch.object(manager.executor, "submit"),
     ):
         manager._process_instance_strategy(1)
 
-    assert isinstance(metadata.strategy, InstanceReconfigurationStrategy)
+    assert isinstance(metadata.strategy, ScaleP2DStrategy)
 
 
 def test_partial_engine_snapshot_waits_despite_fast_recovery_hook(fault_manager_with_instances):
@@ -3817,8 +3828,6 @@ def test_unexpected_worker_exception_is_failed_and_reapable(removed):
 
 
 def test_native_suicide_does_not_defer_isolation_for_shrink(fault_manager_with_instances):
-    from motor.controller.fault_tolerance.strategy import NmSuicideStrategy
-
     manager = fault_manager_with_instances
     manager.config.fault_tolerance_config.enable_dp_scale_down = True
     manager.nodes["node_1"].hardware_fault_infos = {
@@ -4049,7 +4058,8 @@ def test_restore_interrupted_recovery_retains_failure_chain(fault_manager, phase
     metadata, runtime = fault_manager.instances[1], get_ft_runtime_store().get(1)
     assert metadata.prev_strategy_name == previous
     assert metadata.prev_strategy_failed
-    assert runtime["phase"] == FtPhase.RECONFIGURING
+    assert runtime["phase"] == phase
+    assert runtime["stage"] == "failed"
     if phase == "WARMING_UP":
         assert runtime["last_error"] == "controller restarted during DP scale-up; original fallback required"
         assert metadata.prev_strategy_fallback == "InstanceReconfigurationStrategy"
@@ -4080,7 +4090,7 @@ def test_fast_fallback_relaunch_relapse_guard_clears_only_after_stable_ready_win
 
 
 @pytest.mark.parametrize("display_name", ["renamed policy", "EngineRelaunchStrategy"])
-def test_healthy_failure_uses_behavioral_result_not_display_name(fault_manager_with_instances, display_name):
+def test_cleared_failure_does_not_reconfigure_from_old_advice(fault_manager_with_instances, display_name):
     from motor.controller.fault_tolerance.engine_recovery.contracts import FailurePolicy, RecoveryAdvice, RecoveryResult
 
     manager = fault_manager_with_instances
@@ -4095,7 +4105,7 @@ def test_healthy_failure_uses_behavioral_result_not_display_name(fault_manager_w
     )
     with patch.object(manager.executor, "submit"):
         manager._process_instance_strategy(1)
-    assert isinstance(metadata.strategy, InstanceReconfigurationStrategy)
+    assert metadata.strategy is None
 
 
 @pytest.mark.parametrize(
@@ -4231,8 +4241,6 @@ def test_removed_instance_cannot_be_prepared_or_submitted_from_stale_metadata(fa
 
 
 def test_initial_and_preparation_plans_share_native_selection(fault_manager_with_instances):
-    from motor.controller.fault_tolerance.strategy import NmSuicideStrategy
-
     manager = fault_manager_with_instances
     metadata = manager.instances[1]
     metadata.fault_level = FaultLevel.L2
@@ -4251,3 +4259,129 @@ def test_initial_and_preparation_plans_share_native_selection(fault_manager_with
         updated = manager._build_engine_recovery_plan(1, context)
     assert updated.strategy is NmSuicideStrategy
     assert manager.strategies[FaultLevel.L6].call_count == 1
+
+
+@pytest.mark.parametrize(
+    "policy,native,scale_up",
+    [
+        ("in_place", ScaleP2DStrategy, True),
+        ("fast_recovery", NmSuicideStrategy, False),
+        ("in_place", None, False),
+    ],
+)
+def test_failed_recovery_uses_native_mapping_after_exit(fault_manager_with_instances, policy, native, scale_up):
+    from motor.controller.fault_tolerance.engine_recovery.contracts import RecoveryResult
+
+    manager = fault_manager_with_instances
+    manager.config.fault_tolerance_config.enable_dp_scale_up = scale_up
+    metadata = manager.instances[1]
+    metadata.fault_level = FaultLevel.L5
+    metadata.prev_strategy_failed = True
+    metadata.prev_recovery_result = RecoveryResult(
+        failure_policy=policy, evaluate_without_fault=True, scale_up_reconfiguration=policy == "in_place"
+    )
+    get_ft_runtime_store().transition(1, phase=FtPhase.WARMING_UP if scale_up else FtPhase.SCALING_DOWN, stage="failed")
+    manager.strategies[FaultLevel.L5] = lambda *_: native
+    context = ScaleDownContext(hardware_fault_observed=True, fault_scheduling="external-force-pod-failed")
+    with (
+        patch.object(manager, "_build_recovery_context", return_value=context),
+        patch("motor.controller.fault_tolerance.fault_manager.InstanceManager") as instances,
+        patch.object(manager.executor, "submit") as submit,
+    ):
+        instances.return_value.is_instance_separated.return_value = False
+        manager._process_instance_strategy(1)
+    instances.return_value.separate_instance.assert_called_once_with(1)
+    submit.assert_called_once()
+    assert isinstance(metadata.strategy, native or InstanceReconfigurationStrategy)
+
+
+@pytest.mark.parametrize(
+    "modes,env,expected",
+    [
+        (["grace"], "external-force-pod-failed", "grace"),
+        (["external-force-pod-failed"], "grace", "external-force-pod-failed"),
+        ([None], "external-force-pod-failed", "external-force-pod-failed"),
+        ([""], "external-force-pod-failed", "external-force-pod-failed"),
+        (["  "], "external-force-pod-failed", "external-force-pod-failed"),
+        (["grace", "external-force-pod-failed"], "", "external-force-pod-failed"),
+    ],
+)
+def test_recovery_policy_uses_actual_pods_before_legacy_env(fault_manager, monkeypatch, modes, env, expected):
+    monkeypatch.setenv("FAULT_SCHEDULING", env)
+    instance = MagicMock()
+    instance.get_node_managers.return_value = [
+        NodeManagerInfo(pod_ip=f"10.0.0.{i + 1}", port="9000") for i in range(len(modes))
+    ]
+    fault_manager.k8s_client.get_fault_scheduling.side_effect = modes
+    assert fault_manager._fault_scheduling(instance) == expected
+
+
+@pytest.mark.parametrize("mode,ttl", [(None, 5), ("", 30), ("grace", 30)])
+def test_pod_policy_cache_expires_and_does_not_reuse_a_replaced_pod(mode, ttl):
+    from motor.controller.fault_tolerance.k8s.k8s_client import K8sClient
+
+    with (
+        patch("motor.controller.fault_tolerance.k8s.k8s_client.config.load_incluster_config"),
+        patch("motor.controller.fault_tolerance.k8s.k8s_client.client.CoreV1Api"),
+        patch("motor.controller.fault_tolerance.k8s.k8s_client.time.monotonic", return_value=0) as clock,
+    ):
+        client = K8sClient()
+        with patch.object(client, "_read_fault_scheduling", return_value=mode) as read:
+            assert client.get_fault_scheduling("192.0.2.1", "old") == mode
+            assert client.get_fault_scheduling("192.0.2.1", "old") == mode
+            read.assert_called_once()
+            clock.return_value = ttl + 1
+            client.get_fault_scheduling("192.0.2.1", "old")
+            client.get_fault_scheduling("192.0.2.1", "new")
+            assert read.call_count == 3
+
+
+@pytest.mark.parametrize(
+    "phase,retired,requires_reconfiguration,level",
+    [
+        (FtPhase.NORMAL, [], False, FaultLevel.L1),
+        (FtPhase.WAITING_ENGINE_FAULT, [1], False, FaultLevel.L1),
+        (FtPhase.SCALING_DOWN, [], True, FaultLevel.HEALTHY),
+        (FtPhase.WAITING_ENGINE_FAULT, [1], True, FaultLevel.L1),
+    ],
+)
+def test_cleared_failed_recovery_publishes_only_when_no_reconfiguration_is_required(
+    fault_manager_with_instances, phase, retired, requires_reconfiguration, level
+):
+    from motor.controller.fault_tolerance.engine_recovery.contracts import RecoveryResult
+
+    manager = fault_manager_with_instances
+    metadata = manager.instances[1]
+    metadata.fault_level = level
+    metadata.prev_strategy_failed = True
+    metadata.prev_recovery_result = RecoveryResult(
+        failure_policy="in_place" if requires_reconfiguration else "fast_recovery",
+        requires_reconfiguration=requires_reconfiguration,
+        evaluate_without_fault=True,
+    )
+    get_ft_runtime_store().transition(
+        1,
+        phase=phase,
+        original_dp_ranks=[0, 1],
+        dead_committed=retired,
+        recovery_paused=True,
+        serving_published=False,
+    )
+    im = _mk_core_im(_hardware_dp_instance())
+    with (
+        patch(_FAULT_MGR_IM, return_value=im),
+        patch.object(ServingOverlay, "publish", return_value=True) as publish,
+        patch.object(manager.executor, "submit") as submit,
+    ):
+        manager._process_instance_strategy(1)
+    if requires_reconfiguration:
+        publish.assert_not_called()
+        submit.assert_called_once()
+        assert isinstance(metadata.strategy, InstanceReconfigurationStrategy)
+        assert get_ft_runtime_store().get(1)["phase"] == phase
+    else:
+        publish.assert_called_once()
+        submit.assert_not_called()
+        assert metadata.strategy is None
+        assert get_ft_runtime_store().get(1)["phase"] == (FtPhase.SCALED_DOWN_RUNNING if retired else FtPhase.NORMAL)
+    im.separate_instance.assert_not_called()

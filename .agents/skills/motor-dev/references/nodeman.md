@@ -34,7 +34,7 @@ NodeManager (Application)
 │                                   abort   = unfreeze suicide → heartbeat fallback)
 │     POST /node-manager/pause   — pause endpoints (upgrade flow)
 │     POST /node-manager/resume  — resume endpoints
-│     GET  /node-manager/status  — current engine states (relaxed=true for relaunch poll)
+│     GET  /node-manager/status  — strict readiness (relaxed=true permits model loading)
 │     GET  /readiness            — k8s readiness probe
 │     (TLS via mgmt_tls_config)
 │

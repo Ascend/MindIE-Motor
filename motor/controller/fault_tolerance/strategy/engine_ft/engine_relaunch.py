@@ -17,8 +17,7 @@ this strategy takes over:
 1. **Phase 1 (relaunch engines)**: dispatch ``/node-manager/engine-restart``
    to *every* NodeManager of the instance so all ranks restart in the same
    window (cross-machine collective-group consistency), then poll
-   ``/node-manager/status`` until every NodeManager reports all endpoints
-   NORMAL again.
+   ``/node-manager/status`` until every endpoint is NORMAL within the same deadline.
 2. **Phase 2 (restart containers)**: if relaunching engines fails (dispatch
    error, a NodeManager unreachable, or the completion timeout elapsed),
    unfreeze each reachable NodeManager's suicide counter (``abort``) so the
@@ -194,11 +193,10 @@ class EngineRelaunchStrategy(StrategyBase):
             all_normal = True
             for node_mgr in list(instance.get_node_managers()):
                 try:
-                    # relaxed: "no endpoint ABNORMAL" — a freshly relaunched
-                    # engine reports INITIAL while loading its model, which
-                    # counts as recovering. Waiting for full NORMAL here would
-                    # make the completion timeout fight the model load time.
-                    response = NodeManagerApiClient.query_status(node_mgr, relaxed=True)
+                    remaining = self.engine_relaunch_complete_timeout_sec - (time.time() - self.context.start_time)
+                    if remaining <= 0:
+                        return False
+                    response = NodeManagerApiClient.query_status(node_mgr, timeout=min(5.0, remaining))
                     unreachable_counts.pop(node_mgr.pod_ip, None)
                     if not response.get("status"):
                         all_normal = False
@@ -215,9 +213,7 @@ class EngineRelaunchStrategy(StrategyBase):
                     logger.debug("NodeManager %s not ready yet: %s", node_mgr.pod_ip, e)
 
             if all_normal:
-                logger.info(
-                    "Engine relaunch finished: all endpoints of instance %d recovering (no ABNORMAL)", instance_id
-                )
+                logger.info("Engine relaunch finished: all endpoints of instance %d NORMAL", instance_id)
                 return True
 
             if self.event.wait(self.engine_relaunch_poll_interval_sec):
@@ -279,6 +275,8 @@ class EngineRelaunchStrategy(StrategyBase):
                 success = NodeManagerApiClient.restart_engine(
                     node_mgr, action=action, instance_id=self.context.instance_id
                 )
+                if success and action == "restart":
+                    self.mutation_started = True
                 if success:
                     break
                 logger.warning(

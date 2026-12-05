@@ -226,6 +226,7 @@ def test_real_http_errors_are_classified_without_replaying_apply(mock_request, s
     with pytest.raises(EngineFtApplyError) as error:
         apply_engine_ft_instruction(_endpoint(), "retry", request_id="round-1")
     assert error.value.status_code == status
+    assert "rejected" in str(error.value)
     assert mock_request.call_count == 1
     with pytest.raises(HttpStatusError):
         query_engine_ft_status(_endpoint())

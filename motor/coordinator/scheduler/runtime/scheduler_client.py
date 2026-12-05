@@ -1497,12 +1497,22 @@ class AsyncSchedulerClient:
         return demand
 
     async def _notify_instance_refreshed(self) -> None:
-        """Fire the instance-refresh callback with the current active endpoints.
+        """Cancel paused attempts, then notify downstream of current HTTP client membership.
 
         Always fires when a callback is registered -- an empty list is meaningful: a full drain
         must still notify downstream (e.g. so the HTTP client pool prunes clients for endpoints that
         went away) instead of leaking them until the next non-empty refresh.
         """
+        paused_endpoints = [
+            (ep.ip, str(ep.business_port))
+            for role in (PDRole.ROLE_E, PDRole.ROLE_P, PDRole.ROLE_D, PDRole.ROLE_U)
+            for inst in self._cache.get_instances(role)
+            if inst.recovery_paused
+            for pod_eps in inst.endpoints.values()
+            for ep in pod_eps.values()
+            if not ep.headless
+        ]
+        await HTTPClientPool().cancel_requests_for_endpoints(paused_endpoints, self._tls_config)
         if not self._on_instance_refreshed:
             return
         active_endpoints = _collect_active_endpoints_from_cache(self._cache)
@@ -2513,7 +2523,7 @@ class AsyncSchedulerClient:
         return roles
 
     async def get_unblocked_instances(self, role: PDRole) -> list[int]:
-        """Return instance IDs of the given role that are NOT blocked by circuit breaker."""
+        """Return candidates eligible for new work, excluding breakers and recovery pauses."""
         cached = self._cache.get_instances(role)
         if not cached:
             try:
@@ -2521,7 +2531,7 @@ class AsyncSchedulerClient:
             except Exception as e:
                 logger.debug("get_unblocked_instances: warm-up fetch failed: %s", e)
             cached = self._cache.get_instances(role)
-        return [inst.id for inst in cached if inst.id not in self._cb_blocked_instances]
+        return [inst.id for inst in cached if not self.is_instance_blocked(inst.id)]
 
     def _instances_from_cache(self, role: PDRole | None = None) -> dict[int, Instance]:
         if role is not None:
@@ -2689,7 +2699,7 @@ class AsyncSchedulerClient:
             )
 
     def is_instance_blocked(self, instance_id: int) -> bool:
-        """Check whether a specific instance is currently blocked by circuit breaker.
+        """Check whether circuit breaking or recovery pause blocks new work.
 
         Lock-free read of the local cache: may return a slightly stale value if
         ``_on_circuit_breaker_change`` is modifying the set concurrently.  This is

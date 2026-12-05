@@ -90,7 +90,7 @@ def _require_ft_proxy(action: str) -> tuple[Any, NodeManagerConfig]:
         logger.error("Failed to prepare engine FT %s request: %s", action, err)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Engine FT %s failed" % action,
+            detail="Engine FT %s failed: %s" % (action, err),
         ) from err
 
 
@@ -139,13 +139,13 @@ async def _run_ft_operation(action: str, operation: Callable[..., Any], *args: A
         logger.error("Failed to %s engine FT request: %s", action, err)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Engine FT %s failed" % action,
+            detail="Engine FT %s failed: %s" % (action, err),
         ) from err
 
 
 @routes.post("/node-manager/fault-tolerance/status")
 async def fault_tolerance_status(request: Request):
-    """Proxy local engine FT status; engine HTTP details stay in NodeManager."""
+    """Proxy local engine FT status and preserve failure details for Controller."""
     payload, manager, config = await _ft_request_context(request, "status query")
     return await _run_ft_operation(
         "status query",

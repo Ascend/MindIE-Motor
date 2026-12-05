@@ -27,7 +27,12 @@ from motor.controller.fault_tolerance.engine_recovery.contracts import (
     RecoveryResult,
     RecoverySource,
 )
-from motor.controller.fault_tolerance.fault_types import FaultLevel, RecoveryCause, classify_recovery_cause
+from motor.controller.fault_tolerance.fault_types import (
+    FaultLevel,
+    RecoveryCause,
+    SpecialFaultCode,
+    classify_recovery_cause,
+)
 
 if TYPE_CHECKING:
     from motor.controller.fault_tolerance.strategy.base import StrategyBase
@@ -132,6 +137,42 @@ def fast_recovery_policy(config: ControllerConfig, context: RecoveryContext) -> 
     return strategy if enabled else None
 
 
+def build_native_plan(
+    context: RecoveryContext,
+    generated_strategy: type[StrategyBase] | None,
+    fault_level: FaultLevel,
+    *,
+    recover_engine_fault: bool = False,
+) -> type[StrategyBase] | None:
+    """Complete native disposition without re-entering fast recovery or shrink collection."""
+    from motor.controller.fault_tolerance.strategy import InstanceReconfigurationStrategy
+
+    if fault_level <= FaultLevel.L1:
+        return None
+    if generated_strategy is not None and not generated_strategy.runs_under_recovery_owner:
+        if (
+            generated_strategy.recovery_action == "RELAUNCH"
+            and context.hardware_fault_observed
+            and context.engine_recovery_eligible
+        ):
+            return (
+                InstanceReconfigurationStrategy
+                if context.engine_fault_observed
+                or (fault_level > FaultLevel.L2 and context.fault_scheduling == "external-force-pod-failed")
+                else None
+            )
+        return generated_strategy
+    motor_reclaims = context.fault_scheduling == "external-force-pod-failed"
+    if fault_level > FaultLevel.L2:
+        # Isolation remains sufficient only when the external scheduler owns hardware eviction.
+        return InstanceReconfigurationStrategy if motor_reclaims else None
+    return (
+        InstanceReconfigurationStrategy
+        if context.engine_fault_observed and (recover_engine_fault or motor_reclaims)
+        else None
+    )
+
+
 def build_recovery_plan(
     config: ControllerConfig,
     context: RecoveryContext,
@@ -144,16 +185,17 @@ def build_recovery_plan(
     from motor.controller.fault_tolerance.strategy import (
         DpScaleDownStrategy,
         EngineFastRecoveryStrategy,
-        EngineRelaunchStrategy,
-        InstanceReconfigurationStrategy,
         NmSuicideStrategy,
     )
     from motor.controller.fault_tolerance.engine_recovery.runner import EngineRecoveryStrategy
 
     source = RecoverySource(context.source)
-    fallback = InstanceReconfigurationStrategy
-    if not context.hardware_fault_observed and config.fault_tolerance_config.enable_engine_relaunch:
-        fallback = EngineRelaunchStrategy
+    ft = config.fault_tolerance_config
+    recovery_enabled = ft.enable_fault_tolerance and (
+        ft.enable_fast_recovery or (ft.enable_dp_scale_down and scale_down_allowed)
+    )
+    has_fault = context.engine_fault_observed or context.hardware_fault_observed
+    fallback = build_native_plan(context, generated_strategy, fault_level, recover_engine_fault=recovery_enabled)
 
     def plan(strategy: type[StrategyBase] | None, context: RecoveryContext = context) -> RecoveryPlan:
         return RecoveryPlan(source, strategy, context, fallback)
@@ -164,44 +206,31 @@ def build_recovery_plan(
         and issubclass(generated_strategy, EngineFastRecoveryStrategy)
     ):
         return plan(None)
-
-    ft = config.fault_tolerance_config
-    if not ft.enable_fault_tolerance or not (
-        ft.enable_fast_recovery or (ft.enable_dp_scale_down and scale_down_allowed)
-    ):
-        fallback = InstanceReconfigurationStrategy
-        if context.already_removed_fault_keys and not (
-            context.engine_fault_observed or context.hardware_fault_observed
-        ):
-            return plan(None)
-        if not context.engine_recovery_eligible and (context.engine_fault_observed or context.hardware_fault_observed):
-            return plan(generated_strategy or fallback)
-        if context.hardware_fault_observed and (
-            not context.hardware_mapping_complete or not context.hardware_affected_ranks
-        ):
-            return plan(generated_strategy or fallback)
+    if recovery_enabled and generated_strategy is NmSuicideStrategy:
         return plan(generated_strategy)
-    if generated_strategy is NmSuicideStrategy:
-        return plan(generated_strategy)
-    if not context.engine_recovery_eligible:
-        fallback = InstanceReconfigurationStrategy
-        return plan(
-            generated_strategy
-            if not (context.engine_fault_observed or context.hardware_fault_observed)
-            else generated_strategy or fallback
-        )
-    if context.already_removed_fault_keys and not (context.hardware_fault_observed or context.engine_fault_observed):
+    # Native handoff takes precedence over retired-only evidence when recovery is enabled.
+    if recovery_enabled and not context.engine_recovery_eligible:
+        return plan((generated_strategy or fallback) if has_fault else generated_strategy)
+    if context.already_removed_fault_keys and not has_fault:
         return plan(None)
+    if not context.engine_recovery_eligible:
+        return plan(
+            build_native_plan(context, generated_strategy, fault_level, recover_engine_fault=True)
+            if has_fault
+            else fallback
+        )
     if context.hardware_fault_observed and (
         not context.hardware_mapping_complete or not context.hardware_affected_ranks
     ):
         return plan(generated_strategy or fallback)
+    if not recovery_enabled:
+        return plan(fallback)
     fast = fast_recovery_policy(config, context) if not context.all_dp_removed else None
     shrink = scale_down_allowed and ft.enable_dp_scale_down
 
     scene_strategies = {
         _RecoveryScene.ALL_REMOVED: fallback,
-        _RecoveryScene.UNAVAILABLE: generated_strategy or (fallback if context.engine_fault_observed else None),
+        _RecoveryScene.UNAVAILABLE: fallback,
         _RecoveryScene.ALL_UNHEALTHY: fast or fallback,
         _RecoveryScene.COLLECTION_COMPLETE: DpScaleDownStrategy
         if shrink and context.pending_removed_ranks
@@ -213,7 +242,7 @@ def build_recovery_plan(
     scene = _classify_recovery_scene(context, actions_available=bool(fast or shrink))
     selected = scene_strategies[scene]
     if scene == _RecoveryScene.COLLECTION_COMPLETE and selected is DpScaleDownStrategy:
-        return plan(selected, replace(context, fallback_strategy=fallback.__name__))
+        return plan(selected, replace(context, fallback_strategy=fallback.__name__ if fallback else ""))
     return plan(selected)
 
 
@@ -223,6 +252,8 @@ def build_failure_plan(
     context: RecoveryContext,
     *,
     generated_strategy: type[StrategyBase] | None = None,
+    fault_level: FaultLevel = FaultLevel.L2,
+    fault_code: int = 0,
 ) -> type[StrategyBase] | None:
     """Plan from behavioral results after the previous owner and cleanup have returned."""
     from motor.controller.fault_tolerance.strategy import (
@@ -232,40 +263,31 @@ def build_failure_plan(
         ScaleP2DStrategy,
     )
 
-    hardware = context.hardware_fault_observed
-    relaunch = config.fault_tolerance_config.enable_engine_relaunch
-
-    def plan_relaunch_or_reconfigure() -> type[StrategyBase]:
-        return EngineRelaunchStrategy if relaunch and not hardware else InstanceReconfigurationStrategy
-
-    def plan_native_failure() -> type[StrategyBase] | None:
-        return EngineRelaunchStrategy if relaunch else None
-
-    def plan_preparation_failure() -> type[StrategyBase]:
-        handoff = {
-            RecoveryAdvice.STOP_INSTANCE: NmSuicideStrategy,
-            RecoveryAdvice.SCALE_P2D: ScaleP2DStrategy,
-            RecoveryAdvice.RECONFIGURE: InstanceReconfigurationStrategy,
-        }
-        return handoff.get(result.advice) or plan_relaunch_or_reconfigure()
-
-    def plan_fast_recovery_failure() -> type[StrategyBase]:
-        if result.advice == RecoveryAdvice.RECONFIGURE:
-            return InstanceReconfigurationStrategy
-        return plan_relaunch_or_reconfigure()
-
-    def plan_relaunch_failure() -> type[StrategyBase]:
+    if result.requires_reconfiguration and fault_level <= FaultLevel.L1:
         return InstanceReconfigurationStrategy
+    if fault_level <= FaultLevel.L1:
+        return None
 
-    def plan_reconfiguration_failure() -> type[StrategyBase] | None:
-        return generated_strategy if hardware else None
+    if fault_code in {int(SpecialFaultCode.ENGINE_DEAD), int(SpecialFaultCode.ENGINE_UNHEALTHY)}:
+        # FM may retain the fault after a Pod/rank disappears from the live topology.
+        context = replace(context, engine_fault_observed=True)
+    native = build_native_plan(context, generated_strategy, fault_level, recover_engine_fault=True)
+    if native is None and result.requires_reconfiguration and fault_level <= FaultLevel.L2:
+        native = InstanceReconfigurationStrategy
 
-    failure_handlers = {
-        FailurePolicy.NATIVE: plan_native_failure,
-        FailurePolicy.PREPARATION: plan_preparation_failure,
-        FailurePolicy.IN_PLACE: plan_relaunch_or_reconfigure,
-        FailurePolicy.FAST_RECOVERY: plan_fast_recovery_failure,
-        FailurePolicy.RELAUNCH: plan_relaunch_failure,
-        FailurePolicy.RECONFIGURATION: plan_reconfiguration_failure,
+    preparation_handoffs = {
+        RecoveryAdvice.RECONFIGURE: InstanceReconfigurationStrategy,
+        RecoveryAdvice.STOP_INSTANCE: NmSuicideStrategy,
+        RecoveryAdvice.SCALE_P2D: ScaleP2DStrategy,
     }
-    return failure_handlers[result.failure_policy]()
+    failure_strategies = {
+        FailurePolicy.NATIVE: EngineRelaunchStrategy if config.fault_tolerance_config.enable_engine_relaunch else None,
+        FailurePolicy.PREPARATION: preparation_handoffs.get(result.advice) or native,
+        FailurePolicy.IN_PLACE: native,
+        FailurePolicy.FAST_RECOVERY: native,
+        FailurePolicy.RELAUNCH: InstanceReconfigurationStrategy,
+        FailurePolicy.RECONFIGURATION: generated_strategy
+        if context.hardware_fault_observed and fault_level >= FaultLevel.L4
+        else None,
+    }
+    return failure_strategies[result.failure_policy]

@@ -53,6 +53,7 @@ class RecoveryContext:
     hardware_correlation_deadline: float | None = None
     hardware_fault_codes: tuple[int, ...] = ()
     recovery_hardware_severe: bool = False
+    fault_scheduling: str = ""
 
 
 class RecoverySource(str, Enum):
@@ -103,6 +104,9 @@ class RecoveryResult(BaseModel):
     advice: RecoveryAdvice = RecoveryAdvice.DEFAULT
     evaluate_without_fault: bool = False
     protect_relaunch: bool = False
+    # A failed mutation/cleanup still needs reconciliation when fault evidence self-clears.
+    requires_reconfiguration: bool = False
+    # Legacy persisted field; it does not authorize reconfiguration or bypass the planner.
     scale_up_reconfiguration: bool = False
 
 

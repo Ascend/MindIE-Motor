@@ -8,6 +8,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
+import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -32,6 +33,33 @@ def client():
     config = ControllerConfig()
     config.fault_tolerance_config.enable_dp_scale_down = True
     return TestClient(controller_api.ControllerAPI(config).app)
+
+
+def test_status_access_logs_suppress_only_successful_get(monkeypatch):
+    """Keep failed queries and recovery requests visible while silencing polling."""
+    access_logger = logging.getLogger("uvicorn.access")
+    monkeypatch.setattr(access_logger, "filters", [])
+    controller_api.ControllerAPI(ControllerConfig())
+    status_path = "/controller/fault_tolerance/status"
+    for method, path, code, visible in (
+        ("GET", status_path, 200, False),
+        ("GET", status_path + "?instance_id=7", 200, False),
+        ("GET", status_path, 400, True),
+        ("GET", status_path, 500, True),
+        ("POST", status_path, 200, True),
+        ("POST", "/controller/fault_tolerance/recover", 200, True),
+        ("GET", status_path + "/other", 200, True),
+    ):
+        record = logging.LogRecord(
+            "uvicorn.access",
+            logging.INFO,
+            __file__,
+            0,
+            '%s - "%s %s HTTP/%s" %d',
+            ("client", method, path, "1.1", code),
+            None,
+        )
+        assert bool(access_logger.filter(record)) is visible, (method, path, code)
 
 
 @pytest.mark.parametrize("enabled", [True, False])
@@ -180,6 +208,8 @@ def _status_instance():
         ("warming-up", FtPhase.WARMING_UP, [], True),
         ("held", FtPhase.NORMAL, [], False),
         ("fast", FtPhase.FAST_RECOVERING, [1], False),
+        ("failed", FtPhase.SCALING_DOWN, [], False),
+        ("dispatched", FtPhase.RECONFIGURING, [], False),
     ],
 )
 def test_status_list_and_single_agree_on_topology_and_serving(client, condition, phase, retired, can_serve):
@@ -189,7 +219,14 @@ def test_status_list_and_single_agree_on_topology_and_serving(client, condition,
     store.transition(
         7,
         phase=phase,
-        stage={"fast": "executing", "unpublished": "publication_pending"}.get(condition, "idle"),
+        stage={
+            "fast": "executing",
+            "unpublished": "publication_pending",
+            "failed": "failed",
+            "dispatched": "dispatched",
+        }.get(condition, "idle"),
+        reconfiguration_dispatched=condition == "dispatched",
+        last_error="apply failed" if condition == "failed" else None,
         serving_published=condition != "unpublished",
         serving_dp_ranks=[0] if condition == "warming-up" else [],
         dead_committed=retired,
@@ -217,10 +254,11 @@ def test_status_list_and_single_agree_on_topology_and_serving(client, condition,
         == {
             "instance_id": 7,
             "phase": phase,
+            "stage": before["stage"],
             "can_serve": can_serve,
-            "alive_dp_ranks": [0] if retired else [0, 1],
+            "alive_dp_ranks": [] if condition == "dispatched" else [0] if retired else [0, 1],
             "dead_dp_ranks": retired,
-            "last_error": None,
+            "last_error": before["last_error"],
         }
     )
     assert store.get(7) == before

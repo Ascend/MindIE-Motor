@@ -268,6 +268,13 @@ class EngineRecoveryStrategy(StrategyBase):
                 if self.event.is_set():
                     child.stop()
             try:
+                logger.info(
+                    "Instance %d recovery child selected: strategy=%s, owner=%s, recovery_id=%s",
+                    instance_id,
+                    child.completed_strategy_name,
+                    self.__class__.__name__,
+                    self.recovery_id,
+                )
                 child.execute(instance_id)
             finally:
                 self.bind_context(child.strategy_context)

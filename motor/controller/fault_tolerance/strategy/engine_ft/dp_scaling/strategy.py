@@ -330,7 +330,7 @@ class DpScaleDownStrategy(_EngineFtStrategyBase):
             self.mutation_started = True
             self._apply_via_node_managers(survivor_groups, params, request_id, apply_timeout, executor=executor)
         except Exception as e:
-            self._fail(runtime, str(e))
+            self._fail(runtime, "scale-down apply failed: %s" % e)
             return None
         return deadline
 
@@ -2135,12 +2135,22 @@ class DpScaleDownStrategy(_EngineFtStrategyBase):
         self._guard_renew_at = time.monotonic() + lease / 3
 
     def _fail(self, runtime: FtRuntime, error: str) -> None:
+        current = get_ft_runtime_store().get(runtime.instance_id)
+        if current is not None and current["stage"] == "failed" and current.get("last_error"):
+            error = "%s; %s" % (current["last_error"], error)
+        changes = {}
+        if (
+            not self.mutation_started
+            and not self.cleanup_failed
+            and current is not None
+            and current["phase"] == FtPhase.SCALING_DOWN
+        ):
+            changes["phase"] = FtPhase.WAITING_ENGINE_FAULT
         self._transition(
             runtime.instance_id,
-            phase=FtPhase.RECONFIGURING if self.mutation_started else FtPhase.WAITING_ENGINE_FAULT,
             stage="failed",
-            action="RECONFIGURE" if self.mutation_started else "SCALE_DOWN",
             reconfiguration_dispatched=False,
             last_error=error,
+            **changes,
         )
         self._finish(True, error)

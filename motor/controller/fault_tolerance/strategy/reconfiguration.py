@@ -89,7 +89,6 @@ class InstanceReconfigurationStrategy(StrategyBase):
             get_ft_runtime_store().transition(
                 instance_id,
                 expected_recovery_id=self.recovery_id or None,
-                phase=FtPhase.RECONFIGURING,
                 stage="failed",
                 serving_published=False,
                 last_error=error,

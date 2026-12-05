@@ -195,9 +195,15 @@ def test_execute_deduplicates_only_successful_preemption(strategy, fault_manager
     assert not retry.is_failed()
 
 
-def test_pod_failed_stops_decode_before_the_prefill_flow(bind_context, monkeypatch):
+@pytest.mark.parametrize("bound_policy", [False, True])
+def test_pod_failed_stops_decode_before_the_prefill_flow(bind_context, monkeypatch, bound_policy):
     """external-force-pod-failed exits the faulty Decode, then continues ScaleP2D."""
     monkeypatch.setenv("FAULT_SCHEDULING", "external-force-pod-failed")
+    if bound_policy:
+        from motor.controller.fault_tolerance.engine_recovery.contracts import RecoveryContext as FtRecoveryContext
+
+        monkeypatch.setenv("FAULT_SCHEDULING", "grace")
+        bind_context.bind_context(FtRecoveryContext(fault_scheduling="external-force-pod-failed"))
     with (
         patch(
             "motor.controller.core.recovery_service.terminate_instance_for_recovery",

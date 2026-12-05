@@ -88,6 +88,12 @@ class ServingOverlay:
             }
         ):
             return None if snapshot.id in cls._held else snapshot
+        if runtime["stage"] == "failed" and runtime["phase"] not in {
+            FtPhase.NORMAL,
+            FtPhase.SCALED_DOWN_RUNNING,
+            FtPhase.WAITING_ENGINE_FAULT,
+        }:
+            return None
         if runtime["phase"] in cls._PAUSED_PHASES or runtime.get("recovery_paused"):
             snapshot.recovery_paused = True
             snapshot.status = InsStatus.ACTIVE

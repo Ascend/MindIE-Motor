@@ -46,11 +46,11 @@ class EngineFtEndpointUnsupported(RuntimeError):
 class EngineFtApplyError(RuntimeError):
     """HTTP rejection from the versioned engine FT apply endpoint."""
 
-    def __init__(self, engine_id: int, status_code: int) -> None:
+    def __init__(self, engine_id: int, status_code: int, reason: str = "") -> None:
         self.engine_id = engine_id
         self.status_code = status_code
         message = "engine %d FT apply expected HTTP 202, got %d"
-        super().__init__(message % (engine_id, status_code))
+        super().__init__((message % (engine_id, status_code)) + (": " + reason if reason else ""))
 
 
 def _request_ft(request: Callable[[str], _Result], path: str) -> _Result:
@@ -149,9 +149,9 @@ def apply_engine_ft_instruction(
         with SafeHTTPSClient(address=address, tls_config=None, timeout=timeout) as client:
             response = _request_ft(partial(client.do_post, data=body), FT_APPLY_PATH)
     except HttpStatusError as error:
-        raise EngineFtApplyError(ep.id, error.status_code) from error
+        raise EngineFtApplyError(ep.id, error.status_code, str(error)) from error
     if response.status_code != 202:
-        raise EngineFtApplyError(ep.id, response.status_code)
+        raise EngineFtApplyError(ep.id, response.status_code, response.text)
     payload = response.json()
     if not isinstance(payload, dict):
         raise ValueError("unexpected FT apply payload type for engine %d: %s" % (ep.id, type(payload).__name__))

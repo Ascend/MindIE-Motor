@@ -8,6 +8,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 import concurrent.futures
+import os
 import threading
 import time
 import uuid
@@ -954,6 +955,19 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
 
         logger.info("Fault tolerance strategy center stopped")
 
+    def _fault_scheduling(self, instance: Instance | ReadOnlyInstance) -> str:
+        """Resolve Pod policy outside metadata locks; the legacy env is only a lookup fallback."""
+        modes = set()
+        for node_manager in instance.get_node_managers():
+            mode = self.k8s_client.get_fault_scheduling(node_manager.pod_ip, node_manager.pod_uid)
+            if not mode or (isinstance(mode, str) and not mode.strip()):
+                mode = os.environ.get("FAULT_SCHEDULING", "").strip()
+            if isinstance(mode, str):
+                modes.add(mode.strip())
+        if "external-force-pod-failed" in modes:
+            return "external-force-pod-failed"
+        return next(iter(sorted(modes)), os.environ.get("FAULT_SCHEDULING", "").strip())
+
     def _build_recovery_context(
         self,
         instance_id: int,
@@ -1085,7 +1099,7 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
             if candidates and candidates <= committed_ranks:
                 continue
             recovery_hardware.append(fault)
-        logger.info(
+        logger.debug(
             "Instance %d recovery hardware evidence: faults=%s, handled=%s, ignored=%s, committed_ranks=%s",
             instance_id,
             [
@@ -1097,6 +1111,7 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
             sorted(committed_ranks),
         )
         return RecoveryContext(
+            fault_scheduling=self._fault_scheduling(instance),
             pending_removed_ranks=tuple(sorted(dead_ranks)),
             source="hardware" if hardware_first else "software",
             fault_keys=tuple(
@@ -1247,6 +1262,7 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
             has_recovery_fault = ins_metadata.fault_level > FaultLevel.L1
             has_strategy = ins_metadata.strategy is not None
             recovery_failed = ins_metadata.prev_strategy_failed
+            requires_reconfiguration = recovery_failed and ins_metadata.failure_result.requires_reconfiguration
         scale_p2d_pending = self.get_pending_scale_p2d_nodes(ins_id) if has_recovery_fault else None
         recovery_context = RecoveryContext()
         if has_recovery_fault and not superseded:
@@ -1258,7 +1274,7 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
                     self._refresh_instance_fault_level(ins_id)
                     return
 
-        if not has_recovery_fault and not superseded and not recovery_failed and not has_strategy:
+        if not has_recovery_fault and not superseded and not has_strategy and not requires_reconfiguration:
             runtime = get_ft_runtime_store().get(ins_id)
             if runtime is not None and runtime["phase"] == FtPhase.WAITING_ENGINE_FAULT.value:
                 get_ft_runtime_store().resume_after_fault_clear(ins_id)
@@ -1289,14 +1305,11 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
             # Joiner faults stay on the scale-up deadline. A survivor hard fault
             # aborts inside the scale-up worker and uses its reconfiguration exit.
             runtime_guard = get_ft_runtime_store().get(ins_id)
-            # Recovery failure must still escalate after hardware/software evidence clears.
-            scale_up_left_reconfiguring = (
-                self.config.fault_tolerance_config.enable_dp_scale_up
-                and ins_metadata.failure_result.scale_up_reconfiguration
-                and runtime_guard is not None
-                and runtime_guard.get("phase") == FtPhase.RECONFIGURING.value
-            )
-            if runtime_guard is not None and runtime_guard.get("phase") == FtPhase.WARMING_UP.value:
+            if (
+                runtime_guard is not None
+                and runtime_guard.get("phase") == FtPhase.WARMING_UP.value
+                and runtime_guard.get("stage") != "failed"
+            ):
                 logger.info(
                     "Instance %d: skip new recovery plan while WARMING_UP (scale-up in progress)",
                     ins_id,
@@ -1310,11 +1323,22 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
                 fault_state=(fault_level, fault_code),
                 superseded=superseded,
                 shrink_allowed=shrink_allowed,
-                scale_up_left_reconfiguring=scale_up_left_reconfiguring,
                 scale_p2d_pending=scale_p2d_pending,
             )
             if plan.strategy is ScaleP2DStrategy and scale_p2d_pending == {}:
                 # Suppress repeated Prefill preemption, not fault evaluation or other recovery.
+                return
+        native_isolation = (
+            recovery_failed
+            and fault_level > FaultLevel.L2
+            and not superseded
+            and (recovery_context.hardware_fault_observed or recovery_context.engine_fault_observed)
+        )
+        if native_isolation and not InstanceManager().is_instance_separated(ins_id):
+            # Observer callbacks acquire metadata locks; isolate only after planning and outside them.
+            InstanceManager().separate_instance(ins_id)
+        with ins_metadata.lock:
+            if ins_metadata.strategy is not None:
                 return
             task_submitted = self._submit_recovery_task(
                 ins_id,
@@ -1340,7 +1364,6 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
         fault_state: tuple[FaultLevel, int],
         superseded: bool,
         shrink_allowed: bool,
-        scale_up_left_reconfiguring: bool,
         scale_p2d_pending: dict[str, str] | None,
     ) -> RecoveryPlan:
         """Select one complete plan while the caller holds metadata.lock."""
@@ -1373,27 +1396,20 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
             new_strategy_cls = InstanceReconfigurationStrategy
         elif metadata.prev_strategy_failed and (
             fault_level != FaultLevel.HEALTHY
-            or scale_up_left_reconfiguring
+            or metadata.failure_result.failure_policy == FailurePolicy.IN_PLACE
             or metadata.failure_result.evaluate_without_fault
         ):
             native_after_failure = (
-                self.strategies[fault_level](fault_code, ins_id, self.config)
-                if metadata.failure_result.failure_policy == FailurePolicy.RECONFIGURATION
-                and fault_level >= FaultLevel.L4
-                and recovery_context.hardware_fault_observed
-                else None
+                self.strategies[fault_level](fault_code, ins_id, self.config) if fault_level > FaultLevel.L1 else None
             )
-            if scale_up_left_reconfiguring:
-                from motor.controller.fault_tolerance.strategy import InstanceReconfigurationStrategy
-
-                new_strategy_cls = InstanceReconfigurationStrategy
-            else:
-                new_strategy_cls = build_failure_plan(
-                    metadata.failure_result,
-                    self.config,
-                    recovery_context,
-                    generated_strategy=native_after_failure,
-                )
+            new_strategy_cls = build_failure_plan(
+                metadata.failure_result,
+                self.config,
+                recovery_context,
+                generated_strategy=native_after_failure,
+                fault_level=fault_level,
+                fault_code=fault_code,
+            )
             logger.info(
                 "Instance %d recovery decision evidence: stage=failure_fallback, previous_strategy=%s, "
                 "failure_result=%s, enable_engine_relaunch=%s, context=%s, selected=%s",
@@ -1451,6 +1467,7 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
         new_strategy_cls = plan.strategy
         if new_strategy_cls is None:
             return False
+        planned_strategy_name = new_strategy_cls.__name__
         strategy_context = plan.context
         if new_strategy_cls.failure_policy == FailurePolicy.RELAUNCH and metadata.failure_result.protect_relaunch:
             metadata.relaunch_relapse_guard = True
@@ -1466,8 +1483,9 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
         new_strategy.bind_context(strategy_context)
         preparation_required = new_strategy.requires_recovery_preparation
         logger.info(
-            "Instance %d: strategy %s, level=%s, code=0x%08x",
+            "Instance %d: strategy %s, owner=%s, level=%s, code=0x%08x",
             ins_id,
+            planned_strategy_name,
             new_strategy_cls.__name__,
             fault_level.name,
             fault_code,
@@ -1503,16 +1521,11 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
 
     @staticmethod
     def _engines_normal(ins_id: int) -> bool:
-        """Probe strict readiness; loading or unreachable engines are not healthy."""
-        from motor.controller.api_client.node_manager_api_client import NodeManagerApiClient
-
+        """Read fresh heartbeat readiness without blocking the strategy center on HTTP."""
         instance = InstanceManager().get_instance(ins_id)
-        nodes = list(instance.get_node_managers()) if instance is not None else []
-        try:
-            return bool(nodes) and all(NodeManagerApiClient.query_status(node).get("status") for node in nodes)
-        except Exception as error:
-            logger.debug("Instance %d readiness probe failed: %s", ins_id, error)
-            return False
+        return bool(
+            instance is not None and instance.is_all_endpoints_ready() and instance.is_all_endpoints_heartbeat_fresh()
+        )
 
     def _update_relaunch_relapse_guard(self, ins_id: int, metadata: InstanceMetadata) -> None:
         """Keep relapse protection through model loading and a stable healthy window."""
@@ -1560,9 +1573,11 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
             ):
                 return False
             logger.info(
-                "Instance %d: strategy %s finished, level=%s",
+                "Instance %d: strategy %s finished, owner=%s, recovery_id=%s, level=%s",
                 ins_id,
+                strategy.completed_strategy_name,
                 strategy.__class__.__name__,
+                strategy.recovery_id,
                 ins_metadata.strategy_fault_level.name,
             )
             ins_metadata.strategy_settling = True
