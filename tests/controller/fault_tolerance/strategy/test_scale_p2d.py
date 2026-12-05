@@ -528,6 +528,39 @@ def test_kill_and_release_fails_when_stop_returns_false(bind_context):
     assert "Failed to stop" in bind_context.context.last_error
 
 
+def test_kill_and_release_prechecks_all_targets_before_stop(bind_context):
+    """A capability gap discovered after the first stop would strand the topology."""
+    capable = _prefill_instance(2)
+    unsupported = _prefill_instance(3)
+    unsupported.supports_capability.return_value = False
+    bind_context.context.selected_p_instances = [capable, unsupported]
+
+    with patch("motor.controller.fault_tolerance.strategy.scale_p2d.NodeManagerApiClient.stop") as stop:
+        assert bind_context._kill_and_release_p_instances() is False
+
+    stop.assert_not_called()
+    assert "do not support stop" in bind_context.context.last_error
+
+
+def test_select_p_instances_excludes_agents_without_stop(bind_context):
+    """Unsupported agents must not consume a kill-plan slot or count as capacity."""
+    capable_one = _prefill_instance(2)
+    capable_two = _prefill_instance(3)
+    unsupported = _prefill_instance(4)
+    unsupported.supports_capability.return_value = False
+    bind_context.context.num_required_node = 1
+
+    with patch("motor.controller.fault_tolerance.strategy.scale_p2d.InstanceManager") as mock_im_cls:
+        mock_im_cls.return_value.get_instances_by_role.return_value = [
+            unsupported,
+            capable_one,
+            capable_two,
+        ]
+        assert bind_context._select_p_instances_to_kill() is True
+
+    assert {inst.id for inst in bind_context.context.selected_p_instances} == {2}
+
+
 # =============================================================================
 # 6. stop()
 # =============================================================================

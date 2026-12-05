@@ -115,6 +115,36 @@ class PodIdentity(BaseModel):
         return data
 
 
+class AgentCapability(str, Enum):
+    """Callbacks the Controller may invoke on a node agent.
+
+    Attributes:
+        STATUS: ``GET /node-manager/status`` reachability/readiness probe.
+        STOP: ``POST /node-manager/stop`` engine stop + agent exit.
+        ENGINE_RESTART: ``POST /node-manager/engine-restart`` in-place relaunch.
+        ENGINE_FT: ``/node-manager/fault-tolerance/*`` engine FT instructions.
+    """
+
+    STATUS = "status"
+    STOP = "stop"
+    ENGINE_RESTART = "engine_restart"
+    ENGINE_FT = "engine_ft"
+
+    def __repr__(self) -> str:
+        return str.__repr__(self.value)
+
+
+NODE_MANAGER_CAPABILITIES = frozenset(
+    {
+        AgentCapability.STATUS,
+        AgentCapability.STOP,
+        AgentCapability.ENGINE_RESTART,
+        AgentCapability.ENGINE_FT,
+    }
+)
+EXTERNAL_AGENT_CAPABILITIES = frozenset({AgentCapability.STATUS})
+
+
 class NodeManagerInfo(PodIdentity):
     """Node manager registration data stored on an instance.
 
@@ -123,11 +153,26 @@ class NodeManagerInfo(PodIdentity):
         port: Node manager service port, represented as a string.
         device_num: Number of devices on the node; defaults to zero.
         pod_uid: Kubernetes Pod UID reported at registration, when available.
+        agent_type: ``node_manager`` or ``external`` (third-party agent).
+        capabilities: Controller callbacks this agent supports.
     """
 
     pod_ip: str = Field(..., description="Node manager pod ip")
     port: str = Field(..., description="Node manager port")
     device_num: int = Field(default=0, description="Number of devices in this node")
+    agent_type: str = Field(default="node_manager", description="node_manager or external")
+    capabilities: list[AgentCapability] = Field(
+        default_factory=lambda: sorted(NODE_MANAGER_CAPABILITIES, key=lambda item: item.value),
+        description="Controller callbacks supported by this agent",
+    )
+
+    def supports(self, capability: str | AgentCapability) -> bool:
+        """Return whether this agent declared the given callback capability."""
+        try:
+            normalized = AgentCapability(capability)
+        except ValueError:
+            return False
+        return normalized in self.capabilities
 
 
 class FtCapabilitySnapshot(BaseModel):
@@ -237,6 +282,7 @@ class Instance(BaseModel):
     ft_capability: FtCapabilitySnapshot = Field(default_factory=FtCapabilitySnapshot)
     id: int = Field(..., description="Instance ID")
     role: str = Field(..., description="Instance role")
+    nnodes: int = Field(default=1, ge=1, description="Cross-node PCP node count")
     status: InsStatus = Field(default=InsStatus.INITIAL, description="Instance status")
     recovery_paused: bool = Field(
         default=False, description="Block new work without closing in-flight recovery streams"
@@ -261,17 +307,32 @@ class Instance(BaseModel):
         self._cached_endpoints_tuple: tuple[Endpoint, ...] | None = None
         self._cached_endpoints_version: int | None = None  # Version at cache time
 
-    def add_node_mgr(self, pod_ip: str, port: str, device_num: int = 0, pod_uid: str | None = None) -> None:
-        """Add node manager metadata unless an identical record already exists.
+    def add_node_mgr(
+        self,
+        pod_ip: str,
+        port: str,
+        device_num: int = 0,
+        pod_uid: str | None = None,
+        agent_type: str = "node_manager",
+        capabilities: list[str | AgentCapability] | None = None,
+    ) -> None:
+        """Upsert node manager metadata keyed by ``(pod_ip, port, device_num)``.
 
-        Pod IP, port and device count identify a member. A re-registration
-        refreshes its optional Pod UID. A missing IP or port leaves the list unchanged.
+        A re-registration refreshes the Pod UID, ``agent_type`` and
+        ``capabilities`` instead of appending a duplicate record. When
+        ``device_num`` is omitted, the learned value for ``(pod_ip, port)`` is
+        kept so minimal re-adoption does not create a second member. When
+        ``capabilities`` is omitted, the agent type picks the safe default:
+        native NodeManager gets all callbacks, external agents only ``status``.
 
         Args:
             pod_ip: IP address of the node manager pod.
             port: Node manager service port, represented as a string.
             device_num: Number of devices on the node; defaults to zero.
             pod_uid: Kubernetes Pod UID reported at registration, when available.
+            agent_type: ``node_manager`` or ``external``.
+            capabilities: Explicit callback capabilities; ``None`` uses the
+                default for ``agent_type``.
 
         Returns:
             None.
@@ -280,14 +341,35 @@ class Instance(BaseModel):
             logger.warning("Invalid pod_ip: %s or port: %s", pod_ip, port)
             return
 
-        node_mgr_info = NodeManagerInfo(pod_ip=pod_ip, port=port, device_num=device_num, pod_uid=pod_uid)
-        member_key = (node_mgr_info.pod_ip, node_mgr_info.port, node_mgr_info.device_num)
+        device_num = int(device_num)
+        if capabilities is None:
+            default_caps = EXTERNAL_AGENT_CAPABILITIES if agent_type == "external" else NODE_MANAGER_CAPABILITIES
+            resolved_caps = sorted(default_caps, key=lambda item: item.value)
+        else:
+            resolved_caps = sorted({AgentCapability(cap) for cap in capabilities}, key=lambda item: item.value)
+
         with self._lock:
+            if device_num <= 0:
+                for existing in self.node_managers:
+                    if existing.pod_ip == pod_ip and existing.port == port:
+                        device_num = existing.device_num
+                        if pod_uid is None:
+                            pod_uid = existing.pod_uid
+                        break
+
+            node_mgr_info = NodeManagerInfo(
+                pod_ip=pod_ip,
+                port=port,
+                device_num=device_num,
+                pod_uid=pod_uid,
+                agent_type=agent_type,
+                capabilities=resolved_caps,
+            )
+            member_key = (node_mgr_info.pod_ip, node_mgr_info.port, node_mgr_info.device_num)
             for index, member in enumerate(self.node_managers):
                 if (member.pod_ip, member.port, member.device_num) == member_key:
-                    if member.pod_uid != node_mgr_info.pod_uid:
-                        self.node_managers[index] = node_mgr_info
-                    logger.info("Node manager %s:%s already in instance:%s", pod_ip, port, self.job_name)
+                    self.node_managers[index] = node_mgr_info
+                    logger.info("Update node manager %s:%s in instance:%s", pod_ip, port, self.job_name)
                     return
             self.node_managers.append(node_mgr_info)
             logger.info("Add node manager %s:%s to instance:%s", pod_ip, port, self.job_name)
@@ -771,10 +853,39 @@ class Instance(BaseModel):
         with self._lock:
             return self.node_managers.copy()
 
+    def supports_capability(self, capability: str | AgentCapability) -> bool:
+        """Return True only when every node agent of the instance supports it.
+
+        Recovery actions fan out to all nodes of a collective instance, so a
+        single agent without the callback makes the action unsafe.
+        """
+        with self._lock:
+            if not self.node_managers:
+                return False
+            return all(node_mgr.supports(capability) for node_mgr in self.node_managers)
+
+    def has_external_agent(self) -> bool:
+        """Return True when any node was registered by an external agent.
+
+        The public adopt route only accepts ``agent_type=external``, so this
+        also identifies instances owned by the third-party launcher.
+        """
+        with self._lock:
+            return any(node_mgr.agent_type == "external" for node_mgr in self.node_managers)
+
+    def has_native_agent(self) -> bool:
+        """Return True when any node was registered by the native NodeManager path."""
+        with self._lock:
+            return any(node_mgr.agent_type == "node_manager" for node_mgr in self.node_managers)
+
     def update_instance_status(self, status: InsStatus) -> None:
         with self._lock:
             self.status = status
         logger.info("Instance %s(id:%s) status updated to %s", self.job_name, self.id, status)
+
+    def get_expected_endpoint_count(self) -> int:
+        """Public wrapper for the readiness endpoint/node expectation."""
+        return self._get_expected_endpoint_count()
 
     def set_recovery_paused(self, paused: bool) -> None:
         """Record a new pause decision, even when its boolean value is unchanged."""
@@ -876,6 +987,7 @@ class ReadOnlyInstance:
             dispatch_capabilities=list(self._instance.dispatch_capabilities or []),
             id=self._instance.id,
             role=self._instance.role,
+            nnodes=self._instance.nnodes,
             enable_multi_endpoints=self._instance.enable_multi_endpoints,
         )
         # Copy status and other attributes
@@ -921,6 +1033,7 @@ class ReadOnlyInstance:
             dispatch_capabilities=list(self._instance.dispatch_capabilities or []),
             id=self._instance.id,
             role=self._instance.role,
+            nnodes=self._instance.nnodes,
             enable_multi_endpoints=self._instance.enable_multi_endpoints,
         )
         # Copy status and other attributes

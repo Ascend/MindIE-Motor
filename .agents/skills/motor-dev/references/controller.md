@@ -56,6 +56,50 @@ the existing topology recovery condition. Business requests do not initiate prob
 Topology broadcasts use all configured Coordinator members, including standby members, and retain
 the existing at-least-one-success result contract.
 
+### Registration and adoption
+
+- `POST /controller/register` (`RegisterMsg`): native cold start; Controller allocates the
+  instance id, assembles nodes by `job_name`, then sends `StartCmdMsg`.
+- `POST /controller/adopt_instance` (`AdoptInstanceMsg`): register an **already-running**
+  instance for RAS (third-party launcher agent, or NodeManager re-registration). The
+  Controller never sends `StartCmd` on this path.
+  - Endpoint input is `AdoptEndpointSpec`; the minimum is `business_port` (`ip` defaults
+    to the request `pod_ip`; it is an optional override for hostNetwork/proxy cases). The
+    Controller rebuilds the runtime `Endpoint` (id, `INITIAL` status, heartbeat timestamp)
+    and allocates omitted endpoint ids, returning them in `endpoints[].id` for heartbeats.
+  - `device_infos` are constructed as `device_id = k*D+j`, `rank_id = endpoint.id*D+j`
+    (`D = device_num / endpoint_count`, falling back to `local_world_size`). Clients only
+    override them when visible NPU ids are non-contiguous.
+  - Re-adoption is idempotent: ACTIVE with the same topology returns `already_managed`
+    and keeps the live endpoint objects (status / heartbeat / workload); omitted optional
+    fields inherit learned values. Topology changes (endpoint ids, `nnodes`, headless,
+    ports, `device_infos`) return 409. INACTIVE reuses the instance and replaces the pod
+    endpoints.
+  - The adopt route accepts `agent_type=external` only; `node_manager` is reserved for
+    native `register`/`reregister`. Cross-path guards therefore use
+    `NodeManagerInfo.agent_type` (adopted records are always external), with no extra
+    persisted origin field. Native register/reregister and adopt reject takeover of
+    managed and assembling instances.
+  - Non-ACTIVE **and assembling** re-adoption drops any existing pod whose endpoint ids
+    overlap the new pod's explicit ids (a replacement pod reporting the lost pod's DP
+    ranks). If the client omits endpoint ids, the Controller cannot infer a replacement
+    and leaves the roster untouched.
+  - Validation: `dp_size >= 1`; a single-node request cannot report more endpoints than
+    `dp_size`; `enable_multi_endpoints=false` requires exactly one `id=0` endpoint and
+    `device_num > 0`; `nnodes > 1` requires `node_rank < nnodes`; explicitly declared
+    `engine_ft` requires `ft_capability.enabled=true` and explicit endpoint ids;
+    `AdoptDeviceInfo.device_id` accepts int or str and `rank_id` is always recomputed.
+    Assembly times out on `max(register_timestamp, last_seen_timestamp)`; an all-headless
+    PCP group is rejected instead of entering InstanceManager.
+  - Adopted instances carry `NodeManagerInfo.agent_type` / `capabilities`. Recovery
+    strategies gate `stop` / `engine_restart` / `engine_ft` on those capabilities;
+    `external` agents default to `status` only, so the Controller cannot kill or restart
+    a customer engine without explicit authorization. ScaleP2D filters candidates by the
+    Prefill targets' STOP capability and pre-checks the whole kill plan before the first
+    stop; `terminate_instance_for_recovery` skips nodes without STOP.
+- Legacy `POST /controller/reregister` (`ReregisterMsg`) remains for rolling compatibility
+  and keeps the old response shape; it does not use the adoption response contract.
+
 ### State Machine (5 states × 6 events = 19 transitions)
 
 **States:** `INITIAL` → `ACTIVE` → `INACTIVE` / `PAUSED` → `DELETED`
@@ -252,7 +296,7 @@ The execution deadline spans apply through commit; `mutation_started` is set imm
 | File | Role |
 |------|------|
 | `motor/controller/core/instance_manager.py` | Instance lifecycle, state machine, heartbeat management, ETCD persistence |
-| `motor/controller/core/instance_assembler.py` | Instance / deployment spec assembly |
+| `motor/controller/core/instance_assembler.py` | Registration, adoption, instance assembly and ETCD persistence for the assembler |
 | `motor/controller/core/observer.py` | `Observer` ABC + `ObserverEvent` enum |
 | `motor/controller/core/event_pusher.py` | Pushes instance events to Coordinator via HTTP; Coordinator heartbeat detection + periodic SET sync. `INSTANCE_REMOVED` of a superseded (smaller) instance id does not send DEL when a newer READY instance already occupies the same `job_name`. |
 | `motor/controller/core/recovery_service.py` | Instance recovery orchestration |
@@ -278,7 +322,7 @@ The execution deadline spans apply through commit; `mutation_started` is set imm
 | `motor/controller/fault_tolerance/k8s/configmap_parser.py` | Parses Ascend Device Plugin ConfigMap |
 | `motor/controller/api_client/coordinator_api_client.py` | HTTP client for Coordinator APIs |
 | `motor/controller/api_client/node_manager_api_client.py` | HTTP client for NodeManager APIs. `/node-manager/stop` returns `NodeManagerStopStatus`: timeout/connection refused is UNREACHABLE (already exiting); other errors are FAILED. |
-| `motor/controller/api_server/controller_api.py` | Main Controller HTTP API + observability API (both TLS-capable via `mgmt_tls_config` / `observability_tls_config`) |
+| `motor/controller/api_server/controller_api.py` | Main Controller HTTP API + observability API (both TLS-capable via `mgmt_tls_config` / `observability_tls_config`); `/controller/adopt_instance` returns the adoption response (instance/endpoint ids + assembly progress) |
 | `motor/controller/controller.py` | `Controller(Application)`: module orchestration, standalone / master-standby modes, fault-tolerance dynamic toggle, daemon loop |
 | `motor/controller/main.py` | Thin wrapper: config load → port setup → `Controller(config).run()` |
 | `motor/controller/observability/` | Non-HTTP alarm/inventory facade (`Observability` 86, `AlarmStore` 131, `InventoryCollector` 291) |
@@ -321,6 +365,7 @@ Key points (MindCluster 26.0.0):
 ```bash
 # Individual components
 bash tests/run_tests.sh tests/controller/core/test_event_pusher.py
+bash tests/run_tests.sh tests/common/resources/test_agent_capability.py
 bash tests/run_tests.sh tests/controller/fault_tolerance/test_fault_manager.py
 
 # Integration (observer pattern, state machine, heartbeat)

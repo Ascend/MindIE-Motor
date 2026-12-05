@@ -11,11 +11,11 @@ Kubernetes中，组件内部访问使用Pod IP或Service地址；对外访问使
 
 |源设备|源IP地址|源端口|目的设备|目的IP地址|目的端口（侦听）|协议|端口说明|侦听端口是否可更改|认证方式|加密方式|所属平面|版本|特殊场景|备注|
 |--|--|--|--|--|--|--|--|--|--|--|--|--|--|--|
-|NodeManager|所在Pod IP|系统分配|Controller|Controller服务地址|默认1026|TCP|HTTP：实例注册、重注册、心跳及故障上报|是|默认无；可选TLS服务端证书校验|默认无；可选TLS|管理面|MindIE Motor 3.2.0|由Controller管理实例的部署|Controller端口配置：`api_config.controller_api_port`|
+|NodeManager|所在Pod IP|系统分配|Controller|Controller服务地址|默认1026|TCP|HTTP：实例注册、重注册/三方纳管、心跳及故障上报|是|默认无；可选TLS服务端证书校验|默认无；可选TLS|管理面|MindIE Motor 3.2.0|由Controller管理实例的部署；三方 agent 使用 `/controller/adopt_instance`|Controller端口配置：`api_config.controller_api_port`|
 |Coordinator|所在Pod IP|系统分配|Controller|Controller服务地址|默认1026|TCP|HTTP：告警等信息上报|是|默认无；可选TLS服务端证书校验|默认无；可选TLS|管理面|MindIE Motor 3.2.0|由Controller管理实例的部署|Controller端口配置：`api_config.controller_api_port`|
 |Controller|所在Pod IP|系统分配|Coordinator管理API|Coordinator服务地址|默认1026|TCP|HTTP：实例变更推送、状态探活及管理请求|是|默认无；部分敏感接口可选管理API Key；可选TLS服务端证书校验|默认无；可选TLS|管理面|MindIE Motor 3.2.0|由Controller管理实例的部署|Coordinator管理端口配置：`api_config.coordinator_api_mgmt_port`|
 |Controller|所在Pod IP|系统分配|Coordinator观测API|Coordinator服务地址|默认1027|TCP|HTTP：读取`/metrics`指标|是|`/metrics`不校验API Key；可选TLS服务端证书校验|默认无；可选TLS|观测面|MindIE Motor 3.2.0|由Controller管理实例的部署|Coordinator观测端口配置：`api_config.coordinator_obs_port`|
-|Controller|所在Pod IP|系统分配|NodeManager管理API|NodeManager Pod IP|默认1026|TCP|HTTP：引擎启动、停止、状态查询及故障恢复指令|是|默认无；可选TLS服务端证书校验|默认无；可选TLS|管理面|MindIE Motor 3.2.0|由Controller管理实例的部署|NodeManager端口配置：`api_config.node_manager_port`|
+|Controller|所在Pod IP|系统分配|NodeManager管理API|NodeManager Pod IP|默认1026|TCP|HTTP：引擎启动、停止、状态查询及故障恢复指令（三方 agent 按 `agent_capabilities` 声明的能力执行）|是|默认无；可选TLS服务端证书校验|默认无；可选TLS|管理面|MindIE Motor 3.2.0|由Controller管理实例的部署|NodeManager端口配置：`api_config.node_manager_port`|
 |Coordinator、Controller|所在Pod IP|系统分配|ETCD|ETCD服务地址|默认2379|TCP|客户端连接：主备选举、租约及持久化状态|是|取决于ETCD及客户端证书配置|默认无；可选TLS|管理面|MindIE Motor 3.2.0|Controller/Coordinator启用主备或状态持久化时|ETCD端口配置：`etcd_config.etcd_port`；TLS配置：`etcd_tls_config`|
 |Coordinator|所在Pod IP|系统分配|原生vLLM/SGLang引擎|引擎Pod IP|实例上报的业务端口|TCP|HTTP/HTTPS：P、D或U实例推理、模型查询及`/metrics`采集|是|由原生引擎配置决定|默认无；按引擎配置可选TLS|数据面|MindIE Motor 3.2.0|vLLM/SGLang推理服务（PD分离或混部）|同Pod内端点序号从0开始，初始端口为`base_port + 2 × 序号`，默认`base_port=10000`；启用端口自动分配时可能调整，以实例注册信息为准|
 |NodeManager|所在Pod IP|系统分配|本Pod原生引擎|引擎Pod IP|实例业务端口|TCP|HTTP/HTTPS：健康检查、虚拟推理、容量压力指标查询及原生故障恢复接口，与推理共用业务端口|是|由原生引擎配置决定|默认无；按引擎配置可选TLS|内部接口|MindIE Motor 3.2.0|引擎由NodeManager管理时|健康、指标和故障恢复接口共用引擎业务端口，不另设管理端口|

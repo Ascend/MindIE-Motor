@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from motor.common.alarm.enums import Category, Cleared
 from motor.common.alarm.precision_issue_alarm import PRECISION_ISSUE_ALARM_ID, PrecisionIssueAlarm
 from motor.common.alarm.record import Record
@@ -46,6 +48,30 @@ def test_recovery_separates_then_stops_node_managers(mock_im_cls, mock_nm) -> No
     assert terminate_instance_for_recovery(7, "probe failed") is True
     im.separate_instance.assert_called_once_with(7)
     mock_nm.stop.assert_called_once_with(nm)
+
+
+@pytest.mark.parametrize("capable_count", [0, 1])
+@patch("motor.controller.core.recovery_service.NodeManagerApiClient")
+@patch("motor.controller.core.recovery_service.InstanceManager")
+def test_recovery_skips_nodes_without_stop_capability(mock_im_cls, mock_nm, capable_count) -> None:
+    """Only agents that explicitly declared stop receive the recovery stop call."""
+    im = MagicMock()
+    mock_im_cls.return_value = im
+    instance = MagicMock()
+    im.get_instance.return_value = instance
+    status_only = MagicMock()
+    status_only.supports.return_value = False
+    capable = MagicMock()
+    capable.supports.return_value = True
+    instance.get_node_managers.return_value = [status_only] + [capable] * capable_count
+    mock_nm.stop.return_value = True
+
+    assert terminate_instance_for_recovery(8, "manual") is False
+    im.separate_instance.assert_called_once_with(8)
+    if capable_count:
+        mock_nm.stop.assert_called_once_with(capable)
+    else:
+        mock_nm.stop.assert_not_called()
 
 
 @patch("motor.controller.core.recovery_service.CoordinatorApiClient")

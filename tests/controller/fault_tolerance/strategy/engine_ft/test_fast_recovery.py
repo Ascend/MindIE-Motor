@@ -25,6 +25,17 @@ from motor.controller.fault_tolerance.strategy.engine_ft.fast_recovery import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_ft_runtime_store():
+    """Keep each recovery case independent from the process-global FT runtime store."""
+    from motor.controller.fault_tolerance.engine_recovery.runtime import get_ft_runtime_store
+
+    store = get_ft_runtime_store()
+    store.clear()
+    yield
+    store.clear()
+
+
 def _proxy_query(query):
     def read(node, endpoint_ids, timeout):
         payload = query(node)

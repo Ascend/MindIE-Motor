@@ -10,6 +10,7 @@
 """Stop every NodeManager of an instance so the whole instance exits together."""
 
 from motor.common.logger import get_logger
+from motor.common.resources import AgentCapability
 from motor.controller.api_client.node_manager_api_client import NodeManagerApiClient, NodeManagerStopStatus
 from motor.controller.core.instance_manager import InstanceManager
 from motor.controller.fault_tolerance.engine_recovery.contracts import RecoveryAdvice
@@ -36,6 +37,12 @@ class NmSuicideStrategy(StrategyBase):
             if instance is None:
                 logger.error(
                     "NmSuicide aborted: instance not found. instance_id=%d",
+                    instance_id,
+                )
+                return
+            if not instance.supports_capability(AgentCapability.STOP):
+                logger.warning(
+                    "NmSuicide skipped: instance %d agent does not support stop",
                     instance_id,
                 )
                 return

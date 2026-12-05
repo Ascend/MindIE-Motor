@@ -278,3 +278,20 @@ def test_native_relaunch_waits_for_strict_readiness_without_coordinator_dependen
     publish.assert_not_called()
     assert all(not call.kwargs.get("relaxed") for call in client.query_status.call_args_list)
     assert any(0 < call.kwargs.get("timeout", 5) <= 0.02 for call in client.query_status.call_args_list)
+
+
+def test_execute_skips_when_agent_lacks_engine_restart(nm_a):
+    """A third-party agent without engine_restart must not receive a relaunch."""
+    instance = _make_instance([nm_a])
+    instance.supports_capability.return_value = False
+    store = get_ft_runtime_store()
+    store.clear()
+    try:
+        with _apply_patch() as (mock_im_cls, mock_client):
+            mock_im_cls.return_value.get_instance.return_value = instance
+            strategy = _new_strategy()
+            strategy.execute(1)
+
+        mock_client.restart_engine.assert_not_called()
+    finally:
+        store.clear()

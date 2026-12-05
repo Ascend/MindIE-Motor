@@ -1526,6 +1526,7 @@ def test_process_instance_strategy_with_unhealthy_instance(
         mock_instance.id = 1
         mock_instance.get_node_managers.return_value = []
         mock_im.get_instance.return_value = mock_instance
+        mock_im.find_instance.return_value = mock_instance
         manager.config.fault_tolerance_config.enable_scale_p2d = True
 
         with patch(

@@ -91,3 +91,18 @@ def test_execute_marks_failed_when_stop_is_rejected():
 
     assert strategy.is_finished()
     assert strategy.is_failed()
+
+
+def test_execute_skips_when_agent_lacks_stop():
+    """A third-party agent without stop must never receive the suicide instruction."""
+    inst = _instance()
+    inst.supports_capability.return_value = False
+    with (
+        patch("motor.controller.fault_tolerance.strategy.nm_suicide.InstanceManager") as mock_im_cls,
+        patch("motor.controller.fault_tolerance.strategy.nm_suicide.NodeManagerApiClient") as mock_client,
+    ):
+        mock_im_cls.return_value.get_instance.return_value = inst
+        mock_im_cls.return_value.get_instance_by_job_name.return_value = inst
+        NmSuicideStrategy().execute(1)
+
+    mock_client.stop_status.assert_not_called()

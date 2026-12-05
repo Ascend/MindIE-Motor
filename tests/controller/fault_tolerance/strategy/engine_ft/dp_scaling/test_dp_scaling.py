@@ -645,6 +645,7 @@ def test_problem_pod_recovery_preserves_original_survivor_ranks(dead):
         patch.object(strategy, "_auto_scale_up", return_value=True) as scale_up,
         patch.object(strategy, "execute") as execute,
     ):
+        stop_pods.return_value = []
         if 0 not in dead:
             get_ft_runtime_store().transition(7, phase=FtPhase.SCALED_DOWN_RUNNING, dead_committed=sorted(dead))
         ok = strategy.run_problem_pod_recover(
@@ -695,6 +696,7 @@ def test_recycle_empty_shells_scale_up_releases_strategy_slot(success):
         patch.object(strategy, "_wait_survivors_healthy_before_recycle", return_value=True) as wait_healthy,
         patch.object(strategy, "_auto_scale_up", return_value=success) as scale_up,
     ):
+        stop_pods.return_value = []
         ok = strategy.run_scale_up_recovery(
             9,
             list(range(16)),
@@ -712,6 +714,44 @@ def test_recycle_empty_shells_scale_up_releases_strategy_slot(success):
     assert strategy.is_failed() is not success
     if not success:
         assert store.get(9)["last_error"] == "DP scale-up failed"
+
+
+def test_recycle_aborts_when_a_pod_cannot_be_stopped():
+    """Do not hand a still-running Pod to MindCluster for recycling."""
+    instance = _scale_up_instance(8)
+    strategy = DpScaleDownStrategy()
+    strategy.bind_config(SimpleNamespace(fault_tolerance_config=_config()))
+    store = get_ft_runtime_store()
+    store.clear()
+    store.get_or_create(9)
+
+    with (
+        patch(
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy._get_instance",
+            return_value=instance,
+        ),
+        patch(
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.TopologyResolver.recyclable_pods",
+            return_value=["192.0.2.2"],
+        ),
+        patch(
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.PodLifecycle.stop_recyclable_pods",
+            return_value=["192.0.2.2"],
+        ),
+        patch.object(strategy, "_wait_survivors_healthy_before_recycle", return_value=True),
+        patch.object(strategy, "_auto_scale_up") as scale_up,
+    ):
+        ok = strategy.run_scale_up_recovery(
+            9,
+            list(range(16)),
+            set(range(8, 16)),
+            _config(),
+            set(range(8)),
+        )
+
+    assert ok is False
+    scale_up.assert_not_called()
+    assert store.get(9)["last_error"].startswith("failed to stop recyclable pods")
 
 
 def test_empty_shell_ports_follow_endpoint_business_and_bootstrap_ports():
@@ -1034,3 +1074,14 @@ def test_preparation_stays_waiting_until_apply_without_deciding_bounce():
     assert phases[: phases.index(FtPhase.SCALING_DOWN)]
     assert set(phases[: phases.index(FtPhase.SCALING_DOWN)]) == {FtPhase.WAITING_ENGINE_FAULT}
     result.apply.assert_called_once()
+
+
+def test_gate_rejects_agent_without_engine_ft():
+    """The agent must implement the FT callback before DP scale-down is allowed."""
+    instance = _instance(_endpoints())
+    instance.supports_capability.return_value = False
+
+    gate = DpScaleDownStrategy._gate(_config(), instance)
+
+    assert gate.allowed is False
+    assert "AGENT_FT_UNSUPPORTED" in gate.reason_codes

@@ -14,15 +14,22 @@ from typing import Any
 from pydantic import BaseModel, Field, model_validator
 
 from motor.common.resources import (
-    InsStatus,
-    RegisterMsg,
-    StartCmdMsg,
-    ReregisterMsg,
-    Instance,
-    Endpoint,
+    AgentCapability,
+    AdoptEndpointResult,
+    AdoptInstanceMsg,
+    AdoptInstanceResponse,
     DeviceInfo,
+    Endpoint,
+    EndpointStatus,
+    EXTERNAL_AGENT_CAPABILITIES,
+    InsStatus,
+    Instance,
     PDRole,
+    RegisterMsg,
+    ReregisterMsg,
+    StartCmdMsg,
 )
+from motor.common.resources.instance import FtCapabilitySnapshot
 from motor.common.etcd.etcd_client import EtcdClient
 from motor.common.etcd.persistent_state import PersistentState
 from motor.common.utils.singleton import ThreadSafeSingleton
@@ -42,6 +49,23 @@ class RegisterStatus(str, Enum):
     ASSEMBLED = "ASSEMBLED"
 
 
+class AdoptRejected(Exception):
+    """Adoption refused with a machine-readable reason and HTTP status."""
+
+    def __init__(self, reason: str, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.message = message
+        self.status_code = status_code
+
+
+class AdoptConflict(AdoptRejected):
+    """Adoption conflicts with existing instance identity or topology."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(reason, message, status_code=409)
+
+
 class AssembleInstanceMetadata(BaseModel):
     """
     Metadata for instance assembly process.
@@ -51,7 +75,8 @@ class AssembleInstanceMetadata(BaseModel):
     register_status: RegisterStatus = Field(default=RegisterStatus.NOT_REGISTERED, description="Registration status")
     start_command_send_times: int = Field(default=0, description="Number of times start command was sent")
     register_timestamp: float = Field(default=0.0, description="Registration timestamp")
-    is_reregister: bool = Field(default=False, description="Whether this is a re-registration")
+    last_seen_timestamp: float = Field(default=0.0, description="Last idempotent adopt/heartbeat-free contact")
+    is_reregister: bool = Field(default=False, description="Whether this is a re-registration or adoption")
     nnodes: int = Field(default=1, description="Expected PCP cross-node count")
     snapshot_dp_master_ip: str | None = Field(
         default=None,
@@ -316,6 +341,7 @@ class InstanceAssembler(ThreadSafeSingleton):
                     ft_capability=msg.ft_capability,
                     id=self.ins_id_cnt,
                     role=msg.role,
+                    nnodes=msg.nnodes,
                     parallel_config=msg.parallel_config,
                     enable_multi_endpoints=msg.enable_multi_endpoints,
                 )
@@ -329,6 +355,13 @@ class InstanceAssembler(ThreadSafeSingleton):
                 logger.info("New instance %s(id:%d) created and added.", msg.job_name, instance.id)
             elif status == RegisterStatus.ASSEMBLING:
                 metadata = self.instances[msg.job_name]
+                if metadata.instance.has_external_agent():
+                    logger.warning(
+                        "Instance %s is being assembled by an external launcher, rejecting register from %s",
+                        msg.job_name,
+                        msg.pod_ip,
+                    )
+                    return -1
                 if metadata.is_reregister:
                     logger.warning(
                         "Instance %s is being assembled via reregister, rejecting register from %s",
@@ -438,6 +471,7 @@ class InstanceAssembler(ThreadSafeSingleton):
                     ft_capability=msg.ft_capability,
                     id=msg.instance_id,
                     role=msg.role,
+                    nnodes=msg.nnodes,
                     parallel_config=msg.parallel_config,
                     enable_multi_endpoints=msg.enable_multi_endpoints,
                 )
@@ -448,6 +482,13 @@ class InstanceAssembler(ThreadSafeSingleton):
                 logger.info("New instance %s(id:%d) created and added by re-registration.", msg.job_name, instance.id)
             elif status == RegisterStatus.ASSEMBLING:
                 metadata = self.instances[msg.job_name]
+                if metadata.instance.has_external_agent():
+                    logger.warning(
+                        "Instance %s is being assembled by an external launcher, rejecting reregister from %s",
+                        msg.job_name,
+                        msg.pod_ip,
+                    )
+                    return -1
                 if not metadata.is_reregister:
                     logger.warning(
                         "Instance %s is being assembled via register, rejecting reregister from %s",
@@ -500,10 +541,545 @@ class InstanceAssembler(ThreadSafeSingleton):
 
         return 0
 
+    def adopt(self, msg: AdoptInstanceMsg) -> AdoptInstanceResponse:
+        """Adopt an already-running instance for Controller RAS management.
+
+        The Controller never sends a StartCmd on this path. Adoption is
+        idempotent: re-sending the same node registration returns
+        ``already_managed``; a different identity or topology is rejected with
+        an ``AdoptConflict``. Endpoint ids omitted by the client are allocated
+        here and returned so the agent can use them in heartbeats.
+        """
+        ft_capability = msg.ft_capability or FtCapabilitySnapshot()
+        capabilities = self._resolve_agent_capabilities(msg)
+        with self.lock:
+            existing = InstanceManager().get_instance_by_job_name(msg.job_name)
+            if existing is not None and existing.status == InsStatus.DELETED:
+                InstanceManager().del_instance(existing.id)
+                existing = None
+            if existing is not None:
+                response = self._adopt_into_managed_instance(existing, msg, ft_capability, capabilities)
+            else:
+                metadata = self.instances.get(msg.job_name)
+                if metadata is not None:
+                    response = self._adopt_into_assembling_instance(metadata, msg, ft_capability, capabilities)
+                else:
+                    response = self._adopt_new_instance(msg, ft_capability, capabilities)
+        # persist_data() acquires self.lock, so it must run after the block above.
+        self._persist_if_enabled()
+        return response
+
+    def _adopt_into_managed_instance(
+        self,
+        instance: Instance,
+        msg: AdoptInstanceMsg,
+        ft_capability: FtCapabilitySnapshot,
+        capabilities: list[AgentCapability],
+    ) -> AdoptInstanceResponse:
+        if instance.has_native_agent():
+            raise AdoptConflict(
+                "instance_origin_conflict",
+                f"instance {msg.job_name} was created by native registration and cannot be adopted",
+            )
+        if msg.instance_id is not None and msg.instance_id != instance.id:
+            raise AdoptConflict(
+                "instance_id_conflict",
+                f"instance_id {msg.instance_id} does not match managed instance {instance.id}",
+            )
+        self._validate_same_instance_fields(instance, msg, ft_capability)
+
+        stale_pod_ips = self._stale_adopted_pod_ips(instance, msg) if instance.status != InsStatus.ACTIVE else set()
+        endpoints = self._prepare_adopt_endpoints(instance, msg, excluded_pod_ips=stale_pod_ips)
+        replace_endpoints = True
+        response_endpoints = endpoints
+        if instance.status == InsStatus.ACTIVE:
+            if not instance.has_node_mgr(msg.pod_ip):
+                raise AdoptConflict(
+                    "topology_mismatch",
+                    f"cannot add pod {msg.pod_ip} to an ACTIVE instance; re-adopt after it is stopped",
+                )
+            existing_endpoints = dict(instance.get_endpoints(msg.pod_ip))
+            if not self._same_endpoint_topology(existing_endpoints, endpoints):
+                raise AdoptConflict(
+                    "topology_mismatch",
+                    f"pod {msg.pod_ip} endpoints changed for ACTIVE instance {instance.job_name}",
+                )
+            # Idempotent replay: keep the live Endpoint objects so status,
+            # heartbeat timestamps and workload are not reset to bootstrap values.
+            replace_endpoints = False
+            response_endpoints = existing_endpoints
+        self._commit_node_registration(
+            instance,
+            msg,
+            capabilities,
+            endpoints,
+            replace_endpoints=replace_endpoints,
+        )
+        self._remove_stale_pods(instance, stale_pod_ips)
+        logger.info(
+            "Adopted node %s into managed instance %s(id:%d), state=%s",
+            msg.pod_ip,
+            instance.job_name,
+            instance.id,
+            instance.status.value,
+        )
+        return self._adopt_response(
+            instance,
+            msg,
+            response_endpoints,
+            self._managed_state(instance),
+            already_managed=True,
+        )
+
+    def _adopt_into_assembling_instance(
+        self,
+        metadata: AssembleInstanceMetadata,
+        msg: AdoptInstanceMsg,
+        ft_capability: FtCapabilitySnapshot,
+        capabilities: list[AgentCapability],
+    ) -> AdoptInstanceResponse:
+        instance = metadata.instance
+        if not metadata.is_reregister:
+            raise AdoptConflict(
+                "job_name_conflict",
+                f"instance {msg.job_name} is being assembled by native registration",
+            )
+        if instance.has_native_agent():
+            raise AdoptConflict(
+                "instance_origin_conflict",
+                f"instance {msg.job_name} is being assembled by native registration",
+            )
+        if msg.instance_id is not None and msg.instance_id != instance.id:
+            raise AdoptConflict(
+                "instance_id_conflict",
+                f"instance_id {msg.instance_id} does not match assembling instance {instance.id}",
+            )
+        if metadata.nnodes != msg.nnodes:
+            raise AdoptConflict(
+                "topology_mismatch",
+                f"nnodes {msg.nnodes} does not match assembling instance nnodes {metadata.nnodes}",
+            )
+        self._validate_same_instance_fields(instance, msg, ft_capability)
+
+        stale_pod_ips = self._stale_adopted_pod_ips(instance, msg)
+        endpoints = self._prepare_adopt_endpoints(instance, msg, excluded_pod_ips=stale_pod_ips)
+        self._commit_node_registration(instance, msg, capabilities, endpoints)
+        self._remove_stale_pods(instance, stale_pod_ips)
+        metadata.last_seen_timestamp = time.time()
+        with self.work_condition:
+            self.work_condition.notify_all()
+        logger.info(
+            "Adopted node %s into assembling instance %s(id:%d), endpoints=%d/%d",
+            msg.pod_ip,
+            instance.job_name,
+            instance.id,
+            instance.get_endpoints_num(),
+            instance.get_expected_endpoint_count(),
+        )
+        return self._adopt_response(instance, msg, endpoints, "assembling", already_managed=False)
+
+    def _adopt_new_instance(
+        self,
+        msg: AdoptInstanceMsg,
+        ft_capability: FtCapabilitySnapshot,
+        capabilities: list[AgentCapability],
+    ) -> AdoptInstanceResponse:
+        instance_id = msg.instance_id if msg.instance_id is not None else self._allocate_instance_id()
+        self._validate_instance_id_available(instance_id, msg.job_name)
+        instance = Instance(
+            job_name=msg.job_name,
+            model_name=msg.model_name,
+            engine_type=msg.engine_type,
+            dispatch_capabilities=list(msg.dispatch_capabilities),
+            ft_capability=ft_capability,
+            id=instance_id,
+            role=msg.role,
+            nnodes=msg.nnodes,
+            parallel_config=msg.parallel_config,
+            enable_multi_endpoints=msg.enable_multi_endpoints,
+        )
+        endpoints = self._prepare_adopt_endpoints(instance, msg)
+        metadata = AssembleInstanceMetadata(
+            instance=instance,
+            register_timestamp=time.time(),
+            last_seen_timestamp=time.time(),
+            is_reregister=True,
+            nnodes=msg.nnodes,
+        )
+        self.instances[msg.job_name] = metadata
+        self.ins_id_cnt = max(self.ins_id_cnt, instance_id + 1)
+        self._commit_node_registration(instance, msg, capabilities, endpoints)
+        with self.work_condition:
+            self.work_condition.notify_all()
+        logger.info(
+            "New instance %s(id:%d) adopted from node %s, endpoints=%d/%d",
+            instance.job_name,
+            instance.id,
+            msg.pod_ip,
+            instance.get_endpoints_num(),
+            instance.get_expected_endpoint_count(),
+        )
+        return self._adopt_response(instance, msg, endpoints, "assembling", already_managed=False)
+
+    @staticmethod
+    def _resolve_agent_capabilities(msg: AdoptInstanceMsg) -> list[AgentCapability]:
+        if msg.agent_capabilities is not None:
+            return list(msg.agent_capabilities)
+        return sorted(EXTERNAL_AGENT_CAPABILITIES, key=lambda item: item.value)
+
+    @staticmethod
+    def _validate_same_instance_fields(
+        instance: Instance,
+        msg: AdoptInstanceMsg,
+        ft_capability: FtCapabilitySnapshot,
+    ) -> None:
+        mismatches = []
+        if instance.model_name != msg.model_name:
+            mismatches.append("model_name")
+        if (instance.engine_type or "vllm").strip().lower() != msg.engine_type:
+            mismatches.append("engine_type")
+        if instance.role != msg.role:
+            mismatches.append("role")
+        if sorted(set(instance.dispatch_capabilities)) != sorted(set(msg.dispatch_capabilities)):
+            mismatches.append("dispatch_capabilities")
+        # An omitted ft_capability is an idempotent replay, not a topology change:
+        # keep the capability snapshot learned at the first adoption.
+        if msg.ft_capability is not None and instance.ft_capability != ft_capability:
+            mismatches.append("ft_capability")
+        if instance.parallel_config != msg.parallel_config:
+            mismatches.append("parallel_config")
+        if instance.enable_multi_endpoints != msg.enable_multi_endpoints:
+            mismatches.append("enable_multi_endpoints")
+        if instance.nnodes != msg.nnodes:
+            mismatches.append("nnodes")
+        if mismatches:
+            raise AdoptConflict(
+                "topology_mismatch",
+                f"instance {msg.job_name} fields differ from the first adoption: {', '.join(mismatches)}",
+            )
+
+    def _allocate_instance_id(self) -> int:
+        candidate = max(1, self.ins_id_cnt)
+        assembler_ids = {metadata.instance.id for metadata in self.instances.values()}
+        while InstanceManager().find_instance(candidate) is not None or candidate in assembler_ids:
+            candidate += 1
+        self.ins_id_cnt = candidate + 1
+        return candidate
+
+    def _validate_instance_id_available(self, instance_id: int, job_name: str) -> None:
+        existing = InstanceManager().find_instance(instance_id)
+        if existing is not None and existing.job_name != job_name:
+            raise AdoptConflict(
+                "instance_id_conflict",
+                f"instance_id {instance_id} already belongs to job {existing.job_name}",
+            )
+        for metadata in self.instances.values():
+            if metadata.instance.id == instance_id and metadata.instance.job_name != job_name:
+                raise AdoptConflict(
+                    "instance_id_conflict",
+                    f"instance_id {instance_id} is being assembled for job {metadata.instance.job_name}",
+                )
+
+    def _prepare_adopt_endpoints(
+        self,
+        instance: Instance,
+        msg: AdoptInstanceMsg,
+        excluded_pod_ips: set[str] | None = None,
+    ) -> dict[int, Endpoint]:
+        if instance.enable_multi_endpoints and msg.nnodes <= 1 and instance.parallel_config is not None:
+            expected = instance.parallel_config.dp_size
+            occupied = instance.get_endpoint_ids(exclude_pod_ip=msg.pod_ip)
+            for pod_ip in excluded_pod_ips or ():
+                occupied -= {endpoint.id for endpoint in instance.get_endpoints(pod_ip).values()}
+            if len(occupied) + len(msg.endpoints) > expected:
+                raise AdoptRejected(
+                    "invalid_topology",
+                    f"adopting {len(msg.endpoints)} endpoints would exceed dp_size {expected} "
+                    f"for instance {msg.job_name}",
+                )
+        endpoint_ids = self._resolve_endpoint_ids(instance, msg, excluded_pod_ips=excluded_pod_ips)
+        previous = {endpoint.id: endpoint for endpoint in instance.get_endpoints(msg.pod_ip).values()}
+        return self._build_adopt_endpoints(msg, endpoint_ids, previous)
+
+    def _resolve_endpoint_ids(
+        self,
+        instance: Instance,
+        msg: AdoptInstanceMsg,
+        excluded_pod_ips: set[str] | None = None,
+    ) -> list[int]:
+        if not instance.enable_multi_endpoints:
+            # Single-endpoint mode uses id 0 per Pod as the local entry point
+            # (Instance.get_all_endpoints() exposes exactly that id), so ids are
+            # not globally unique across Pods.
+            return [0 for _ in msg.endpoints]
+        previous_ids = {
+            (endpoint.ip, endpoint.business_port): endpoint.id
+            for endpoint in instance.get_endpoints(msg.pod_ip).values()
+        }
+        used_ids = instance.get_endpoint_ids(exclude_pod_ip=msg.pod_ip)
+        for pod_ip in excluded_pod_ips or ():
+            used_ids -= {endpoint.id for endpoint in instance.get_endpoints(pod_ip).values()}
+        assigned: list[int | None] = []
+
+        for spec in msg.endpoints:
+            if spec.id is None:
+                assigned.append(None)
+                continue
+            if spec.id in used_ids:
+                raise AdoptConflict(
+                    "endpoint_id_conflict",
+                    f"endpoint id {spec.id} is already used by another pod of instance {msg.job_name}",
+                )
+            used_ids.add(spec.id)
+            assigned.append(spec.id)
+
+        next_id = max(used_ids) + 1 if used_ids else 0
+        for index, spec in enumerate(msg.endpoints):
+            if assigned[index] is not None:
+                continue
+            reused = previous_ids.get((spec.ip or msg.pod_ip, spec.business_port))
+            if reused is not None and reused not in used_ids:
+                assigned[index] = reused
+                used_ids.add(reused)
+                continue
+            while next_id in used_ids:
+                next_id += 1
+            assigned[index] = next_id
+            used_ids.add(next_id)
+            next_id += 1
+        return [int(endpoint_id) for endpoint_id in assigned]
+
+    @staticmethod
+    def _build_adopt_endpoints(
+        msg: AdoptInstanceMsg,
+        endpoint_ids: list[int],
+        previous: dict[int, Endpoint] | None = None,
+    ) -> dict[int, Endpoint]:
+        previous = previous or {}
+        endpoint_count = len(msg.endpoints)
+        local_world_size = msg.parallel_config.local_world_size or 1
+        if msg.device_num > 0:
+            if msg.device_num % endpoint_count != 0:
+                raise AdoptRejected(
+                    "invalid_topology",
+                    f"device_num {msg.device_num} is not divisible by {endpoint_count} endpoints",
+                )
+            devices_per_endpoint = msg.device_num // endpoint_count
+            if local_world_size > 0 and devices_per_endpoint != local_world_size:
+                raise AdoptRejected(
+                    "invalid_topology",
+                    f"devices per endpoint {devices_per_endpoint} does not match local_world_size {local_world_size}",
+                )
+        else:
+            devices_per_endpoint = local_world_size
+        if devices_per_endpoint <= 0:
+            raise AdoptRejected("invalid_topology", "devices per endpoint must be greater than zero")
+
+        endpoints: dict[int, Endpoint] = {}
+        seen_device_ids: set[str] = set()
+        for index, spec in enumerate(msg.endpoints):
+            endpoint_id = endpoint_ids[index]
+            existing = previous.get(endpoint_id)
+            device_infos: list[DeviceInfo] = []
+            if spec.device_infos is None and msg.device_num <= 0 and existing is not None:
+                # A minimal re-adoption keeps the device ownership learned at the
+                # previous registration instead of synthesizing a new mapping.
+                device_infos = list(existing.device_infos)
+                seen_device_ids.update(device.device_id for device in device_infos)
+            elif spec.device_infos is None:
+                for offset in range(devices_per_endpoint):
+                    device_id = str(index * devices_per_endpoint + offset)
+                    if device_id in seen_device_ids:
+                        raise AdoptRejected("invalid_device_info", f"duplicate device_id {device_id} on node")
+                    seen_device_ids.add(device_id)
+                    device_infos.append(
+                        DeviceInfo(
+                            device_id=device_id,
+                            rank_id=str(endpoint_id * devices_per_endpoint + offset),
+                        )
+                    )
+            else:
+                if len(spec.device_infos) != devices_per_endpoint:
+                    raise AdoptRejected(
+                        "invalid_device_info",
+                        f"endpoint {endpoint_id} has {len(spec.device_infos)} device_infos, "
+                        f"expected {devices_per_endpoint}",
+                    )
+                for offset, device in enumerate(spec.device_infos):
+                    raw_device_id = str(device.device_id)
+                    if not raw_device_id.isdigit():
+                        raise AdoptRejected(
+                            "invalid_device_info",
+                            f"device_id {raw_device_id!r} is not a nonnegative int",
+                        )
+                    device_id = str(int(raw_device_id))
+                    if device_id in seen_device_ids:
+                        raise AdoptRejected("invalid_device_info", f"duplicate device_id {device_id} on node")
+                    seen_device_ids.add(device_id)
+                    device_infos.append(
+                        DeviceInfo(
+                            device_id=device_id,
+                            rank_id=str(endpoint_id * devices_per_endpoint + offset),
+                        )
+                    )
+
+            bootstrap_port = spec.bootstrap_port
+            if bootstrap_port is None and existing is not None:
+                bootstrap_port = existing.bootstrap_port
+            kv_events_port = spec.kv_events_port
+            if kv_events_port is None and existing is not None:
+                kv_events_port = existing.kv_events_port
+            kv_replay_port = spec.kv_replay_port
+            if kv_replay_port is None and existing is not None:
+                kv_replay_port = existing.kv_replay_port
+
+            # Headless is derived from PCP topology only. A single-endpoint or
+            # single-node instance always exposes a routable endpoint.
+            headless = msg.enable_multi_endpoints and msg.nnodes > 1 and msg.node_rank != 0
+            endpoints[endpoint_id] = Endpoint(
+                id=endpoint_id,
+                ip=spec.ip or msg.pod_ip,
+                business_port=spec.business_port,
+                bootstrap_port=bootstrap_port,
+                kv_events_port=kv_events_port,
+                kv_replay_port=kv_replay_port,
+                device_infos=device_infos,
+                headless=headless,
+                status=EndpointStatus.INITIAL,
+            )
+        return endpoints
+
+    @staticmethod
+    def _same_endpoint_topology(previous: dict[int, Endpoint], current: dict[int, Endpoint]) -> bool:
+        """Compare immutable endpoint topology while ignoring runtime state."""
+
+        def topology(endpoint: Endpoint) -> tuple:
+            return (
+                endpoint.id,
+                endpoint.ip,
+                endpoint.business_port,
+                endpoint.bootstrap_port,
+                endpoint.kv_events_port,
+                endpoint.kv_replay_port,
+                endpoint.headless,
+                tuple((device.device_id, device.rank_id) for device in endpoint.device_infos),
+            )
+
+        if set(previous) != set(current):
+            return False
+        return all(topology(previous[endpoint_id]) == topology(current[endpoint_id]) for endpoint_id in previous)
+
+    @staticmethod
+    def _stale_adopted_pod_ips(instance: Instance, msg: AdoptInstanceMsg) -> set[str]:
+        """Find pods whose endpoint ranks are taken over by this re-adoption.
+
+        A replacement pod normally reports the same global endpoint ids as the
+        pod it replaces. Endpoint ids are unique across an instance, so an
+        overlap identifies the stale pod without adding a node-rank field to
+        the persisted model. If the client omitted all endpoint ids, Controller
+        cannot infer the replacement and keeps the existing roster untouched.
+        """
+        if not instance.enable_multi_endpoints:
+            # Every Pod exposes id 0, so id overlap cannot identify a replacement.
+            return set()
+        new_ids = {endpoint.id for endpoint in msg.endpoints if endpoint.id is not None}
+        if not new_ids:
+            return set()
+        stale: set[str] = set()
+        for node_mgr in instance.get_node_managers():
+            if node_mgr.pod_ip == msg.pod_ip:
+                continue
+            old_ids = {endpoint.id for endpoint in instance.get_endpoints(node_mgr.pod_ip).values()}
+            if old_ids & new_ids:
+                stale.add(node_mgr.pod_ip)
+        return stale
+
+    @staticmethod
+    def _remove_stale_pods(instance: Instance, stale_pod_ips: set[str]) -> None:
+        """Drop stale node-manager and endpoint records after a replacement commit."""
+        for pod_ip in stale_pod_ips:
+            removed = False
+            for node_mgr in list(instance.get_node_managers()):
+                if node_mgr.pod_ip == pod_ip:
+                    instance.del_node_mgr(node_mgr.pod_ip, node_mgr.port)
+                    removed = True
+            instance.del_endpoints(pod_ip)
+            if removed:
+                logger.info("Removed stale adopted pod %s from instance %s", pod_ip, instance.job_name)
+
+    def _commit_node_registration(
+        self,
+        instance: Instance,
+        msg: AdoptInstanceMsg,
+        capabilities: list[AgentCapability],
+        endpoints: dict[int, Endpoint],
+        replace_endpoints: bool = True,
+    ) -> None:
+        for node_mgr in instance.get_node_managers():
+            if node_mgr.pod_ip == msg.pod_ip and node_mgr.port != msg.agent_port:
+                raise AdoptConflict(
+                    "pod_ip_conflict",
+                    f"pod_ip {msg.pod_ip} is already registered with agent_port {node_mgr.port}",
+                )
+        instance.add_node_mgr(
+            msg.pod_ip,
+            msg.agent_port,
+            msg.device_num,
+            agent_type=msg.agent_type,
+            capabilities=capabilities,
+        )
+        if replace_endpoints:
+            instance.add_endpoints(msg.pod_ip, endpoints)
+
+    def _adopt_response(
+        self,
+        instance: Instance,
+        msg: AdoptInstanceMsg,
+        endpoints: dict[int, Endpoint],
+        state: str,
+        already_managed: bool,
+    ) -> AdoptInstanceResponse:
+        expected_nodes = None
+        if msg.nnodes > 1:
+            expected_nodes = msg.nnodes * (msg.parallel_config.dp_size or 1)
+        expected_endpoints = 0 if msg.nnodes > 1 else instance.get_expected_endpoint_count()
+        return AdoptInstanceResponse(
+            job_name=instance.job_name,
+            instance_id=instance.id,
+            state=state,
+            already_managed=already_managed,
+            expected_nodes=expected_nodes,
+            registered_nodes=instance.get_node_managers_num(),
+            expected_endpoints=expected_endpoints,
+            registered_endpoints=instance.get_endpoints_num(),
+            endpoints=[
+                AdoptEndpointResult(id=endpoint.id, ip=endpoint.ip, business_port=endpoint.business_port)
+                for endpoint in endpoints.values()
+            ],
+        )
+
+    @staticmethod
+    def _managed_state(instance: Instance) -> str:
+        if instance.status == InsStatus.INITIAL:
+            return "assembled"
+        return instance.status.value
+
+    def _persist_if_enabled(self) -> None:
+        with self.config_lock:
+            enabled = self.etcd_config.enable_etcd_persistence
+        if enabled and not self.persist_data():
+            logger.warning("Failed to persist adopted instance state to ETCD")
+
     def _eval_register_status(self, job_name: str) -> RegisterStatus:
-        # First check if instance is already managed by InstanceManager (fully registered)
-        if InstanceManager().has_active_instance_by_job_name(job_name):
-            return RegisterStatus.ASSEMBLED
+        # Adopted instances own the job_name in every live state: duplicating one
+        # would race the external launcher. Native registration keeps the
+        # historical ACTIVE-only check so an INACTIVE/PAUSED native instance can
+        # still be reassembled by its NodeManager.
+        for instance in InstanceManager().get_instances():
+            if instance.job_name != job_name or instance.status == InsStatus.DELETED:
+                continue
+            if instance.status == InsStatus.ACTIVE or instance.has_external_agent():
+                return RegisterStatus.ASSEMBLED
 
         # Then check if instance is still being assembled locally
         if job_name in self.instances:
@@ -681,6 +1257,14 @@ class InstanceAssembler(ThreadSafeSingleton):
             logger.info("Instance %s already registered, no need to register again.", msg.job_name)
             return -1
 
+        if instance.has_external_agent():
+            logger.warning(
+                "Instance %s was adopted by an external launcher; rejecting native registration from pod %s",
+                msg.job_name,
+                msg.pod_ip,
+            )
+            return -1
+
         if instance.ft_capability != msg.ft_capability:
             logger.error(
                 "Instance %s received inconsistent FT capability from pod %s: expected=%s, actual=%s",
@@ -826,8 +1410,6 @@ class InstanceAssembler(ThreadSafeSingleton):
     def _build_replacement_endpoints(
         self, msg: RegisterMsg | ReregisterMsg, rank_ids: list[int]
     ) -> dict[int, Endpoint]:
-        from motor.common.resources.endpoint import EndpointStatus
-
         rank_ids = sorted(rank_ids)
         devices_per_rank = getattr(msg.parallel_config, "local_world_size", 1) or 1
 
@@ -914,7 +1496,6 @@ class InstanceAssembler(ThreadSafeSingleton):
         "all other pods" list. When card-level scale-up is on, prefer the
         scale-down recorded DP master so later joiners/rounds do not re-elect.
         """
-        from motor.common.resources.endpoint import EndpointStatus
         from motor.controller.fault_tolerance.engine_recovery.runtime import get_ft_runtime_store
 
         pod_ip = msg.pod_ip
@@ -1347,30 +1928,50 @@ class InstanceAssembler(ThreadSafeSingleton):
                 # Bump version to invalidate get_all_endpoints() cache after headless changes
                 metadata.instance.invalidate_endpoints_cache()
 
-            # All endpoints are healthy, assemble successfully
-            with metadata.lock:
-                metadata.register_status = RegisterStatus.ASSEMBLED
-                if metadata.is_reregister:
-                    # Reregister instance, just handle it to instance manager.
-                    InstanceManager().add_instance(metadata.instance)
-                    with self.lock:
-                        self.instances.pop(job_name, None)
-                    need_persist = True
-                else:
-                    # Only new registered instance need to send start command
-                    # Keep it in instances with ASSEMBLED status for _start_commmand_sender to handle
-                    InstanceManager().add_instance(metadata.instance)
-                    # No need to persist for new registration until start command is sent
+            if (
+                isinstance(nnodes, int)
+                and nnodes > 1
+                and not metadata.instance.get_all_endpoints(include_headless=False)
+            ):
+                logger.error(
+                    "Instance %s has no routable endpoint after assembly (nnodes=%d, node managers=%d); "
+                    "every pod reported a non-zero node_rank",
+                    job_name,
+                    nnodes,
+                    metadata.instance.get_node_managers_num(),
+                )
+                with self.lock:
+                    self.instances.pop(job_name, None)
+                need_persist = True
+            else:
+                # All endpoints are healthy, assemble successfully
+                with metadata.lock:
+                    metadata.register_status = RegisterStatus.ASSEMBLED
+                    if metadata.is_reregister:
+                        # Reregister instance, just handle it to instance manager.
+                        InstanceManager().add_instance(metadata.instance)
+                        with self.lock:
+                            self.instances.pop(job_name, None)
+                        need_persist = True
+                    else:
+                        # Only new registered instance need to send start command
+                        # Keep it in instances with ASSEMBLED status for _start_commmand_sender to handle
+                        InstanceManager().add_instance(metadata.instance)
+                        # No need to persist for new registration until start command is sent
 
-            # Wake the start-command sender — an instance is now ASSEMBLED
-            with self.work_condition:
-                self.work_condition.notify_all()
+                # Wake the start-command sender — an instance is now ASSEMBLED
+                with self.work_condition:
+                    self.work_condition.notify_all()
         else:
-            # Assembling... check if this instance registration is timeout
+            # Assembling... check if this instance registration is timeout.
+            # A live re-adoption counts as contact: agents retry every few seconds
+            # while a peer Pod is still starting, so the timeout must follow the
+            # latest accepted request, not only the first one.
             with self.config_lock:
                 assemble_timeout = self.instance_assemble_timeout
             with metadata.lock:
-                if time.time() - metadata.register_timestamp > assemble_timeout:
+                last_contact = max(metadata.register_timestamp, metadata.last_seen_timestamp)
+                if time.time() - last_contact > assemble_timeout:
                     with self.lock:
                         self.instances.pop(job_name, None)
                     need_persist = True

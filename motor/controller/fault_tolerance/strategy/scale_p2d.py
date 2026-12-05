@@ -18,7 +18,7 @@ from motor.common.alarm.scale_p2d_event import ScaleP2DEvent, ScaleP2DReason
 from motor.controller.fault_tolerance.engine_recovery.contracts import RecoveryAdvice
 from motor.controller.fault_tolerance.strategy.base import StrategyBase
 from motor.controller.core.instance_manager import InstanceManager
-from motor.common.resources import Instance, PDRole, InsStatus
+from motor.common.resources import AgentCapability, Instance, PDRole, InsStatus
 from motor.controller.fault_tolerance.fault_types import FaultLevel
 from motor.controller.api_client.node_manager_api_client import NodeManagerApiClient
 
@@ -625,6 +625,23 @@ class ScaleP2DStrategy(StrategyBase):
                 )
                 return False
 
+            # ScaleP2D stops Prefill instances, so an agent without the stop
+            # callback cannot provide capacity. Filter before selection to keep
+            # unsupported agents out of the kill plan entirely.
+            stoppable_p_instances = [
+                inst for inst in operational_p_instances if inst.supports_capability(AgentCapability.STOP)
+            ]
+            if not stoppable_p_instances:
+                self.context.last_error = "No Prefill instance agent supports the stop callback"
+                logger.error(
+                    "No stoppable Prefill instances available. instance_id=%d, "
+                    "operational_p_count=%d, reason=no_stoppable_p_instances",
+                    self.context.d_instance_id,
+                    len(operational_p_instances),
+                )
+                return False
+            operational_p_instances = stoppable_p_instances
+
             if len(operational_p_instances) < len(all_p_instances):
                 stale_inactive_ids = [
                     inst.id for inst in all_p_instances if inst.status not in (InsStatus.INITIAL, InsStatus.ACTIVE)
@@ -740,6 +757,19 @@ class ScaleP2DStrategy(StrategyBase):
         )
 
         killed_count = 0
+        unsupported = [
+            p_instance.id for p_instance in selected if not p_instance.supports_capability(AgentCapability.STOP)
+        ]
+        if unsupported:
+            # Validate the whole kill plan before the first stop: a capability
+            # gap discovered after stopping peers would strand a half-stopped
+            # Prefill topology with no rollback.
+            self.context.last_error = f"P instances {unsupported} agents do not support stop"
+            logger.error(
+                "ScaleP2D cannot stop P instances %s: agents do not support stop",
+                unsupported,
+            )
+            return False
         try:
             for p_instance in selected:
                 logger.debug(
@@ -748,7 +778,6 @@ class ScaleP2DStrategy(StrategyBase):
                     p_instance.id,
                     p_instance.job_name,
                 )
-
                 for node_mgr in p_instance.get_node_managers():
                     response = NodeManagerApiClient.stop(node_mgr)
                     if not response:

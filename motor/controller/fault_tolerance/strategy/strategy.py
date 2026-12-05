@@ -8,6 +8,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 from collections.abc import Callable
+from motor.common.resources import AgentCapability
 from motor.config.controller import ControllerConfig
 from motor.controller.fault_tolerance.fault_types import (
     A2_PD_ISOLATION_FAULT_CODES,
@@ -16,6 +17,17 @@ from motor.controller.fault_tolerance.fault_types import (
     is_800i_a2,
 )
 from motor.controller.fault_tolerance.strategy.base import StrategyBase
+
+
+def _find_instance(instance_id: int):
+    """Look up an instance for capability-aware strategy selection.
+
+    Use ``find_instance``: a missing instance is a normal probe result here and
+    must not emit the ``Instance %d not found`` error log from ``get_instance``.
+    """
+    from motor.controller.core.instance_manager import InstanceManager
+
+    return InstanceManager().find_instance(instance_id)
 
 
 def healthy_strategy(fault_code: int, instance_id: int, config: ControllerConfig) -> type[StrategyBase] | None:
@@ -36,6 +48,13 @@ def level2_strategy(fault_code: int, instance_id: int, config: ControllerConfig)
     }:
         if not config.fault_tolerance_config.enable_engine_relaunch:
             return None
+        instance = _find_instance(instance_id)
+        if (
+            instance is not None
+            and instance.get_node_managers()
+            and not instance.supports_capability(AgentCapability.ENGINE_RESTART)
+        ):
+            return None
         from motor.controller.fault_tolerance.strategy.engine_ft.engine_relaunch import EngineRelaunchStrategy
 
         return EngineRelaunchStrategy
@@ -54,10 +73,12 @@ def level4_strategy(fault_code: int, instance_id: int, config: ControllerConfig)
     if not config.fault_tolerance_config.enable_scale_p2d:
         return None
 
-    from motor.controller.core.instance_manager import InstanceManager
     from motor.controller.fault_tolerance.strategy.scale_p2d import ScaleP2DStrategy
 
-    instance = InstanceManager().get_instance(instance_id)
+    # ScaleP2D stops selected Prefill instances, not the faulty Decode instance.
+    # The stop capability is therefore checked against the actual kill targets
+    # in ScaleP2DStrategy, not against the Decode instance here.
+    instance = _find_instance(instance_id)
     if instance is not None and instance.role == "decode":
         return ScaleP2DStrategy
     else:
@@ -70,11 +91,10 @@ def level5_strategy(fault_code: int, instance_id: int, config: ControllerConfig)
 
 
 def level6_strategy(fault_code: int, instance_id: int, config: ControllerConfig) -> type[StrategyBase] | None:
-    from motor.controller.core.instance_manager import InstanceManager
     from motor.controller.fault_tolerance.fault_types import instance_requires_a2_linkdown_l6
     from motor.controller.fault_tolerance.strategy.nm_suicide import NmSuicideStrategy
 
-    instance = InstanceManager().get_instance(instance_id)
+    instance = _find_instance(instance_id)
     if instance is None:
         return None
 
@@ -83,11 +103,17 @@ def level6_strategy(fault_code: int, instance_id: int, config: ControllerConfig)
         is_800i_a2(getattr(config, "hardware_type", "") or "") and fault_code in A2_PD_ISOLATION_FAULT_CODES
     )
     # A2 isolation codes leave Decode running; ScaleP2D only stops Prefill.
+    # NmSuicide stops this instance itself, so only that branch needs the
+    # faulty instance to declare the stop callback.
     if role_val in ("prefill", "decode") and uses_nm_suicide:
+        if instance.get_node_managers() and not instance.supports_capability(AgentCapability.STOP):
+            return None
         return NmSuicideStrategy
     if role_val == "decode":
         return level4_strategy(fault_code, instance_id, config)
     if role_val == "union" and uses_nm_suicide and instance_requires_a2_linkdown_l6(instance):
+        if instance.get_node_managers() and not instance.supports_capability(AgentCapability.STOP):
+            return None
         return NmSuicideStrategy
     return None
 

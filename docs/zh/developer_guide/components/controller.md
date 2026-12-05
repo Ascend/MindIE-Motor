@@ -359,12 +359,34 @@ NodeManager启动后通过`POST /controller/register`向Controller注册，携�
 - nnodes：跨节点 PCP 场景的期望节点数。
 - enable_multi_endpoints：是否启用多端点模式。
 
-Controller 有两种注册形态：
+Controller 有三种注册形态：
 
 | 注册类型 | 触发场景 | 消息类型 | 行为差异 |
 |----------|----------|----------|----------|
 | 首次注册 | NodeManager 首次启动 | RegisterMsg | 创建新 Instance、分配新 ID、组装后下发 StartCmd |
 | 重注册 | Controller 重启后 | ReregisterMsg（携带已有 instance_id + endpoints） | 还原实例身份、**跳过 StartCmd**（引擎已在运行）、直接交还 InstanceManager |
+| 三方纳管 | 客户自拉起引擎（每节点 agent）/ Controller 重启 | AdoptInstanceMsg（`POST /controller/adopt_instance`） | Controller 重建 Endpoint（id/status/device_infos），**跳过 StartCmd**；支持幂等重纳管与 agent 能力声明 |
+
+`AdoptInstanceMsg` 的要点：
+
+- 端点入参是 `AdoptEndpointSpec`，客户端最小只需 `business_port`（`ip` 默认 `pod_ip`，仅特殊网络场景覆盖）；`id` 省略时由
+  Controller 分配并在响应 `endpoints[].id` 返回，agent 心跳必须使用该 id。
+- `device_infos` 由 Controller 按 `device_num / endpoint 数 / endpoint.id` 构造
+  （`device_id = k*D+j`，`rank_id = endpoint.id*D+j`）；仅在可见 NPU 号非连续时由客户端覆盖，
+  `device_id` 可传整数，`rank_id` 总会重算。
+- 纳管接口只接受 `agent_type=external`，省略 `agent_capabilities` 时仅 `status`；
+  需要 `stop` / `engine_restart` / `engine_ft` 的 agent 必须显式声明，声明 `engine_ft`
+  时还需 `ft_capability.enabled=true` 和显式 endpoint id。`node_manager` 保留给原生
+  `register/reregister` 路径，因此纳管记录与原生记录可直接用 `agent_type` 区分，
+  不新增持久化来源字段。
+- 同一 `job_name` 的重发是幂等的（ACTIVE 相同拓扑返回 `already_managed=true`，并保留
+  endpoint 的 status / 心跳 / workload）；拓扑（endpoint id、`nnodes`、headless、端口、
+  `device_infos`）变化返回 409。INACTIVE 或组装中的实例允许复用并替换端点，替换 Pod
+  需显式上报被替换 Pod 的 endpoint id。
+- 入参约束：`dp_size>=1`；单节点请求 endpoint 数不超过 `dp_size`；
+  `enable_multi_endpoints=false` 必须恰好一个 `id=0` endpoint 且 `device_num>0`；
+  `nnodes>1` 时 `node_rank<nnodes`；全部 headless 的 PCP 组会中止组装。
+- 设备归属统一落到 `Endpoint.device_infos`，纳管路径不依赖 Ranktable。
 
 #### 组装流程
 

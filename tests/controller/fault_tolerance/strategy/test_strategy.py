@@ -149,7 +149,7 @@ def test_level3_strategy_returns_none_for_any_fault_code(fault_code, mock_config
 # Level4 Strategy Tests
 def test_level4_strategy_returns_scale_p2d_for_decode_role(mock_instance_manager, decode_instance, mock_config):
     """When instance role is decode, level4 strategy should return ScaleP2DStrategy"""
-    mock_instance_manager.return_value.get_instance.return_value = decode_instance
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
 
     result = level4_strategy(0x0000, 1, mock_config)
 
@@ -158,7 +158,7 @@ def test_level4_strategy_returns_scale_p2d_for_decode_role(mock_instance_manager
 
 def test_level4_strategy_returns_none_for_non_decode_role(mock_instance_manager, encode_instance, mock_config):
     """When instance role is not decode, level4 strategy should return None"""
-    mock_instance_manager.return_value.get_instance.return_value = encode_instance
+    mock_instance_manager.return_value.find_instance.return_value = encode_instance
 
     result = level4_strategy(0x0000, 1, mock_config)
 
@@ -167,7 +167,7 @@ def test_level4_strategy_returns_none_for_non_decode_role(mock_instance_manager,
 
 def test_level4_strategy_returns_none_when_instance_is_none(mock_instance_manager, mock_config):
     """When instance is None, level4 strategy should return None"""
-    mock_instance_manager.return_value.get_instance.return_value = None
+    mock_instance_manager.return_value.find_instance.return_value = None
 
     result = level4_strategy(0x0000, 1, mock_config)
 
@@ -204,7 +204,7 @@ def test_strategy_map_level_returns_none_for_l0_l1_and_l3(level, mock_config):
 
 def test_strategy_map_l4_returns_scale_p2d_for_decode_role(mock_instance_manager, decode_instance, mock_config):
     """L4 strategy should return ScaleP2DStrategy when instance role is decode"""
-    mock_instance_manager.return_value.get_instance.return_value = decode_instance
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
 
     strategies = generate_strategy_map()
     strategy_func = strategies[4]
@@ -215,7 +215,7 @@ def test_strategy_map_l4_returns_scale_p2d_for_decode_role(mock_instance_manager
 
 def test_strategy_map_l5_returns_scale_p2d_for_decode_role(mock_instance_manager, decode_instance, mock_config):
     """L5 strategy should return ScaleP2DStrategy when instance role is decode (calls L4 logic)"""
-    mock_instance_manager.return_value.get_instance.return_value = decode_instance
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
 
     strategies = generate_strategy_map()
     strategy_func = strategies[5]
@@ -226,7 +226,7 @@ def test_strategy_map_l5_returns_scale_p2d_for_decode_role(mock_instance_manager
 
 def test_strategy_map_l6_returns_scale_p2d_for_decode_role(mock_instance_manager, decode_instance, mock_config):
     """L6 strategy should return ScaleP2DStrategy when instance role is decode (calls L4 logic)"""
-    mock_instance_manager.return_value.get_instance.return_value = decode_instance
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
 
     strategies = generate_strategy_map()
     strategy_func = strategies[6]
@@ -246,7 +246,7 @@ def test_level2_strategy_respects_config_switch(mock_config_fast_recovery_disabl
 
 def test_level4_strategy_respects_config_switch(mock_instance_manager, decode_instance, mock_config_scale_p2d_disabled):
     """Level4 strategy should return None when scale_p2d is disabled in config"""
-    mock_instance_manager.return_value.get_instance.return_value = decode_instance
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
 
     result = level4_strategy(0x0000, 1, mock_config_scale_p2d_disabled)
     assert result is None
@@ -255,7 +255,7 @@ def test_level4_strategy_respects_config_switch(mock_instance_manager, decode_in
 # Level5 Strategy Tests
 def test_level5_strategy_returns_scale_p2d_for_decode_role(mock_instance_manager, decode_instance, mock_config):
     """L5 strategy should return ScaleP2DStrategy when instance role is decode (calls L4 logic)"""
-    mock_instance_manager.return_value.get_instance.return_value = decode_instance
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
 
     result = level5_strategy(0x0000, 1, mock_config)
 
@@ -264,7 +264,7 @@ def test_level5_strategy_returns_scale_p2d_for_decode_role(mock_instance_manager
 
 def test_level5_strategy_returns_none_for_non_decode_role(mock_instance_manager, encode_instance, mock_config):
     """L5 strategy should return None when instance role is not decode (calls L4 logic)"""
-    mock_instance_manager.return_value.get_instance.return_value = encode_instance
+    mock_instance_manager.return_value.find_instance.return_value = encode_instance
 
     result = level5_strategy(0x0000, 1, mock_config)
 
@@ -273,7 +273,7 @@ def test_level5_strategy_returns_none_for_non_decode_role(mock_instance_manager,
 
 def test_level5_strategy_returns_none_when_instance_is_none(mock_instance_manager, mock_config):
     """L5 strategy should return None when instance is None (calls L4 logic)"""
-    mock_instance_manager.return_value.get_instance.return_value = None
+    mock_instance_manager.return_value.find_instance.return_value = None
 
     result = level5_strategy(0x0000, 1, mock_config)
 
@@ -282,7 +282,7 @@ def test_level5_strategy_returns_none_when_instance_is_none(mock_instance_manage
 
 def test_level5_strategy_respects_config_switch(mock_instance_manager, decode_instance, mock_config_scale_p2d_disabled):
     """L5 strategy should return None when scale_p2d is disabled in config (calls L4 logic)"""
-    mock_instance_manager.return_value.get_instance.return_value = decode_instance
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
 
     result = level5_strategy(0x0000, 1, mock_config_scale_p2d_disabled)
     assert result is None
@@ -291,7 +291,7 @@ def test_level5_strategy_respects_config_switch(mock_instance_manager, decode_in
 # Level6 Strategy Tests
 def test_level6_strategy_returns_scale_p2d_for_decode_role(mock_instance_manager, decode_instance, mock_config):
     """Non-linkdown Decode L6 still uses ScaleP2D."""
-    mock_instance_manager.return_value.get_instance.return_value = decode_instance
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
 
     result = level6_strategy(0x0000, 1, mock_config)
 
@@ -300,7 +300,7 @@ def test_level6_strategy_returns_scale_p2d_for_decode_role(mock_instance_manager
 
 def test_level6_strategy_returns_nm_suicide_for_decode_linkdown(mock_instance_manager, decode_instance, mock_config):
     """A2 CardNetworkUnhealthy on Decode must stop D itself, not ScaleP2D."""
-    mock_instance_manager.return_value.get_instance.return_value = decode_instance
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
 
     result = level6_strategy(int(SpecialFaultCode.CARD_NETWORK_LINKDOWN), 1, mock_config)
 
@@ -310,7 +310,7 @@ def test_level6_strategy_returns_nm_suicide_for_decode_linkdown(mock_instance_ma
 def test_level6_strategy_decode_linkdown_on_a3_uses_scale_p2d(mock_instance_manager, decode_instance, mock_config):
     """A3 Decode linkdown: pure-level ScaleP2D fallback (dropped at ingest at runtime)."""
     mock_config.hardware_type = "800I_A3"
-    mock_instance_manager.return_value.get_instance.return_value = decode_instance
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
 
     result = level6_strategy(int(SpecialFaultCode.CARD_NETWORK_LINKDOWN), 1, mock_config)
 
@@ -319,7 +319,7 @@ def test_level6_strategy_decode_linkdown_on_a3_uses_scale_p2d(mock_instance_mana
 
 def test_level6_strategy_returns_nm_suicide_for_prefill(mock_instance_manager, prefill_instance, mock_config):
     """A2 Prefill isolation-code L6 uses NmSuicide (whole instance, including multi-pod)."""
-    mock_instance_manager.return_value.get_instance.return_value = prefill_instance
+    mock_instance_manager.return_value.find_instance.return_value = prefill_instance
 
     result = level6_strategy(int(SpecialFaultCode.CARD_NETWORK_LINKDOWN), 1, mock_config)
 
@@ -328,7 +328,7 @@ def test_level6_strategy_returns_nm_suicide_for_prefill(mock_instance_manager, p
 
 def test_level6_strategy_prefill_non_isolation_code_returns_none(mock_instance_manager, prefill_instance, mock_config):
     """Non-A2-isolation Prefill L6 must not stop NodeManagers."""
-    mock_instance_manager.return_value.get_instance.return_value = prefill_instance
+    mock_instance_manager.return_value.find_instance.return_value = prefill_instance
 
     result = level6_strategy(0x0000, 1, mock_config)
 
@@ -338,7 +338,7 @@ def test_level6_strategy_prefill_non_isolation_code_returns_none(mock_instance_m
 def test_level6_strategy_prefill_linkdown_on_a3_returns_none(mock_instance_manager, prefill_instance, mock_config):
     """A3 Prefill linkdown: pre-existing no-op L6 path (dropped at ingest at runtime)."""
     mock_config.hardware_type = "800I_A3"
-    mock_instance_manager.return_value.get_instance.return_value = prefill_instance
+    mock_instance_manager.return_value.find_instance.return_value = prefill_instance
 
     result = level6_strategy(int(SpecialFaultCode.CARD_NETWORK_LINKDOWN), 1, mock_config)
 
@@ -350,7 +350,7 @@ def test_level6_strategy_returns_nm_suicide_for_multi_pod_union(mock_instance_ma
     union = Mock()
     union.role = "union"
     union.get_node_managers_num.return_value = 2
-    mock_instance_manager.return_value.get_instance.return_value = union
+    mock_instance_manager.return_value.find_instance.return_value = union
 
     result = level6_strategy(int(SpecialFaultCode.CARD_NETWORK_LINKDOWN), 1, mock_config)
 
@@ -362,7 +362,7 @@ def test_level6_strategy_returns_none_for_single_pod_union(mock_instance_manager
     union = Mock()
     union.role = "union"
     union.get_node_managers_num.return_value = 1
-    mock_instance_manager.return_value.get_instance.return_value = union
+    mock_instance_manager.return_value.find_instance.return_value = union
 
     result = level6_strategy(int(SpecialFaultCode.CARD_NETWORK_LINKDOWN), 1, mock_config)
 
@@ -371,7 +371,7 @@ def test_level6_strategy_returns_none_for_single_pod_union(mock_instance_manager
 
 def test_level6_strategy_returns_none_for_non_decode_role(mock_instance_manager, encode_instance, mock_config):
     """L6 strategy should return None when instance role is not decode (calls L4 logic)"""
-    mock_instance_manager.return_value.get_instance.return_value = encode_instance
+    mock_instance_manager.return_value.find_instance.return_value = encode_instance
 
     result = level6_strategy(0x0000, 1, mock_config)
 
@@ -380,7 +380,7 @@ def test_level6_strategy_returns_none_for_non_decode_role(mock_instance_manager,
 
 def test_level6_strategy_returns_none_when_instance_is_none(mock_instance_manager, mock_config):
     """L6 strategy should return None when instance is None (calls L4 logic)"""
-    mock_instance_manager.return_value.get_instance.return_value = None
+    mock_instance_manager.return_value.find_instance.return_value = None
 
     result = level6_strategy(0x0000, 1, mock_config)
 
@@ -389,7 +389,7 @@ def test_level6_strategy_returns_none_when_instance_is_none(mock_instance_manage
 
 def test_level6_strategy_respects_config_switch(mock_instance_manager, decode_instance, mock_config_scale_p2d_disabled):
     """L6 strategy should return None when scale_p2d is disabled in config (calls L4 logic)"""
-    mock_instance_manager.return_value.get_instance.return_value = decode_instance
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
 
     result = level6_strategy(0x0000, 1, mock_config_scale_p2d_disabled)
     assert result is None
@@ -439,3 +439,51 @@ def test_strategy_base_failed_semantics():
 def test_hardware_codes_never_select_fast_recovery(mock_config, code, selector):
     mock_config.fault_tolerance_config.enable_fast_recovery = True
     assert selector(code, 1, mock_config) is None
+
+
+@pytest.mark.parametrize(
+    "supports_restart,expected",
+    [(False, None), (True, EngineRelaunchStrategy)],
+)
+def test_level2_strategy_requires_engine_restart_capability(
+    mock_instance_manager, mock_config, supports_restart, expected
+):
+    """EngineRelaunch is selected only when the agent declares engine_restart."""
+    mock_config.fault_tolerance_config.enable_engine_relaunch = True
+    instance = Mock(role="decode")
+    instance.supports_capability.return_value = supports_restart
+    mock_instance_manager.return_value.find_instance.return_value = instance
+
+    result = level2_strategy(int(SpecialFaultCode.ENGINE_DEAD), 1, mock_config)
+
+    assert result is expected
+
+
+def test_level4_strategy_does_not_gate_on_decode_stop_capability(mock_instance_manager, decode_instance, mock_config):
+    """ScaleP2D stops Prefill pods, so the faulty Decode agent's stop capability is irrelevant."""
+    decode_instance.supports_capability.return_value = False
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
+
+    result = level4_strategy(0x0000, 1, mock_config)
+
+    assert result is ScaleP2DStrategy
+
+
+def test_level6_strategy_requires_stop_capability(mock_instance_manager, decode_instance, mock_config):
+    """The NmSuicide L6 path stops the faulty instance and needs the stop callback."""
+    decode_instance.supports_capability.return_value = False
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
+
+    result = level6_strategy(int(SpecialFaultCode.CARD_NETWORK_LINKDOWN), 1, mock_config)
+
+    assert result is None
+
+
+def test_level6_decode_scale_p2d_not_gated_by_decode_stop(mock_instance_manager, decode_instance, mock_config):
+    """Decode L6 falls back to ScaleP2D, whose kill targets are Prefill instances."""
+    decode_instance.supports_capability.return_value = False
+    mock_instance_manager.return_value.find_instance.return_value = decode_instance
+
+    result = level6_strategy(0x0000, 1, mock_config)
+
+    assert result is ScaleP2DStrategy

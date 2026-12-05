@@ -22,12 +22,13 @@ from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import PlainTextResponse
 
 from motor.common.resources import (
+    AdoptInstanceMsg,
+    HeartbeatMsg,
     RegisterMsg,
     InsStatus,
     Instance,
     ReadOnlyInstance,
     ReregisterMsg,
-    HeartbeatMsg,
     TerminateInstanceMsg,
 )
 from motor.common.standby.standby_manager import StandbyManager, StandbyRole
@@ -36,6 +37,7 @@ from motor.common.logger import get_logger, ApiAccessFilter
 from motor.common.http.http_response import (
     format_success_response,
     raise_bad_request,
+    raise_http_exception,
     raise_internal_error,
 )
 from motor.common.utils.net import format_address
@@ -44,7 +46,7 @@ from motor.common.alarm.deserialize import deserialize_incoming_record
 from motor.common.alarm.master_to_slave_event import MASTER_TO_SLAVE_EVENT_CONFIGS, MasterToSlaveComponent
 from motor.config.controller import ControllerConfig
 from motor.controller.observability.observability import Observability
-from motor.controller.core.instance_assembler import InstanceAssembler
+from motor.controller.core.instance_assembler import AdoptRejected, InstanceAssembler
 from motor.controller.core.instance_manager import InstanceManager
 from motor.controller.fault_tolerance.engine_recovery.serving import ServingOverlay
 from motor.controller.fault_tolerance.fault_manager import FaultManager
@@ -273,6 +275,7 @@ class ControllerAPI:
             "/controller/heartbeat": logging.ERROR,
             "/controller/register": logging.INFO,
             "/controller/reregister": logging.INFO,
+            "/controller/adopt_instance": logging.INFO,
             "/controller/terminate_instance": logging.INFO,
             "/controller/report_software_fault": logging.ERROR,
             "/controller/fault_tolerance/recover": logging.INFO,
@@ -290,6 +293,7 @@ class ControllerAPI:
         app.add_api_route("/controller/heartbeat", self._heartbeat, methods=post_methods)
         app.add_api_route("/controller/register", self._register, methods=post_methods)
         app.add_api_route("/controller/reregister", self._reregister, methods=post_methods)
+        app.add_api_route("/controller/adopt_instance", self._adopt_instance, methods=post_methods)
         app.add_api_route(
             "/controller/terminate_instance",
             self._terminate_instance,
@@ -483,6 +487,37 @@ class ControllerAPI:
             return {"error": "Instance already registered"}
         else:
             return {"result": ret}
+
+    async def _adopt_instance(self, request: Request) -> dict:
+        """Adopt an already-running instance for Controller RAS management."""
+        body = None
+        try:
+            body = await request.json()
+            adopt_msg = AdoptInstanceMsg(**body)
+        except (TypeError, ValueError) as e:
+            # ValidationError and JSONDecodeError are both ValueError subclasses.
+            # Unexpected internal exceptions must fall through to the 500 handler.
+            logger.error("Failed to parse AdoptInstanceMsg: %s, body: %s", e, body)
+            raise_bad_request(
+                "Invalid AdoptInstanceMsg format",
+                data={"error": "invalid_message"},
+            )
+        try:
+            response = InstanceAssembler().adopt(adopt_msg)
+        except AdoptRejected as e:
+            raise_http_exception(
+                e.message,
+                status_code=e.status_code,
+                code=e.status_code,
+                data={"error": e.reason},
+            )
+        except Exception as e:
+            logger.error("Failed to adopt instance %s: %s", adopt_msg.job_name, e)
+            raise_internal_error(
+                "Internal server error",
+                data={"error": "internal_error"},
+            )
+        return response.model_dump()
 
     def _run_api_server(self) -> None:
         try:
