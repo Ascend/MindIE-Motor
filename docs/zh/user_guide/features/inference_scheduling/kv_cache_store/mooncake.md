@@ -16,7 +16,7 @@ Mooncake 后端采用分布式共享内存池架构，通过 `mooncake_master` �
 Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化内存由谁贡献：
 
 - **embedded 模式**（默认，store_mode 为空或 "embedded"）：引擎进程自身贡献 `global_segment_size` 的池化内存，配置最简单，适合小规模验证。**注意**：引擎进程挂掉则其贡献的池化内存随之失效。
-- **standalone 模式**（store_mode="standalone"）：由独立 mooncake_store_service 进程贡献池化内存，与引擎生命周期解耦，适合生产部署。store 进程独立申请大内存（先于引擎启动，避免与引擎权重/KV 内存竞争），且引擎故障/重建不影响池内已有数据；store 进程故障由 NodeManager 原地重拉（受 MOTOR_RESTART_LOCAL_SERVICE 控制，默认开启），重新注册回 master。
+- **standalone 模式**（store_mode="standalone"）：由独立 mooncake_store_service 进程贡献池化内存，与引擎生命周期解耦，适合生产部署。store 进程独立申请大内存（先于引擎启动，避免与引擎权重/KV 内存竞争），且在独立 store 进程持续运行时，仅重启引擎进程可继续使用池内已有数据；store 进程故障由 NodeManager 原地重拉（受 MOTOR_RESTART_LOCAL_SERVICE 控制，默认开启），重新注册回 master。
 
 ### 核心功能
 
@@ -86,7 +86,7 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
 **场景二：standalone 模式（生产部署）**
 
 - 适用场景：生产环境、P/D 分离部署、高可用要求。
-- 特点：由独立 `mooncake_store_service` 进程贡献池化内存，与引擎生命周期解耦，引擎故障/重建不影响池内已有数据。
+- 特点：由独立 `mooncake_store_service` 进程贡献池化内存，与引擎生命周期解耦，独立 store 进程持续运行时，仅重启引擎进程可继续使用池内已有数据。
 - 收益：store 进程独立申请大内存，避免与引擎权重/KV 内存竞争；store 进程故障可由 NodeManager 自动恢复。
 
 ### 使用样例

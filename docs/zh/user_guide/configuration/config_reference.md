@@ -335,9 +335,9 @@ motor_controller_config字段配置样例如下所示：
 | event_consumer_sleep_interval | float | 事件队列轮询间隔，即每次处理事件后的等待时间，单位：秒，默认值：1.0。 |
 | coordinator_heartbeat_interval | float | Controller 与 Coordinator 间心跳上报间隔，单位：秒，默认值：10.0。 |
 |<a id="fault_tolerance_config"></a>**fault_tolerance_config字段**|-|-|
-| enable_kv_migration | bool | Motor 在启动时读取的 Memcache KV 池化迁移总开关，默认 false。省略或关闭时，Controller 和 NodeManager 只注册原有管理接口，实例重配置沿用原故障策略，普通 preStop 摘流并等待请求排空。升级时，已有迁移部署需显式设置为 true。实例重配置前的跨实例迁移还需开启同节的 `enable_kv_migration_on_reconfiguration`，主动缩容自动迁移还需开启 `kv_cache_store_config.enable_kv_drain_on_scale_in` 并使用 standalone Memcache。Kubernetes 的 `single_container` 将所有实例部署在同一 Pod，无法启用跨 Pod 的主动缩容迁移。修改后需重新部署，使 Controller、NodeManager 和 Pod 的 preStop 使用同一配置。 |
-| enable_kv_migration_on_reconfiguration | bool | 默认 false。开启总开关后，在故障策略决定重配置整个实例时，先隔离调度，再尝试向同模型、引擎和并行配置的其他活跃实例迁移 standalone Memcache 数据，随后按原流程停止整个实例。快恢或引擎 relaunch 升级为整实例重配置时也走这条路径，从隔离到下发停止之间最多增加一个 `kv_migration_timeout_sec` 迁移预算。快恢或 relaunch 成功时不会触发该迁移。此开关可独立于主动缩容迁移关闭。旧版 PR 配置中的 `enable_hw_evacuate_migration` 仍可读取。同时配置两个字段时，以 `enable_kv_migration_on_reconfiguration` 为准。 |
-| kv_migration_timeout_sec | float | 重配置和主动缩容共用的 KV 池化迁移时限，默认 30 秒，范围 1～600 秒。重配置并行处理有注册 UID 的源 Pod，所有源共用整个实例的截止时间。缩容在请求摘流后按退出 Pod 计时。目标发现、提交和轮询共用一次预算。所有源的迁移处理结束后可提前进入原恢复流程，到期后尽力取消已知作业。开启缩容迁移时，重新生成并部署工作负载，使 Pod 退出宽限期覆盖迁移预算。 |
+| enable_kv_migration | bool | KV 池化迁移总开关。默认值：false。启用后按需开启重配置或主动缩容迁移。修改总开关后，重新部署 Controller 和引擎 Pod。 |
+| enable_kv_migration_on_reconfiguration | bool | 整实例故障重配置前尝试迁移。默认值：false。需同时开启迁移总开关和故障容错。快恢或引擎 relaunch 成功时不会触发迁移。仍可读取旧字段 `enable_hw_evacuate_migration`。两个字段都配置时，以本字段为准。 |
+| kv_migration_timeout_sec | int / float | 迁移预算，单位为秒。默认值：30秒。取值范围：[1,600]。重配置按实例计时，主动缩容按退出的 Pod 计时。启用主动缩容迁移时，修改预算后需重新生成并应用引擎工作负载，以更新 Pod 的退出宽限期。 |
 | enable_fault_tolerance | bool | 是否启用 Motor Controller 故障自愈（高级 RAS），默认值：true。取值如下：<ul><li>true：启用</li><li>false：不启用</li></ul>该字段不等价于、也不会自动透传为 vLLM 开发分支的 `--enable-fault-tolerance`。 |
 | strategy_center_check_interval | int | 策略中心轮询间隔，单位：秒，默认值：10。 |
 | configmap_namespace |string|ConfigMap命名空间，默认值："kube-system"。|
@@ -995,8 +995,8 @@ motor_engine_union_config字段用于**PD混部场景**，配置同一类 union 
 | port_allocator_config.bind_host |string|绑定主机地址，默认值：0.0.0.0。|
 | **kv_cache_store_config字段** |-|-|
 | kv_cache_store_config | object | KV 池化配置（`enable`/`backend`/`store_mode`/`global_segment_size`/`local_buffer_size`/`store_http_port`/`master_server_address` 等），未配置则不启用池化。完整字段与默认值见 [KV 池化 README — kv_cache_store_config](../features/inference_scheduling/kv_cache_store/README.md)；Mooncake `standalone` 部署模式说明见 [Mooncake 后端文档](../features/inference_scheduling/kv_cache_store/mooncake.md#场景二standalone-模式配置)。 |
-| kv_cache_store_config.enable_kv_drain_on_scale_in | bool | 主动缩容前迁移子开关，默认 `false`。仅当总开关与本开关同时为 `true` 时，部署器才校验 `backend` 为 `memcache`、`local_service_mode` 为字面量 `standalone`，不满足则报错；总开关关闭时打开本开关不会报错，也不会执行缩容迁移。启用后 Pod 终止时 preStop 在摘流后提交一次 drain，详见 [KV 池化迁移能力](../features/inference_scheduling/kv_cache_store/kv_migration.md)。 |
-| kv_cache_store_config.drain_api_url | string | drain 作业接口地址，默认由 kv-store Service 与 metrics 端口推导为 `http://<kv-store 服务名>:50090`，一般无需配置。显式指定集群外 kv-store 地址时使用。 |
+| kv_cache_store_config.enable_kv_drain_on_scale_in | bool | 主动缩容前尝试迁移。默认值：false。与迁移总开关同时开启时，后端须为 `memcache`，并显式设置 `local_service_mode` 为 `standalone`。修改后需重新生成并应用引擎工作负载。支持的部署方式见[KV 池化迁移能力](../features/inference_scheduling/kv_cache_store/kv_migration.md)。 |
+| kv_cache_store_config.drain_api_url | string | 可选。MetaService 的 drain 管理地址，默认 `http://<kv-store Service>:<metrics_port>`。`metrics_port` 默认值：50090。 |
 
 ## motor_engine_prefill_config/motor_engine_decode_config
 
@@ -1233,8 +1233,8 @@ NodeManager 的故障轮询配置。完整示例见[Token 重推快恢设计](..
 | port_allocator_config.bind_host |string|绑定主机地址，默认值：0.0.0.0。|
 | **kv_cache_store_config字段** |-|-|
 | kv_cache_store_config | object | KV 池化配置（`enable`/`backend`/`store_mode`/`global_segment_size`/`local_buffer_size`/`store_http_port`/`master_server_address` 等），未配置则不启用池化。完整字段与默认值见 [KV 池化 README — kv_cache_store_config](../features/inference_scheduling/kv_cache_store/README.md)；Mooncake `standalone` 部署模式说明见 [Mooncake 后端文档](../features/inference_scheduling/kv_cache_store/mooncake.md#场景二standalone-模式配置)。 |
-| kv_cache_store_config.enable_kv_drain_on_scale_in | bool | 主动缩容前迁移子开关，默认 `false`。仅当总开关与本开关同时为 `true` 时，部署器才校验 `backend` 为 `memcache`、`local_service_mode` 为字面量 `standalone`，不满足则报错；总开关关闭时打开本开关不会报错，也不会执行缩容迁移。启用后 Pod 终止时 preStop 在摘流后提交一次 drain，详见 [KV 池化迁移能力](../features/inference_scheduling/kv_cache_store/kv_migration.md)。 |
-| kv_cache_store_config.drain_api_url | string | drain 作业接口地址，默认由 kv-store Service 与 metrics 端口推导为 `http://<kv-store 服务名>:50090`，一般无需配置。显式指定集群外 kv-store 地址时使用。 |
+| kv_cache_store_config.enable_kv_drain_on_scale_in | bool | 主动缩容前尝试迁移。默认值：false。与迁移总开关同时开启时，后端须为 `memcache`，并显式设置 `local_service_mode` 为 `standalone`。修改后需重新生成并应用引擎工作负载。支持的部署方式见[KV 池化迁移能力](../features/inference_scheduling/kv_cache_store/kv_migration.md)。 |
+| kv_cache_store_config.drain_api_url | string | 可选。MetaService 的 drain 管理地址，默认 `http://<kv-store Service>:<metrics_port>`。`metrics_port` 默认值：50090。 |
 
 PD模式下P与D**各自独立配置**"health_check_config"，未配置时使用代码默认值。
 
