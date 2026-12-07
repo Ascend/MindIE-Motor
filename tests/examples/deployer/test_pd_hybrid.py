@@ -937,6 +937,19 @@ def test_vllm_pd_hybrid_sample_is_valid():
     assert user_config[C.MOTOR_DEPLOY_CONFIG][C.DEPLOY_MODE_CONFIG_KEY] == C.DEPLOY_MODE_INFER_SERVICE_SET
 
 
+def test_sglang_pd_hybrid_sample_is_valid() -> None:
+    sample_path = (
+        DEPLOYER_ROOT.parent.parent / "model_configs" / "sglang" / "pd_hybrid" / "qwen3_8b" / "A3" / "user_config.json"
+    )
+    with open(sample_path, "r", encoding="utf-8") as f:
+        user_config = json.load(f)
+
+    validate_pd_hybrid_config(user_config)
+    validate_instance_nums(user_config)
+    assert user_config[C.MOTOR_ENGINE_UNION_CONFIG][C.ENGINE_TYPE] == C.ENGINE_TYPE_SGLANG
+    assert user_config[C.MOTOR_DEPLOY_CONFIG][C.DEPLOY_MODE_CONFIG_KEY] == C.DEPLOY_MODE_MULTI_DEPLOYMENT_YAML
+
+
 @pytest.mark.parametrize(
     "fast_recovery,scale_down,expected",
     [

@@ -1,0 +1,34 @@
+{
+  "version": "v2.0",
+  "motor_deploy_config": {
+    "deploy_mode": "multi_deployment",
+    "hybrid_instances_num": 1,
+    "single_hybrid_instance_pod_num": 1,
+    "hybrid_pod_npu_num": 2,
+    "image_name": "<请按实际情况填写镜像名称>",
+    "job_id": "mindie-motor-qwen3-8b-sglang",
+    "hardware_type": "800I_A3",
+    "weight_mount_path": "/mnt/weight"
+  },
+  "motor_controller_config": {},
+  "motor_coordinator_config": {},
+  "motor_engine_union_config": {
+    "engine_type": "sglang",
+    "enable_multi_endpoints": false,
+    "engine_config": {
+      "served-model-name": "qwen3-8B",
+      "model-path": "/mnt/weight/qwen3_8B",
+      "nnodes": 1,
+      "dp-size": 1,
+      "tp-size": 2,
+      "pp-size": 1,
+      "device": "npu",
+      "attention-backend": "ascend",
+      "mem-fraction-static": 0.9,
+      "page-size": 128,
+      "chunked-prefill-size": 2048,
+      "enable-mixed-chunk": true,
+      "disable-cuda-graph": true
+    }
+  }
+}
