@@ -316,7 +316,7 @@ enabled, `MC_USE_IPV6=1` is supplied unless the environment already defines it.
 | `CommandSpec` | Immutable argv, environment and optional working directory |
 | `ProbeSpec` | Native health path, request timeout, startup timeout, retry limit, TLS and headless mode |
 | `LaunchSpec` | Pair of `CommandSpec` and `ProbeSpec` |
-| `VllmBackend` | Builds `vllm serve`; Native P/D only accepts the supported HANDOFF profile |
+| `VllmBackend` | Builds `vllm serve`; Native P/D accepts HANDOFF and TRIGGER; MooncakeConnectorV2 uses TRIGGER when the transport child enables `use_layerwise` |
 | `SGLangBackend` | Builds `python3 -m sglang.launch_server`; encode role is rejected |
 
 The backend configuration adapters initialize and flatten engine-specific JSON into native CLI

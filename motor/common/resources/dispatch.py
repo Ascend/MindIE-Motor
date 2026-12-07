@@ -39,7 +39,6 @@ class DispatchProfile(str, Enum):
 _VLLM_HANDOFF_CONNECTORS = frozenset(
     {
         "mooncakeconnectorv1",
-        "mooncakeconnectorv2",
         "mooncakehybridconnector",
         "nixlconnector",
     }
@@ -51,7 +50,7 @@ def classify_vllm_dispatch_profile(
     engine_config: Any,
     explicit_profile: str | None = None,
 ) -> DispatchProfile:
-    """Classify vLLM P/D coordination semantics from explicit config or whitelist."""
+    """Classify vLLM P/D coordination semantics from an explicit profile or connector configuration."""
     profile = _parse_explicit_profile(explicit_profile or _config_get(engine_config, DISPATCH_PROFILE_KEY))
     if profile is not None:
         return profile
@@ -94,6 +93,12 @@ def _classify_vllm_kv_transfer_config(kv_transfer_config: Any) -> DispatchProfil
     connector = _normalized(kv_transfer_config.get(KV_CONNECTOR_KEY))
     if connector in ("multiconnector", "ascendmulticonnector"):
         return _classify_vllm_multi_connector(kv_transfer_config)
+
+    if connector == "mooncakeconnectorv2":
+        extra_config = kv_transfer_config.get(KV_CONNECTOR_EXTRA_CONFIG_KEY)
+        if isinstance(extra_config, dict) and _normalized(extra_config.get("use_layerwise")) == "true":
+            return DispatchProfile.TRIGGER
+        return DispatchProfile.HANDOFF
 
     if connector in _VLLM_HANDOFF_CONNECTORS:
         return DispatchProfile.HANDOFF

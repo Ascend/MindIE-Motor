@@ -39,20 +39,20 @@ NodeManager 会从 vLLM 的 `kv_transfer_config.kv_connector` 或显式 `dispatc
 
 ### vLLM Connector 识别白名单
 
-vLLM 引擎按 `kv_connector` 名称（大小写不敏感）推导 capability，目前内置识别下表中的连接器：
+vLLM 引擎按 `kv_connector` 名称（大小写不敏感）及传输连接器的相关配置推导 capability：
 
 | `kv_connector` | 推导出的 capability |
 |----------------|---------------------|
 | `MooncakeConnectorV1` | `prefill_handoff_decode` |
-| `MooncakeConnectorV2` | `prefill_handoff_decode` |
+| `MooncakeConnectorV2` | `kv_connector_extra_config.use_layerwise: true` 时为 `concurrent_engine_sync`；关闭或未设置时为 `prefill_handoff_decode` |
 | `MooncakeHybridConnector` | `prefill_handoff_decode` |
 | `NixlConnector` | `prefill_handoff_decode` |
 | `MooncakeLayerwiseConnector` | `concurrent_engine_sync` |
-| `MultiConnector` | 取 `kv_connector_extra_config.connectors[0]`（传输连接器，要求至少 2 个）递归判定 |
+| `MultiConnector` / `AscendMultiConnector` | 取 `kv_connector_extra_config.connectors[0]`（传输连接器，要求至少 2 个）递归判定 |
 
 > `MooncakeConnectorV1`、`MooncakeConnectorV2` 均仅适用于标准 attention 模型；混合 attention 模型（V4 系列）须用 `MooncakeHybridConnector`。详见 [KV 池化 Connector 选型](../user_guide/features/inference_scheduling/kv_cache_store/README.md#table_Connector)。
 
-- **`MultiConnector` 只看 `connectors[0]`（传输层）**。KV 池/存储类连接器（如 `AscendStoreConnector`、`MooncakeConnectorStoreV1`、`UCMConnector`、`LMCacheAscendConnector`）一般作为 `connectors[1]` 的后端使用，不参与 capability 判定，因此**无需**出现在白名单中。
+- **多连接器包装只看 `connectors[0]`（传输层）**。KV 池/存储类连接器（如 `AscendStoreConnector`、`MooncakeConnectorStoreV1`、`UCMConnector`、`LMCacheAscendConnector`）一般作为 `connectors[1]` 的后端使用，不参与 capability 判定，因此**无需**出现在白名单中。
 - 不在上表内、且 `connectors[0]` 也无法识别的连接器会被判为 `unknown`，**不产生任何 capability**。
 - 上表中已识别的 vLLM connector 还会生成 `decode_colocation`。显式填写 `dispatch_profile` 只能声明 P/D 协调方式，不会授予 Decode 共部署能力。
 

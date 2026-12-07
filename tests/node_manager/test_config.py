@@ -819,6 +819,22 @@ def test_vllm_nixl_connector_infers_handoff_capability():
     assert capabilities == [DispatchPlan.PREFILL_HANDOFF_DECODE.value, DispatchPlan.DECODE_COLOCATION.value]
 
 
+def test_vllm_mooncake_v2_layerwise_infers_trigger_and_decode_colocation() -> None:
+    capabilities = NodeManagerConfig._infer_dispatch_capabilities(
+        {
+            "engine_type": "vllm",
+            "engine_config": {
+                "kv_transfer_config": {
+                    "kv_connector": "MooncakeConnectorV2",
+                    "kv_connector_extra_config": {"use_layerwise": True},
+                }
+            },
+        }
+    )
+
+    assert capabilities == [DispatchPlan.CONCURRENT_ENGINE_SYNC.value, DispatchPlan.DECODE_COLOCATION.value]
+
+
 def test_vllm_multi_connector_infers_transport_connector_capability():
     def _multi_connector(transport_connector: str) -> dict:
         return {
