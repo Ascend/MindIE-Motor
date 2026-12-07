@@ -1,5 +1,12 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+# MindIE-Motor is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#         http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 """
 Build `motor-vllm-profiling.json` from Prometheus `vllm_profiling_*` metric families.
@@ -15,7 +22,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Dict, List
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +34,7 @@ CORE_METRICS = [
 ]
 
 
-def fetch_metric_names(prometheus_url: str) -> List[str]:
+def fetch_metric_names(prometheus_url: str) -> list[str]:
     endpoint = urllib.parse.urljoin(prometheus_url.rstrip("/") + "/", "api/v1/label/__name__/values")
     req = urllib.request.Request(endpoint, headers={"Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=10) as resp:
@@ -50,7 +56,7 @@ def infer_query(metric_name: str) -> str:
     return f"avg({metric_name}) by (pd_role, role, instance_id)"
 
 
-def make_timeseries_panel(panel_id: int, title: str, expr: str, y_unit: str = "short") -> Dict:
+def make_timeseries_panel(panel_id: int, title: str, expr: str, y_unit: str = "short") -> dict:
     return {
         "id": panel_id,
         "type": "timeseries",
@@ -79,7 +85,7 @@ def make_timeseries_panel(panel_id: int, title: str, expr: str, y_unit: str = "s
     }
 
 
-def place_panels(panels: List[Dict], start_y: int) -> int:
+def place_panels(panels: list[dict], start_y: int) -> int:
     x = 0
     y = start_y
     for idx, panel in enumerate(panels):
@@ -94,13 +100,13 @@ def place_panels(panels: List[Dict], start_y: int) -> int:
     return y
 
 
-def build_dashboard(metric_names: List[str], title: str) -> Dict:
+def build_dashboard(metric_names: list[str], title: str) -> dict:
     core_names = [name for name in CORE_METRICS if name in metric_names]
     detail_names = [name for name in metric_names if name not in core_names]
 
     panel_id = 1
-    top_panels: List[Dict] = []
-    detail_panels: List[Dict] = []
+    top_panels: list[dict] = []
+    detail_panels: list[dict] = []
 
     for metric in core_names:
         panel = make_timeseries_panel(
