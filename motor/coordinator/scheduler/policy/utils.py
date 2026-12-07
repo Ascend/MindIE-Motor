@@ -8,7 +8,11 @@
 
 import copy
 import json
+
+from motor.common.logger import get_logger
 from motor.coordinator.models.constants import OpenAIField
+
+logger = get_logger(__name__)
 
 # Maps OpenAI content-part ``type`` -> text field name, matching vLLM
 # ``MM_PARSER_MAP`` in ``vllm/entrypoints/chat_utils.py``.
@@ -182,7 +186,7 @@ def exchange_arguments(message: dict) -> None:
     if not tool_calls:
         message.pop(OpenAIField.TOOLS_CALLS, None)
         return
-    for tool in tool_calls:
+    for call_index, tool in enumerate(tool_calls):
         if not isinstance(tool, dict):
             continue
         function = tool.get(OpenAIField.FUNCTION)
@@ -192,7 +196,93 @@ def exchange_arguments(message: dict) -> None:
         if not arguments:
             function[OpenAIField.ARGUMENTS] = {}
         elif not isinstance(arguments, (dict, list)):
-            function[OpenAIField.ARGUMENTS] = json.loads(arguments)
+            try:
+                function[OpenAIField.ARGUMENTS] = json.loads(arguments)
+            except (json.JSONDecodeError, TypeError) as exc:
+                # DeepSeek-compatible tolerance: normalize malformed nested-JSON
+                # arguments to an empty object so the tokenize/KV-affinity path sees
+                # the same value as the sanitized forwarding path ("{}").
+                # Log only the position and error category, never the arguments.
+                logger.warning(
+                    "tool call arguments is not valid JSON; replacing with {} at tool_calls[%s] (%s)",
+                    call_index,
+                    type(exc).__name__,
+                )
+                function[OpenAIField.ARGUMENTS] = {}
+
+
+def _reject_non_finite_constant(value: str) -> None:
+    """Reject NaN/Infinity constants so strict downstream JSON parsers never see them."""
+    raise ValueError(f"non-finite JSON constant is not allowed: {value}")
+
+
+def sanitize_tool_call_arguments(messages: list | None) -> None:
+    """Normalize malformed tool-call arguments in-place before engine/render forwarding.
+
+    The vLLM Render service and inference engine parse ``tool_calls[].function.arguments``
+    as a JSON object (e.g. ``tool_call_parser: deepseek_v41``) and reject anything else.
+    Normalize to the JSON-object form the target engine accepts:
+
+    * unpack a double-encoded JSON string when recoverable, preserving the arguments;
+    * replace invalid JSON, non-object JSON, and NaN/Infinity values with ``{}``.
+
+    Logging records only message/call positions and the parse-error category so raw
+    arguments (which may carry business configuration or credentials) never reach logs.
+    """
+    if not isinstance(messages, list):
+        return
+    for message_index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            continue
+        tool_calls = message.get(OpenAIField.TOOLS_CALLS)
+        if not isinstance(tool_calls, list):
+            continue
+        for call_index, call in enumerate(tool_calls):
+            if not isinstance(call, dict):
+                continue
+            function = call.get(OpenAIField.FUNCTION)
+            if not isinstance(function, dict):
+                continue
+            arguments = function.get(OpenAIField.ARGUMENTS)
+            if not isinstance(arguments, str):
+                continue
+            unpacked = False
+            try:
+                value = json.loads(arguments, parse_constant=_reject_non_finite_constant)
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                logger.warning(
+                    "tool call arguments is not valid JSON; replacing with {} at messages[%s].tool_calls[%s] (%s)",
+                    message_index,
+                    call_index,
+                    type(exc).__name__,
+                )
+                function[OpenAIField.ARGUMENTS] = "{}"
+                continue
+            if isinstance(value, str):
+                # Double-encoded payload: the string itself is JSON. Unpack it once.
+                unpacked = True
+                try:
+                    value = json.loads(value, parse_constant=_reject_non_finite_constant)
+                except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                    logger.warning(
+                        "tool call arguments is double-encoded but not unpackable; "
+                        "replacing with {} at messages[%s].tool_calls[%s] (%s)",
+                        message_index,
+                        call_index,
+                        type(exc).__name__,
+                    )
+                    function[OpenAIField.ARGUMENTS] = "{}"
+                    continue
+            if not isinstance(value, dict):
+                logger.warning(
+                    "tool call arguments is not a JSON object; replacing with {} at messages[%s].tool_calls[%s]",
+                    message_index,
+                    call_index,
+                )
+                function[OpenAIField.ARGUMENTS] = "{}"
+                continue
+            if unpacked:
+                function[OpenAIField.ARGUMENTS] = json.dumps(value)
 
 
 def exchange_tool_content(message: dict) -> None:

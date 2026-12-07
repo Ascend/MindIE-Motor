@@ -37,6 +37,7 @@ from motor.coordinator.api_server.inference_server import (
     _validate_message_array,
     _validate_openai_request,
     _validate_positive_int_field,
+    _validate_tool_call_pairing,
 )
 from motor.coordinator.domain.request_manager import RequestManager
 from motor.config.coordinator import CoordinatorConfig, RateLimitConfig
@@ -635,7 +636,7 @@ class TestCoordinatorServer:
             assert "request_type" in data["data"], "Response data missing request_type"
 
     def test_assistant_tool_call_without_content_is_forwarded_as_null(self):
-        """A WorkBuddy-style tool call should be normalized before forwarding."""
+        """An assistant tool_calls message may omit content; it is normalized to null."""
         response = self.openai_client.post(
             "/v1/chat/completions",
             json={
@@ -652,6 +653,7 @@ class TestCoordinatorServer:
                             }
                         ],
                     },
+                    {"role": "tool", "tool_call_id": "call_weather", "content": "22C"},
                 ],
             },
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.valid_api_key}"},
@@ -2726,6 +2728,7 @@ class TestValidateOpenaiMessageArray:
     """Validation for OpenAI tool-call messages with omitted content."""
 
     def test_assistant_tool_calls_may_omit_content(self):
+        """Assistant tool_calls without content is normalized to content=None."""
         message = {
             "role": "assistant",
             "tool_calls": [
@@ -2750,10 +2753,175 @@ class TestValidateOpenaiMessageArray:
             {"content": "missing role"},
         ],
     )
-    def test_rejects_messages_without_content_unless_assistant_has_tool_call(self, message):
+    def test_rejects_messages_without_role_or_content(self, message):
         with pytest.raises(HTTPException) as exc_info:
             _validate_message_array([message], OpenAIField.MESSAGES)
         assert exc_info.value.status_code == 400
+
+
+class TestValidateToolCallPairing:
+    """Validation for assistant tool_calls being answered by tool messages."""
+
+    def test_assistant_tool_calls_answered_by_tool_message(self):
+        """A tool_calls message followed by a matching tool message passes."""
+        messages = [
+            {"role": "user", "content": "look up the weather"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "f", "arguments": "{}"}}],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "sunny"},
+        ]
+        _validate_tool_call_pairing(messages)
+
+    def test_unanswered_tool_call_is_rejected(self):
+        """A tool_calls message without a matching tool message is rejected with 400."""
+        messages = [
+            {"role": "user", "content": "look up the weather"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "f", "arguments": "{}"}}],
+            },
+        ]
+        with pytest.raises(HTTPException) as exc_info:
+            _validate_tool_call_pairing(messages)
+        assert exc_info.value.status_code == 400
+        assert "call_1" in exc_info.value.detail
+
+    def test_messages_without_tool_calls_pass(self):
+        """Messages without any tool_calls pass."""
+        _validate_tool_call_pairing([{"role": "user", "content": "hi"}])
+
+    def test_tool_call_id_must_be_non_empty_string(self):
+        """A non-string tool_calls[].id is rejected with a locatable 400."""
+        messages = [
+            {"role": "user", "content": "hi"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": {"nested": "object"}, "type": "function", "function": {"name": "f", "arguments": "{}"}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+        ]
+        with pytest.raises(HTTPException) as exc_info:
+            _validate_tool_call_pairing(messages)
+        assert exc_info.value.status_code == 400
+        assert "messages[1].tool_calls[0].id" in exc_info.value.detail
+
+    def test_tool_call_id_must_be_non_empty_string_on_tool_message(self):
+        """A non-string tool_call_id is rejected with a locatable 400."""
+        messages = [
+            {"role": "user", "content": "hi"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "f", "arguments": "{}"}}],
+            },
+            {"role": "tool", "tool_call_id": ["call_1"], "content": "ok"},
+        ]
+        with pytest.raises(HTTPException) as exc_info:
+            _validate_tool_call_pairing(messages)
+        assert exc_info.value.status_code == 400
+        assert "messages[2].tool_call_id" in exc_info.value.detail
+
+    def test_interleaving_message_between_call_and_result_is_rejected(self):
+        """A non-tool message between the call and its result is rejected (adjacent batch)."""
+        messages = [
+            {"role": "user", "content": "hi"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "f", "arguments": "{}"}}],
+            },
+            {"role": "user", "content": "interrupt"},
+            {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+        ]
+        with pytest.raises(HTTPException) as exc_info:
+            _validate_tool_call_pairing(messages)
+        assert exc_info.value.status_code == 400
+
+    def test_duplicate_tool_call_ids_are_rejected(self):
+        """Two tool calls sharing one id in the same batch are rejected."""
+        messages = [
+            {"role": "user", "content": "hi"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "f", "arguments": "{}"}},
+                    {"id": "call_1", "type": "function", "function": {"name": "g", "arguments": "{}"}},
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+        ]
+        with pytest.raises(HTTPException) as exc_info:
+            _validate_tool_call_pairing(messages)
+        assert exc_info.value.status_code == 400
+        assert "Duplicate" in exc_info.value.detail
+
+    def test_parallel_results_may_arrive_out_of_order(self):
+        """Same-batch parallel tool results may be answered in any order."""
+        messages = [
+            {"role": "user", "content": "hi"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "f", "arguments": "{}"}},
+                    {"id": "call_2", "type": "function", "function": {"name": "g", "arguments": "{}"}},
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_2", "content": "b"},
+            {"role": "tool", "tool_call_id": "call_1", "content": "a"},
+        ]
+        _validate_tool_call_pairing(messages)
+
+    def test_orphan_tool_message_is_rejected(self):
+        """A tool message without a preceding assistant tool_calls batch is rejected."""
+        messages = [{"role": "tool", "tool_call_id": "call_1", "content": "ok"}]
+        with pytest.raises(HTTPException) as exc_info:
+            _validate_tool_call_pairing(messages)
+        assert exc_info.value.status_code == 400
+
+    def test_continue_final_message_allows_trailing_unanswered_tool_calls(self):
+        """continue_final_message=true allows only the trailing assistant tool_calls without a tool reply."""
+        body = {
+            "model": "m",
+            "continue_final_message": True,
+            "messages": [
+                {"role": "user", "content": "look up the weather"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "f", "arguments": "{}"}}],
+                },
+            ],
+        }
+        _validate_openai_request(body, RequestType.OPENAI)
+
+    def test_continue_final_message_still_validates_earlier_unanswered_tool_calls(self):
+        """continue_final_message=true with a text-only trailing message still rejects an earlier unanswered call."""
+        body = {
+            "model": "m",
+            "continue_final_message": True,
+            "messages": [
+                {"role": "user", "content": "look up the weather"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "f", "arguments": "{}"}}],
+                },
+                {"role": "assistant", "content": "it is sunny"},
+            ],
+        }
+        with pytest.raises(HTTPException) as exc_info:
+            _validate_openai_request(body, RequestType.OPENAI)
+        assert exc_info.value.status_code == 400
+        assert "call_1" in exc_info.value.detail
 
 
 class TestValidateOpenaiStreamOptions:

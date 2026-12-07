@@ -40,6 +40,7 @@ from motor.coordinator.scheduler.policy.utils import (
     content_parts_to_string,
     preprocess_messages_for_standard,
     preprocess_messages_for_dsv4,
+    sanitize_tool_call_arguments,
 )
 from motor.common.resources.endpoint import Endpoint, Workload
 from motor.common.utils.singleton import ThreadSafeSingleton
@@ -1937,11 +1938,11 @@ class TestExchangeArguments:
         exchange_arguments(message)
         assert message["tool_calls"][0]["function"]["arguments"] == {"city": "Shanghai"}
 
-    def test_invalid_json_string(self):
-        """Test: invalid json string"""
+    def test_invalid_json_string_is_normalized_to_empty_object(self):
+        """Malformed tool-call arguments are normalized to an empty object, not left as-is."""
         message = {"tool_calls": [{"function": {"arguments": '{"city": "Beijing", invalid json}'}}]}
-        with pytest.raises(json.JSONDecodeError):
-            exchange_arguments(message)
+        exchange_arguments(message)
+        assert message["tool_calls"][0]["function"]["arguments"] == {}
 
     def test_multiple_tool_calls(self):
         """Test: multiple tool calls"""
@@ -1980,6 +1981,50 @@ class TestExchangeArguments:
         original = deepcopy(message)
         exchange_arguments(message)
         assert message == original
+
+
+class TestSanitizeToolCallArguments:
+    """Test sanitize_tool_call_arguments function."""
+
+    def test_invalid_json_arguments_replaced_with_empty_object(self):
+        """Malformed JSON arguments are normalized to '{}' so the engine does not reject them."""
+        messages = [{"role": "assistant", "tool_calls": [{"function": {"arguments": "not valid json"}}]}]
+        sanitize_tool_call_arguments(messages)
+        assert messages[0]["tool_calls"][0]["function"]["arguments"] == "{}"
+
+    @pytest.mark.parametrize(
+        "arguments",
+        ['{"city": "Beijing"}', {"city": "Beijing"}, None],
+    )
+    def test_valid_arguments_unchanged(self, arguments):
+        """Valid JSON strings and non-string arguments are left untouched."""
+        messages = [{"role": "assistant", "tool_calls": [{"function": {"arguments": arguments}}]}]
+        original = deepcopy(messages)
+        sanitize_tool_call_arguments(messages)
+        assert messages == original
+
+    def test_non_list_input_ignored(self):
+        """None or non-list input is a no-op."""
+        assert sanitize_tool_call_arguments(None) is None
+        assert sanitize_tool_call_arguments("not-a-list") is None
+
+    def test_double_encoded_json_object_is_unpacked(self):
+        """A double-encoded JSON object string is unpacked to preserve arguments."""
+        messages = [{"role": "assistant", "tool_calls": [{"function": {"arguments": '"{\\"city\\": \\"Beijing\\"}"'}}]}]
+        sanitize_tool_call_arguments(messages)
+        assert messages[0]["tool_calls"][0]["function"]["arguments"] == '{"city": "Beijing"}'
+
+    def test_nan_arguments_replaced_with_empty_object(self):
+        """NaN arguments (non-strict JSON) are replaced with '{}'."""
+        messages = [{"role": "assistant", "tool_calls": [{"function": {"arguments": '{"value": NaN}'}}]}]
+        sanitize_tool_call_arguments(messages)
+        assert messages[0]["tool_calls"][0]["function"]["arguments"] == "{}"
+
+    def test_non_object_json_replaced_with_empty_object(self):
+        """Non-object JSON arguments are replaced with '{}'."""
+        messages = [{"role": "assistant", "tool_calls": [{"function": {"arguments": "[1, 2, 3]"}}]}]
+        sanitize_tool_call_arguments(messages)
+        assert messages[0]["tool_calls"][0]["function"]["arguments"] == "{}"
 
 
 class TestExchangeToolContent:

@@ -156,6 +156,106 @@ def _validate_message_array(messages: list[Any], field_name: str) -> None:
                 )
 
 
+def _is_valid_tool_call_id(call_id: Any) -> bool:
+    """Return whether a tool call identifier is a non-empty string."""
+    return isinstance(call_id, str) and bool(call_id)
+
+
+def _validate_tool_call_pairing(messages: list[Any], *, allow_unanswered_last: bool = False) -> None:
+    """Validate that each assistant tool_calls batch is answered by an adjacent tool batch.
+
+    Aligns with DeepSeek/OpenAI pairing rules:
+
+    * every assistant ``tool_calls`` batch must be immediately followed by
+      ``role=tool`` messages answering each ``tool_call_id`` (no interleaving
+      user/assistant turns);
+    * the pairing is one-to-one: duplicate ``tool_call_id`` values and orphan tool
+      messages are rejected, while parallel results may arrive in any order;
+    * when ``allow_unanswered_last`` is true, only the trailing assistant
+      ``tool_calls`` batch may remain unanswered (``continue_final_message``).
+
+    Raises a locatable HTTP 400 on mismatch.
+    """
+    i = 0
+    n = len(messages)
+    while i < n:
+        message = messages[i]
+        if not isinstance(message, dict):
+            i += 1
+            continue
+        role = message.get(OpenAIField.ROLE)
+        if role == "assistant":
+            tool_calls = message.get(OpenAIField.TOOLS_CALLS)
+            if isinstance(tool_calls, list) and tool_calls:
+                ids: list[str] = []
+                for j, call in enumerate(tool_calls):
+                    if not isinstance(call, dict):
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=(
+                                f"Invalid tool call at messages[{i}].{OpenAIField.TOOLS_CALLS}[{j}]: must be an object"
+                            ),
+                        )
+                    call_id = call.get(OpenAIField.ID)
+                    path = f"messages[{i}].{OpenAIField.TOOLS_CALLS}[{j}].{OpenAIField.ID}"
+                    if not _is_valid_tool_call_id(call_id):
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Invalid {path}: must be a non-empty string",
+                        )
+                    if call_id in ids:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=(f"Duplicate {OpenAIField.ID} {call_id!r} in assistant message at index {i}"),
+                        )
+                    ids.append(call_id)
+                pending = list(ids)
+                j = i + 1
+                while j < n and pending:
+                    next_message = messages[j]
+                    if not isinstance(next_message, dict) or next_message.get(OpenAIField.ROLE) != "tool":
+                        break
+                    tool_call_id = next_message.get(OpenAIField.TOOL_CALL_ID)
+                    path = f"messages[{j}].{OpenAIField.TOOL_CALL_ID}"
+                    if not _is_valid_tool_call_id(tool_call_id):
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Invalid {path}: must be a non-empty string",
+                        )
+                    if tool_call_id not in pending:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=(
+                                f"Tool message at index {j} answers {OpenAIField.TOOL_CALL_ID} "
+                                f"{tool_call_id!r} which has no matching tool call in the assistant "
+                                f"message at index {i}"
+                            ),
+                        )
+                    pending.remove(tool_call_id)
+                    j += 1
+                if pending:
+                    # Only the trailing assistant message (the one being continued) may
+                    # keep unanswered tool_calls; earlier batches are always validated.
+                    if not (allow_unanswered_last and i == n - 1):
+                        missing = ", ".join(repr(cid) for cid in pending)
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=(
+                                "An assistant message with 'tool_calls' must be followed by tool messages "
+                                "responding to each 'tool_call_id'. (insufficient tool messages following "
+                                f"tool_calls message at index {i}; missing tool_call_id: {missing})"
+                            ),
+                        )
+                i = j
+                continue
+        elif role == "tool":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Tool message at index {i} has no preceding assistant tool_calls batch",
+            )
+        i += 1
+
+
 def _validate_responses_input_items(input_items: list[Any]) -> None:
     """Validate Responses message items while deferring other typed items to the engine."""
     if not input_items:
@@ -270,6 +370,14 @@ def _validate_openai_request(body_json: dict[str, Any], request_type: RequestTyp
             pass
         else:
             _validate_message_array(body_json[OpenAIField.MESSAGES], OpenAIField.MESSAGES)
+            # ``continue_final_message`` asks the engine to keep generating the final
+            # assistant message (typically an in-progress tool_call), so only that
+            # trailing message's ``tool_calls`` may be left unanswered. Every earlier
+            # batch is still validated for a matching adjacent tool reply.
+            _validate_tool_call_pairing(
+                body_json[OpenAIField.MESSAGES],
+                allow_unanswered_last=bool(body_json.get("continue_final_message")),
+            )
 
 
 def _validate_responses_request(body_json: dict[str, Any]) -> None:

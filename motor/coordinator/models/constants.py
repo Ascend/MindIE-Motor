@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 # Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -56,14 +55,16 @@ class OpenAIField(StrEnum):
     MAX_TOKENS = "max_tokens"
     MAX_COMPLETION_TOKENS = "max_completion_tokens"
     COMPLETION_TOKENS = "completion_tokens"
-    PROMPT_TOKEN_IDS = "prompt_token_ids"
+    PROMPT_TOKEN_IDS = "prompt_token_ids"  # nosec B105 -- OpenAI request field name, not a credential
     CHOICES = "choices"
     USAGE = "usage"
-    TOKEN_IDS = "token_ids"
+    TOKEN_IDS = "token_ids"  # nosec B105 -- OpenAI response field name, not a credential
     DELTA = "delta"
     TEXT = "text"
     MESSAGE = "message"
     TOOLS = "tools"
     TOOLS_CALLS = "tool_calls"
-    FUNCTION = "function" 
+    TOOL_CALL_ID = "tool_call_id"
+    ID = "id"
+    FUNCTION = "function"
     ARGUMENTS = "arguments"

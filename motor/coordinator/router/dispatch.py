@@ -20,6 +20,7 @@
 # See the respective licenses for more details.
 
 import asyncio
+import copy
 import string
 import uuid
 from functools import wraps
@@ -52,6 +53,7 @@ from motor.coordinator.domain.scheduling import has_decode_colocation_candidate
 from motor.coordinator.router.strategies.pd_hybrid import PDHybridRouter
 from motor.coordinator.router.strategies.unified_pd import UnifiedPDRouter
 from motor.coordinator.scheduler.policy.kv_cache_affinity import adapt_context_budget
+from motor.coordinator.scheduler.policy.utils import sanitize_tool_call_arguments
 from motor.coordinator.router.upstream_error import (
     UpstreamHTTPError,
     render_transport_error,
@@ -68,6 +70,7 @@ import motor.common.utils.error as cancel_error
 from motor.common.utils.error import RequestCancelledError
 
 logger = get_logger(__name__)
+
 
 _TRACEPARENT_TRACE_ID_INDEX = 1
 _TRACE_ID_LENGTH = 32
@@ -547,6 +550,14 @@ async def __create_request_info(
 
     apply_session_control_autofill(request_json)
     ensure_minimum_messages_for_session_edits(request_json, req_data)
+    # ``req_data`` is a shallow copy of ``request_json``: deep-copy the message list
+    # before in-place normalization so the original body (reused by retry / precision
+    # sampling) is left untouched.
+    messages = req_data.get(OpenAIField.MESSAGES)
+    if isinstance(messages, list):
+        messages = copy.deepcopy(messages)
+        req_data[OpenAIField.MESSAGES] = messages
+    sanitize_tool_call_arguments(messages)
     agent_hint_info = parse_agent_hint(
         request_json,
         headers=dict(raw_request.headers),
