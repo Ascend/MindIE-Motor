@@ -184,7 +184,7 @@ def test_single_container_script_isolates_paths_and_preserves_role_environment(t
         "if sys.argv[2] == 'ccae_reporter.run':\n    role = 'reporter-' + sys.argv[3].lower()\n"
         "elif sys.argv[2] == 'parent':\n    role = 'parent'\n"
         "target = Path(os.environ['CAPTURE_DIR']) / (role + '-' + index + '.json')\n"
-        "target.write_text(json.dumps(dict(os.environ)))\n",
+        "target.write_text(json.dumps({**os.environ, 'argv': sys.argv[3:]}))\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -220,6 +220,7 @@ def test_single_container_script_isolates_paths_and_preserves_role_environment(t
         for name in (
             "set_cann_env",
             "apply_patches",
+            "set_kv_conductor_env",
             "set_prefill_env",
             "set_decode_env",
             "set_union_env",
@@ -243,6 +244,8 @@ def test_single_container_script_isolates_paths_and_preserves_role_environment(t
         "USER_CONFIG_PATH": config.as_posix(),
         "CAPTURE_DIR": str(captured),
         "KV_STORE_BACKEND": "mooncake",
+        "KV_CONDUCTOR_PORT": "13333",
+        "POD_IP": "::1" if hybrid else "127.0.0.1",
     }
     subprocess.run(
         ["bash"],
@@ -260,12 +263,14 @@ def test_single_container_script_isolates_paths_and_preserves_role_environment(t
             "controller-0",
             "coordinator-0",
             "kv_store-0",
+            "kv_conductor-0",
             "reporter-controller-0",
             "reporter-coordinator-0",
             "parent-0",
         }
         | engines
     )
+    assert observed["kv_conductor-0"]["argv"] == ["--host", "::" if hybrid else "0.0.0.0", "--port", "13333"]
     for name in ("kv_store-0", "reporter-controller-0", "reporter-coordinator-0", "parent-0"):
         assert "MOTOR_LOG_PATH" not in observed[name]
         assert "SERVICE_ENGINE_LOG_PATH" not in observed[name]

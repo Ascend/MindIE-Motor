@@ -35,7 +35,7 @@ fn extract_ip_from_endpoint(endpoint: &str) -> Option<String> {
     // IPv6 bracket notation: tcp://[::1]:5557
     if let Some(rest) = without_prefix.strip_prefix('[') {
         let close_bracket = rest.find(']')?;
-        return Some(rest[..close_bracket].to_string());
+        return Some(crate::backend::canonical_host(&rest[..close_bracket]));
     }
     // IPv4 or hostname: tcp://10.0.0.1:5557
     let colon_pos = without_prefix.rfind(':')?;
@@ -774,18 +774,33 @@ pub struct WorkerSummary {
 use serde::Serialize;
 
 #[cfg(test)]
+#[path = "../tests/common/ipv6.rs"]
+mod ipv6_test_support;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
     async fn test_node_pool_replay_without_backend_id_clears_node_dps() {
+        check_node_pool_replay("127.0.0.1").await;
+    }
+
+    #[tokio::test]
+    async fn test_node_pool_replay_without_backend_id_clears_node_dps_over_ipv6() {
+        if super::ipv6_test_support::ipv6_loopback_available() {
+            check_node_pool_replay("[::1]").await;
+        }
+    }
+
+    async fn check_node_pool_replay(host: &str) {
         let registry = WorkerRegistry::new();
         let entry = registry.indexer.get_or_create("model", "default");
         for dp_rank in [0, 1] {
             let request: RegisterRequest = serde_json::from_value(serde_json::json!({
                 "instance_id": "engine", "dp_rank": dp_rank, "type": "vLLM",
                 "store_backend": "YuanRong", "modelname": "model", "block_size": 4,
-                "medium_endpoints": {"npu": format!("tcp://127.0.0.1:{}", 15557 + dp_rank)}
+                "medium_endpoints": {"npu": format!("tcp://{host}:{}", 15557 + dp_rank)}
             }))
             .unwrap();
             registry.register(&request).await.unwrap();
@@ -821,7 +836,8 @@ mod tests {
         router.set_rcvtimeo(5000).unwrap();
         router.set_sndtimeo(5000).unwrap();
         router.set_linger(0).unwrap();
-        router.bind("tcp://127.0.0.1:*").unwrap();
+        router.set_ipv6(host == "[::1]").unwrap();
+        router.bind(&format!("tcp://{host}:*")).unwrap();
         let replay_endpoint = router.get_last_endpoint().unwrap().unwrap();
         let publisher = tokio::task::spawn_blocking(move || {
             let request = router.recv_multipart(0).unwrap();
@@ -850,7 +866,7 @@ mod tests {
         let request: RegisterRequest = serde_json::from_value(serde_json::json!({
             "instance_id": "yuanrong-pool-127.0.0.1-model", "dp_rank": 0,
             "type": "vLLM", "store_backend": "YuanRong", "modelname": "model",
-            "block_size": 4, "medium_endpoints": {"cpu": "tcp://127.0.0.1:25558"},
+            "block_size": 4, "medium_endpoints": {"cpu": format!("tcp://{host}:25558")},
             "replay_endpoint": replay_endpoint
         }))
         .unwrap();
@@ -872,6 +888,17 @@ mod tests {
         })
         .await
         .expect("pool replay must clear CPU blocks on every DP on the node");
+    }
+
+    #[test]
+    fn equivalent_ipv6_index_keys_are_removed() {
+        let index = HbmIpIndex::default();
+        let endpoints =
+            |host: &str| HashMap::from([("npu".into(), format!("tcp://[{host}]:5557"))]);
+        add_hbm_ip_index_entries(&index, &endpoints("2001:0DB8:0:0:0:0:0:1"), "engine", 1);
+        assert_eq!(index.read()["2001:db8::1"], [("engine".into(), 1)]);
+        remove_hbm_ip_index_entries(&index, &endpoints("2001:db8::1"), "engine", 1);
+        assert!(index.read().is_empty());
     }
 
     #[test]

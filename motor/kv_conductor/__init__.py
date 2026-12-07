@@ -81,7 +81,7 @@ def start(
     Parameters
     ----------
     host:
-        Bind address (default ``::`` — dual-stack IPv4/IPv6).
+        Bind address (default ``::``, IPv4 acceptance depends on system configuration).
     port:
         HTTP listen port.
     extra_args:

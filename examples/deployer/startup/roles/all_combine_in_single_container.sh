@@ -145,7 +145,7 @@ esac
 # kv_conductor_config.http_server_port is configured.
 if [ -n "${KV_CONDUCTOR_PORT:-}" ]; then
     set_kv_conductor_env
-    ROLE=kv_conductor python3 -m motor.kv_conductor --host 0.0.0.0 --port "$KV_CONDUCTOR_PORT" &
+    ROLE=kv_conductor python3 -m motor.kv_conductor --host "$(kv_conductor_bind_host)" --port "$KV_CONDUCTOR_PORT" &
     motor_track_child $!
     echo "pull up kv conductor: ${KV_CONDUCTOR_SERVICE:-$POD_IP}:$KV_CONDUCTOR_PORT"
 fi
