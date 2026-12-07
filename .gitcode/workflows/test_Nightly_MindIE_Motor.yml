@@ -1,0 +1,199 @@
+name: test_Nightly-CI-Component-pipeline_MindIE_Motor
+
+on:
+  # schedule:
+  #   - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      MOTOR_BRANCH:
+        required: true
+        type: string
+        default: "master"
+        description: "Motor 源码分支/tag：stage_0 checkout、OBS 产物分层、Dockerfile 分支"
+      MOTOR_VERSION:
+        required: true
+        type: string
+        default: "3.3.0"
+        description: "Motor 版本号：写入 wheel（motor/__init__.py）与镜像 label（Version）"
+      VLLM_ASCEND_VERSION:
+        required: false
+        type: string
+        default: "v0.30.0"
+        description: "tag基础镜像版本前缀"
+      VLLM_ASCEND_NIGHTLY_SPEC:
+        required: false
+        type: string
+        default: "main@20261120-r136"
+        description: "nightly基础镜像版本前缀"
+      BASE_IMAGE_TYPE:
+        required: true
+        type: string
+        default: "nightly"
+        description: "基础镜像模式"
+  workflow_call:
+    inputs:
+      MOTOR_BRANCH:
+        required: true
+        type: string
+        default: "master"
+        description: "Motor 源码分支/tag：stage_0 checkout、OBS 产物分层、Dockerfile 分支"
+      MOTOR_VERSION:
+        required: true
+        type: string
+        default: "3.3.0"
+        description: "Motor 版本号：写入 wheel（motor/__init__.py）与镜像 label（Version）"
+      VLLM_ASCEND_VERSION:
+        required: false
+        type: string
+        default: "v0.30.0"
+        description: "tag基础镜像版本前缀"
+      VLLM_ASCEND_NIGHTLY_SPEC:
+        required: false
+        type: string
+        default: "main@20261120-r136"
+        description: "nightly基础镜像版本前缀"
+      BASE_IMAGE_TYPE:
+        required: true
+        type: string
+        default: "nightly"
+        description: "基础镜像模式"
+env:
+  MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+  MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+  MINDIE_VERSION: "3.3.0"
+  VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+  NIGHTLY_IMAGE: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly"
+  BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+  VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+stages:
+  stage_0:
+    name: 编译构建
+    select: selected_by_default
+    jobs:
+      MindIE-Motor_arm:
+        name: Nightly_MindIE-Motor_arm
+        select: selected_by_default
+        permissions:
+          repository: read
+        uses: .gitcode/workflows/.test_build_mindie-motor.yml
+        with:
+          MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+          MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+          # MOTOR_BRANCH / MOTOR_VERSION 不再经 with: 透传（平台不渲染），
+          IMAGE_FLAG: "swr.cn-north-4.myhuaweicloud.com/inference/mindie_motor_arm:20261009"
+          runs_on_arch: "arm"
+          MINDIE_VERSION: ${{ inputs.MOTOR_VERSION }}
+          MSPROBE_VERSION: "cba47dbbbcfc611aecd67943321100c67485b170"
+          WHEEL_NAME: "test_MindIE-Motor_all_aarch64.tar.gz"
+          OBS_BUCKET: "mindie"
+          OBS_ENDPOINT: "https://obs.cn-north-4.myhuaweicloud.com"
+          OBS_HTTP_BASE: "http://mindie.obs.cn-north-4.myhuaweicloud.com"
+
+      MindIE-Motor_x86:
+        name: Nightly_MindIE-Motor_x86
+        select: selected_by_default
+        permissions:
+          repository: read
+        uses: .gitcode/workflows/.test_build_mindie-motor.yml
+        with:
+          MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+          MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+          # MOTOR_BRANCH / MOTOR_VERSION 不再经 with: 透传（平台不渲染），
+          IMAGE_FLAG: "swr.cn-north-4.myhuaweicloud.com/inference/mindie_motor_x86:20261009"
+          runs_on_arch: "x86"
+          MINDIE_VERSION: ${{ inputs.MOTOR_VERSION }}
+          MSPROBE_VERSION: "cba47dbbbcfc611aecd67943321100c67485b170"
+          WHEEL_NAME: "test_MindIE-Motor_all_x86_64.tar.gz"
+          OBS_BUCKET: "mindie"
+          OBS_ENDPOINT: "https://obs.cn-north-4.myhuaweicloud.com"
+          OBS_HTTP_BASE: "http://mindie.obs.cn-north-4.myhuaweicloud.com"
+  # ============================================================
+  # stage_1：镜像制作（12 个 cell，直接调用平台可复用工作流 v2.0.0）
+  # 镜像制作（子流水线内部 12 个 job 用 needs 全串行）
+  # ============================================================
+  stage_1:
+    name: 镜像制作
+    select: selected_by_default
+    jobs:
+      Build_nightly_image:
+        name: Build_nightly_image
+        select: selected_by_default
+        permissions:
+          repository: read
+          id-token: write
+        uses: .gitcode/workflows/.test_nightly-mindie-motor-buildkit.yml
+        with:
+          MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+          MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+          BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+          VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+          VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+          DOCKERFILE_REPO: "Ascend/MindIE-Motor"
+  # ============================================================
+  # stage_2：冒烟测试
+  # ============================================================
+  stage_2:
+    name: 冒烟测试
+    select: selected_by_default
+    jobs:
+      Test_image_pull:
+        name: Test_image_pull
+        select: selected_by_default
+        permissions:
+          repository: read
+          id-token: write
+        uses: .gitcode/workflows/.test_nightly_smoke.yml
+        with:
+          testcase_config_file: "resources/pytest_mindie_motor_test0.ini"
+          image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
+
+      Test_nightly_smoke1:
+        name: Test_nightly_smoke1
+        select: selected_by_default
+        permissions:
+          repository: read
+          id-token: write
+        needs: Test_image_pull
+        if: "${{ always() }}"
+        uses: .gitcode/workflows/.test_nightly_smoke.yml
+        with:
+          testcase_config_file: "resources/pytest_mindie_motor_test1.ini"
+          image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
+
+      Test_nightly_smoke2:
+        name: Test_nightly_smoke2
+        select: selected_by_default
+        permissions:
+          repository: read
+          id-token: write
+        needs: Test_nightly_smoke1
+        if: "${{ always() }}"
+        uses: .gitcode/workflows/.test_nightly_smoke.yml
+        with:
+          testcase_config_file: "resources/pytest_mindie_motor_test2.ini"
+          image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
+      Test_nightly_smoke3:
+        name: Test_nightly_smoke3
+        select: selected_by_default
+        permissions:
+          repository: read
+          id-token: write
+        needs: Test_nightly_smoke2
+        if: "${{ always() }}"
+        uses: .gitcode/workflows/.test_nightly_smoke.yml
+        with:
+          testcase_config_file: "resources/pytest_mindie_motor_test3.ini"
+          image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
+
+      Test_nightly_smoke4:
+        name: Test_nightly_smoke4
+        select: selected_by_default
+        permissions:
+          repository: read
+          id-token: write
+        needs: Test_nightly_smoke3
+        if: "${{ always() }}"
+        uses: .gitcode/workflows/.test_nightly_smoke.yml
+        with:
+          testcase_config_file: "resources/pytest_mindie_motor_test4.ini"
+          image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"

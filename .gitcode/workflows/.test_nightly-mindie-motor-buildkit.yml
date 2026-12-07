@@ -1,0 +1,684 @@
+name: Build_Nightly_Image
+
+on:
+  workflow_call:
+    inputs:
+      # 这 5 个是手动入参：主流水线 with: 有渲染限制，实际以 OBS params.env 为准
+      # （resolve_dispatch_inputs.sh 的 load_dispatch_params 拉取），这里不给默认值，
+      # 避免"没透传成功"被当成真的用了 master/3.3.0。
+      MOTOR_BRANCH:
+        required: false
+        type: string
+      BASE_IMAGE_TYPE:
+        required: false
+        type: string
+        description: "基础镜像模式：tag | nightly"
+      VLLM_ASCEND_NIGHTLY_SPEC:
+        required: false
+        type: string
+        description: "nightly 基础镜像"
+      DOCKERFILE_REPO:
+        required: false
+        type: string
+        default: "ComputingActionTest/MindIE-Motor"
+        description: "Dockerfile 所在仓库"
+      MOTOR_VERSION:
+        required: false
+        type: string
+        description: "Motor 版本号（镜像 label）"
+      VLLM_ASCEND_VERSION:
+        required: false
+        type: string
+        description: "基础镜像版本前缀（tag 模式）"
+
+  workflow_dispatch:
+    inputs:
+      MOTOR_BRANCH:
+        required: false
+        type: string
+        default: "master"
+      BASE_IMAGE_TYPE:
+        required: false
+        type: string
+        default: "nightly"
+        description: "基础镜像模式：tag | nightly"
+      VLLM_ASCEND_NIGHTLY_SPEC:
+        required: false
+        type: string
+        default: "main@20261120-r136"
+        description: "nightly 基础镜像"
+      MOTOR_VERSION:
+        required: false
+        type: string
+        default: "3.3.0"
+      VLLM_ASCEND_VERSION:
+        required: false
+        type: string
+        default: "v0.30.0"
+        description: "基础镜像版本前缀（tag 模式）"
+      DOCKERFILE_REPO:
+        required: false
+        type: string
+        default: "ComputingActionTest/MindIE-Motor"
+        description: "Dockerfile 所在仓库"
+#   repo = swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-ascend
+#   tag  = v0.30.0[-a3|-a5][-openeuler]
+jobs:
+  Build_910b_ubuntu_arm:
+    name: Build_910b_ubuntu_arm
+    select: selected_by_default
+    permissions:
+      repository: read
+      id-token: write
+    runs-on: [ self-hosted, buildkitTest ]
+    timeout-minutes: 120
+    env:
+      DOCKER_CONFIG: /home/user/.docker
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+      VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+      VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+      DOCKERFILE_REPO: ${{ inputs.DOCKERFILE_REPO }}
+      DEVICE: "a2"
+      OS_NAME: "ubuntu"
+      WHEEL_ARCH: "aarch64"
+      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
+      HARBOR_IMAGE: "atlas-ci/test-mindie-motor-nightly"
+      HARBOR_TAG: "gitcode-action-test-ubuntu-aarch64-910b-latest"
+      BUILDKIT_REPO: "test-mindie-motor-nightly-ubuntu-aarch64-910b"
+      TARGET_PLATFORMS: "linux/arm64"
+      OUTPUT_MODE: "both"
+      OBS_ENDPOINT: "obs.cn-north-4.myhuaweicloud.com"
+      OBS_BUCKET: "mindie"
+      OBS_COMPRESS: "1"
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: build and push
+        env:
+          GITCODE_TOKEN: ${{ atomgit.token }}
+        run: |
+          cd "${ATOMGIT_WORKSPACE}"
+          bash .gitcode/workflows/scripts/build_image.sh
+  Build_910b_ubuntu_x86:
+    name: Build_910b_ubuntu_x86
+    select: selected_by_default
+    needs: [Build_910b_ubuntu_arm]
+    permissions:
+      repository: read
+      id-token: write
+    runs-on: [ self-hosted, buildkitTest ]
+    timeout-minutes: 120
+    env:
+      DOCKER_CONFIG: /home/user/.docker
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+      VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+      VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+      DOCKERFILE_REPO: ${{ inputs.DOCKERFILE_REPO }}
+      DEVICE: "a2"
+      OS_NAME: "ubuntu"
+      WHEEL_ARCH: "x86_64"
+      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
+      HARBOR_IMAGE: "atlas-ci/test-mindie-motor-nightly"
+      HARBOR_TAG: "gitcode-action-test-ubuntu-x86_64-910b-latest"
+      BUILDKIT_REPO: "test-mindie-motor-nightly-ubuntu-x86_64-910b"
+      TARGET_PLATFORMS: "linux/amd64"
+      OUTPUT_MODE: "obs"
+      OBS_ENDPOINT: "obs.cn-north-4.myhuaweicloud.com"
+      OBS_BUCKET: "mindie"
+      OBS_COMPRESS: "1"
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: build and push
+        env:
+          GITCODE_TOKEN: ${{ atomgit.token }}
+        run: |
+          cd "${ATOMGIT_WORKSPACE}"
+          bash .gitcode/workflows/scripts/build_image.sh
+  Build_910b_openeuler_arm:
+    name: Build_910b_openeuler_arm
+    select: selected_by_default
+    permissions:
+      repository: read
+      id-token: write
+    runs-on: [ self-hosted, buildkitTest ]
+    timeout-minutes: 120
+    env:
+      DOCKER_CONFIG: /home/user/.docker
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+      VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+      VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+      DOCKERFILE_REPO: ${{ inputs.DOCKERFILE_REPO }}
+      DEVICE: "a2"
+      OS_NAME: "openeuler"
+      WHEEL_ARCH: "aarch64"
+      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
+      HARBOR_IMAGE: "atlas-ci/test-mindie-motor-nightly"
+      HARBOR_TAG: "gitcode-action-test-openeuler-aarch64-910b-latest"
+      BUILDKIT_REPO: "test-mindie-motor-nightly-openeuler-aarch64-910b"
+      TARGET_PLATFORMS: "linux/arm64"
+      OUTPUT_MODE: "obs"
+      OBS_ENDPOINT: "obs.cn-north-4.myhuaweicloud.com"
+      OBS_BUCKET: "mindie"
+      OBS_COMPRESS: "1"
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: build and push
+        env:
+          GITCODE_TOKEN: ${{ atomgit.token }}
+        run: |
+          cd "${ATOMGIT_WORKSPACE}"
+          bash .gitcode/workflows/scripts/build_image.sh
+  Build_910b_openeuler_x86:
+    name: Build_910b_openeuler_x86
+    select: selected_by_default
+    permissions:
+      repository: read
+      id-token: write
+    runs-on: [ self-hosted, buildkitTest ]
+    timeout-minutes: 120
+    env:
+      DOCKER_CONFIG: /home/user/.docker
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+      VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+      VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+      DOCKERFILE_REPO: ${{ inputs.DOCKERFILE_REPO }}
+      DEVICE: "a2"
+      OS_NAME: "openeuler"
+      WHEEL_ARCH: "x86_64"
+      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
+      HARBOR_IMAGE: "atlas-ci/test-mindie-motor-nightly"
+      HARBOR_TAG: "gitcode-action-test-openeuler-x86_64-910b-latest"
+      BUILDKIT_REPO: "test-mindie-motor-nightly-openeuler-x86_64-910b"
+      TARGET_PLATFORMS: "linux/amd64"
+      OUTPUT_MODE: "obs"
+      OBS_ENDPOINT: "obs.cn-north-4.myhuaweicloud.com"
+      OBS_BUCKET: "mindie"
+      OBS_COMPRESS: "1"
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: build and push
+        env:
+          GITCODE_TOKEN: ${{ atomgit.token }}
+        run: |
+          cd "${ATOMGIT_WORKSPACE}"
+          bash .gitcode/workflows/scripts/build_image.sh
+  Build_a3_ubuntu_arm:
+    name: Build_a3_ubuntu_arm
+    select: selected_by_default
+    permissions:
+      repository: read
+      id-token: write
+    runs-on: [ self-hosted, buildkitTest ]
+    timeout-minutes: 120
+    env:
+      DOCKER_CONFIG: /home/user/.docker
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+      VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+      VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+      DOCKERFILE_REPO: ${{ inputs.DOCKERFILE_REPO }}
+      DEVICE: "a3"
+      OS_NAME: "ubuntu"
+      WHEEL_ARCH: "aarch64"
+      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
+      HARBOR_IMAGE: "atlas-ci/test-mindie-motor-nightly"
+      HARBOR_TAG: "gitcode-action-test-ubuntu-aarch64-a3-latest"
+      BUILDKIT_REPO: "test-mindie-motor-nightly-ubuntu-aarch64-a3"
+      TARGET_PLATFORMS: "linux/arm64"
+      OUTPUT_MODE: "obs"
+      OBS_ENDPOINT: "obs.cn-north-4.myhuaweicloud.com"
+      OBS_BUCKET: "mindie"
+      OBS_COMPRESS: "1"
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: build and push
+        env:
+          GITCODE_TOKEN: ${{ atomgit.token }}
+        run: |
+          cd "${ATOMGIT_WORKSPACE}"
+          bash .gitcode/workflows/scripts/build_image.sh
+  Build_a3_ubuntu_x86:
+    name: Build_a3_ubuntu_x86
+    select: selected_by_default
+    needs: [Build_a3_ubuntu_arm]
+    permissions:
+      repository: read
+      id-token: write
+    runs-on: [ self-hosted, buildkitTest ]
+    timeout-minutes: 120
+    env:
+      DOCKER_CONFIG: /home/user/.docker
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+      VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+      VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+      DOCKERFILE_REPO: ${{ inputs.DOCKERFILE_REPO }}
+      DEVICE: "a3"
+      OS_NAME: "ubuntu"
+      WHEEL_ARCH: "x86_64"
+      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
+      HARBOR_IMAGE: "atlas-ci/test-mindie-motor-nightly"
+      HARBOR_TAG: "gitcode-action-test-ubuntu-x86_64-a3-latest"
+      BUILDKIT_REPO: "test-mindie-motor-nightly-ubuntu-x86_64-a3"
+      TARGET_PLATFORMS: "linux/amd64"
+      OUTPUT_MODE: "obs"
+      OBS_ENDPOINT: "obs.cn-north-4.myhuaweicloud.com"
+      OBS_BUCKET: "mindie"
+      OBS_COMPRESS: "1"
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: build and push
+        env:
+          GITCODE_TOKEN: ${{ atomgit.token }}
+        run: |
+          cd "${ATOMGIT_WORKSPACE}"
+          bash .gitcode/workflows/scripts/build_image.sh
+  Build_a3_openeuler_arm:
+    name: Build_a3_openeuler_arm
+    select: selected_by_default
+    permissions:
+      repository: read
+      id-token: write
+    runs-on: [ self-hosted, buildkitTest ]
+    timeout-minutes: 120
+    env:
+      DOCKER_CONFIG: /home/user/.docker
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+      VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+      VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+      DOCKERFILE_REPO: ${{ inputs.DOCKERFILE_REPO }}
+      DEVICE: "a3"
+      OS_NAME: "openeuler"
+      WHEEL_ARCH: "aarch64"
+      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
+      HARBOR_IMAGE: "atlas-ci/test-mindie-motor-nightly"
+      HARBOR_TAG: "gitcode-action-test-openeuler-aarch64-a3-latest"
+      BUILDKIT_REPO: "test-mindie-motor-nightly-openeuler-aarch64-a3"
+      TARGET_PLATFORMS: "linux/arm64"
+      OUTPUT_MODE: "obs"
+      OBS_ENDPOINT: "obs.cn-north-4.myhuaweicloud.com"
+      OBS_BUCKET: "mindie"
+      OBS_COMPRESS: "1"
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: build and push
+        env:
+          GITCODE_TOKEN: ${{ atomgit.token }}
+        run: |
+          cd "${ATOMGIT_WORKSPACE}"
+          bash .gitcode/workflows/scripts/build_image.sh
+  Build_a3_openeuler_x86:
+    name: Build_a3_openeuler_x86
+    select: selected_by_default
+    permissions:
+      repository: read
+      id-token: write
+    runs-on: [ self-hosted, buildkitTest ]
+    timeout-minutes: 120
+    env:
+      DOCKER_CONFIG: /home/user/.docker
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+      VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+      VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+      DOCKERFILE_REPO: ${{ inputs.DOCKERFILE_REPO }}
+      DEVICE: "a3"
+      OS_NAME: "openeuler"
+      WHEEL_ARCH: "x86_64"
+      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
+      HARBOR_IMAGE: "atlas-ci/test-mindie-motor-nightly"
+      HARBOR_TAG: "gitcode-action-test-openeuler-x86_64-a3-latest"
+      BUILDKIT_REPO: "test-mindie-motor-nightly-openeuler-x86_64-a3"
+      TARGET_PLATFORMS: "linux/amd64"
+      OUTPUT_MODE: "obs"
+      OBS_ENDPOINT: "obs.cn-north-4.myhuaweicloud.com"
+      OBS_BUCKET: "mindie"
+      OBS_COMPRESS: "1"
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: build and push
+        env:
+          GITCODE_TOKEN: ${{ atomgit.token }}
+        run: |
+          cd "${ATOMGIT_WORKSPACE}"
+          bash .gitcode/workflows/scripts/build_image.sh
+  Build_a5_ubuntu_arm:
+    name: Build_a5_ubuntu_arm
+    select: selected_by_default
+    permissions:
+      repository: read
+      id-token: write
+    runs-on: [ self-hosted, buildkitTest ]
+    timeout-minutes: 120
+    env:
+      DOCKER_CONFIG: /home/user/.docker
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+      VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+      VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+      DOCKERFILE_REPO: ${{ inputs.DOCKERFILE_REPO }}
+      DEVICE: "a5"
+      OS_NAME: "ubuntu"
+      WHEEL_ARCH: "aarch64"
+      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
+      HARBOR_IMAGE: "atlas-ci/test-mindie-motor-nightly"
+      HARBOR_TAG: "gitcode-action-test-ubuntu-aarch64-a5-latest"
+      BUILDKIT_REPO: "test-mindie-motor-nightly-ubuntu-aarch64-a5"
+      TARGET_PLATFORMS: "linux/arm64"
+      OUTPUT_MODE: "obs"
+      OBS_ENDPOINT: "obs.cn-north-4.myhuaweicloud.com"
+      OBS_BUCKET: "mindie"
+      OBS_COMPRESS: "1"
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: build and push
+        env:
+          GITCODE_TOKEN: ${{ atomgit.token }}
+        run: |
+          cd "${ATOMGIT_WORKSPACE}"
+          bash .gitcode/workflows/scripts/build_image.sh
+  Build_a5_ubuntu_x86:
+    name: Build_a5_ubuntu_x86
+    select: selected_by_default
+    needs: [Build_a5_ubuntu_arm]
+    permissions:
+      repository: read
+      id-token: write
+    runs-on: [ self-hosted, buildkitTest ]
+    timeout-minutes: 120
+    env:
+      DOCKER_CONFIG: /home/user/.docker
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+      VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+      VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+      DOCKERFILE_REPO: ${{ inputs.DOCKERFILE_REPO }}
+      DEVICE: "a5"
+      OS_NAME: "ubuntu"
+      WHEEL_ARCH: "x86_64"
+      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
+      HARBOR_IMAGE: "atlas-ci/test-mindie-motor-nightly"
+      HARBOR_TAG: "gitcode-action-test-ubuntu-x86_64-a5-latest"
+      BUILDKIT_REPO: "test-mindie-motor-nightly-ubuntu-x86_64-a5"
+      TARGET_PLATFORMS: "linux/amd64"
+      OUTPUT_MODE: "obs"
+      OBS_ENDPOINT: "obs.cn-north-4.myhuaweicloud.com"
+      OBS_BUCKET: "mindie"
+      OBS_COMPRESS: "1"
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: build and push
+        env:
+          GITCODE_TOKEN: ${{ atomgit.token }}
+        run: |
+          cd "${ATOMGIT_WORKSPACE}"
+          bash .gitcode/workflows/scripts/build_image.sh
+  Build_a5_openeuler_arm:
+    name: Build_a5_openeuler_arm
+    select: selected_by_default
+    permissions:
+      repository: read
+      id-token: write
+    runs-on: [ self-hosted, buildkitTest ]
+    timeout-minutes: 120
+    env:
+      DOCKER_CONFIG: /home/user/.docker
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+      VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+      VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+      DOCKERFILE_REPO: ${{ inputs.DOCKERFILE_REPO }}
+      DEVICE: "a5"
+      OS_NAME: "openeuler"
+      WHEEL_ARCH: "aarch64"
+      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
+      HARBOR_IMAGE: "atlas-ci/test-mindie-motor-nightly"
+      HARBOR_TAG: "gitcode-action-test-openeuler-aarch64-a5-latest"
+      BUILDKIT_REPO: "test-mindie-motor-nightly-openeuler-aarch64-a5"
+      TARGET_PLATFORMS: "linux/arm64"
+      OUTPUT_MODE: "obs"
+      OBS_ENDPOINT: "obs.cn-north-4.myhuaweicloud.com"
+      OBS_BUCKET: "mindie"
+      OBS_COMPRESS: "1"
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: build and push
+        env:
+          GITCODE_TOKEN: ${{ atomgit.token }}
+        run: |
+          cd "${ATOMGIT_WORKSPACE}"
+          bash .gitcode/workflows/scripts/build_image.sh
+  Build_a5_openeuler_x86:
+    name: Build_a5_openeuler_x86
+    select: selected_by_default
+    permissions:
+      repository: read
+      id-token: write
+    runs-on: [ self-hosted, buildkitTest ]
+    timeout-minutes: 120
+    env:
+      DOCKER_CONFIG: /home/user/.docker
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+      VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+      VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+      DOCKERFILE_REPO: ${{ inputs.DOCKERFILE_REPO }}
+      DEVICE: "a5"
+      OS_NAME: "openeuler"
+      WHEEL_ARCH: "x86_64"
+      HARBOR_REGISTRY: "swr.cn-north-4.myhuaweicloud.com"
+      HARBOR_IMAGE: "atlas-ci/test-mindie-motor-nightly"
+      HARBOR_TAG: "gitcode-action-test-openeuler-x86_64-a5-latest"
+      BUILDKIT_REPO: "test-mindie-motor-nightly-openeuler-x86_64-a5"
+      TARGET_PLATFORMS: "linux/amd64"
+      OUTPUT_MODE: "obs"
+      OBS_ENDPOINT: "obs.cn-north-4.myhuaweicloud.com"
+      OBS_BUCKET: "mindie"
+      OBS_COMPRESS: "1"
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: build and push
+        env:
+          GITCODE_TOKEN: ${{ atomgit.token }}
+        run: |
+          cd "${ATOMGIT_WORKSPACE}"
+          bash .gitcode/workflows/scripts/build_image.sh
+  Publish_smoke_latest:
+    name: Publish_smoke_latest
+    select: selected_by_default
+    permissions:
+      repository: read
+      id-token: write
+    needs: [Build_910b_ubuntu_arm]
+    runs-on: [ self-hosted, buildkitTest ]
+    env:
+      DOCKER_CONFIG: /home/user/.docker
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: promote to latest
+        run: |
+          cd "${ATOMGIT_WORKSPACE}"
+          bash .gitcode/workflows/scripts/publish_latest.sh

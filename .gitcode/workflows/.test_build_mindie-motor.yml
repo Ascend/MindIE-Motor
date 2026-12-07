@@ -1,0 +1,353 @@
+name: test_Build_MindIE_Motor
+
+# stage_0「编译构建」的复用任务：在指定架构的编译容器里编 Motor wheel，
+# 打包成 test_MindIE-Motor_all_<arch>.tar.gz 上传 OBS，供 stage_1「镜像制作」使用。
+# 对应 hwcloud 的 cloudbuild/MindIE-Motor/build_MindIE-Motor.yml + build_mindie_motor.sh。
+
+on:
+  workflow_dispatch:
+    inputs:
+      IMAGE_FLAG:
+        required: true
+        type: string
+        default: "swr.cn-north-4.myhuaweicloud.com/inference/mindie_motor_arm:20261009"
+        description: "编译容器镜像全地址"
+      runs_on_arch:
+        required: true
+        type: string
+        default: "arm"
+        description: "自托管 runner 标签"
+      MOTOR_BRANCH:
+        required: false
+        type: string
+        default: "master"
+        description: "编译的 MindIE-Motor 分支"
+      MOTOR_VERSION:
+        required: false
+        type: string
+        default: "3.3.0"
+      MINDIE_VERSION:
+        required: false
+        type: string
+        default: "3.3.0"
+      MSPROBE_VERSION:
+        required: false
+        type: string
+        default: "cba47dbbbcfc611aecd67943321100c67485b170"
+        description: "msprobe 分支/tag/commit"
+      WHEEL_NAME:
+        required: true
+        type: string
+        default: "test_MindIE-Motor_all_aarch64.tar.gz"
+        description: "产物包名"
+      OBS_BUCKET:
+        required: false
+        type: string
+        default: "mindie"
+      OBS_ENDPOINT:
+        required: false
+        type: string
+        default: "https://obs.cn-north-4.myhuaweicloud.com"
+      OBS_HTTP_BASE:
+        required: false
+        type: string
+        default: "https://mindie.obs.cn-north-4.myhuaweicloud.com"
+  workflow_call:
+    inputs:
+      IMAGE_FLAG:
+        required: true
+        type: string
+        description: "编译容器镜像全地址，如 swr.cn-north-4.myhuaweicloud.com/inference/mindie_motor_arm:20261009"
+      runs_on_arch:
+        required: true
+        type: string
+        description: "自托管 runner 标签：arm64 / amd64"
+      MOTOR_BRANCH:
+        required: false
+        type: string
+        description: "编译的 MindIE-Motor 分支（主流水线不保证能透传，实际以 OBS params.env 为准）"
+      MOTOR_VERSION:
+        required: false
+        type: string
+        description: "Motor 版本号（实际以 OBS params.env 为准）"
+      MINDIE_VERSION:
+        required: false
+        type: string
+        description: "MindIE 版本号（实际以 OBS params.env 为准）"
+      MSPROBE_VERSION:
+        required: false
+        type: string
+        default: "cba47dbbbcfc611aecd67943321100c67485b170"
+        description: "msprobe 分支/tag/commit；编译阶段打成 msprobe.tar.gz 供镜像构建使用"
+      WHEEL_NAME:
+        required: true
+        type: string
+        description: "产物包名，如 test_MindIE-Motor_all_aarch64.tar.gz"
+      OBS_BUCKET:
+        required: false
+        type: string
+        default: "mindie"
+      OBS_ENDPOINT:
+        required: false
+        type: string
+        default: "https://obs.cn-north-4.myhuaweicloud.com"
+      OBS_HTTP_BASE:
+        required: false
+        type: string
+        default: "https://mindie.obs.cn-north-4.myhuaweicloud.com"
+jobs:
+  JOB_build:
+    name: JOB_build
+    select: selected_by_default
+    runs-on: [ self-hosted, "${{ inputs.runs_on_arch }}",cpu=16 ]
+    container:
+      image: ${{ inputs.IMAGE_FLAG }}
+      options: --user root
+    env:
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      MINDIE_VERSION: ${{ inputs.MINDIE_VERSION }}
+      MSPROBE_VERSION: ${{ inputs.MSPROBE_VERSION }}
+      WHEEL_NAME: ${{ inputs.WHEEL_NAME }}
+      OBS_BUCKET: ${{ inputs.OBS_BUCKET }}
+      OBS_ENDPOINT: ${{ inputs.OBS_ENDPOINT }}
+      OBS_HTTP_BASE: ${{ inputs.OBS_HTTP_BASE }}
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    steps:
+      - name: checkout
+        uses: checkout
+        with:
+          fetch-depth: 0
+
+      - name: checkout MOTOR_BRANCH
+        run: |
+
+          echo "event_name: ${{ atomgit.event_name }}"
+          echo "MOTOR_BRANCH input: ${{ inputs.MOTOR_BRANCH }}"
+          echo "MOTOR_BRANCH env: $MOTOR_BRANCH"
+          echo "env.branch: ${{ env.MOTOR_BRANCH }}"
+          echo "MOTOR_BRANCH env: $MOTOR_BRANCH"
+          echo "MOTOR_VERSION input: ${{inputs.MOTOR_VERSION}}"
+
+          set -euo pipefail
+          cd "${ATOMGIT_WORKSPACE}"
+          # 参数由父流水线 with: 传入
+          MOTOR_BRANCH="${MOTOR_BRANCH:-${ATOMGIT_REF_NAME:-master}}"
+          MOTOR_VERSION="${MOTOR_VERSION:-3.3.0}"
+          MINDIE_VERSION="${MINDIE_VERSION:-3.3.0}"
+
+          if git rev-parse --verify --quiet "refs/remotes/origin/${MOTOR_BRANCH}" >/dev/null; then
+            git checkout -B "${MOTOR_BRANCH}" "refs/remotes/origin/${MOTOR_BRANCH}"
+          else
+            echo "本地没有 origin/${MOTOR_BRANCH}，单独 fetch"
+            git fetch --depth=1 origin "${MOTOR_BRANCH}" || {
+              echo "::error::MOTOR_BRANCH='${MOTOR_BRANCH}' 在仓库中不存在；可用分支（前 20 个）："
+              git branch -r | head -20
+              exit 1
+            }
+            git checkout --detach FETCH_HEAD
+          fi
+          echo "HEAD: $(git rev-parse HEAD) $(git log -1 --pretty=%s)"
+
+      - name: build motor and ccae_reporter wheels
+        run: |
+          set -euo pipefail
+          cd "${ATOMGIT_WORKSPACE}"
+          # 参数由父流水线 with: 传入
+          MOTOR_BRANCH="${MOTOR_BRANCH:-${ATOMGIT_REF_NAME:-master}}"
+          MOTOR_VERSION="${MOTOR_VERSION:-3.3.0}"
+          MINDIE_VERSION="${MINDIE_VERSION:-3.3.0}"
+          echo "MOTOR_BRANCH=${MOTOR_BRANCH} MOTOR_VERSION=${MOTOR_VERSION} MINDIE_VERSION=${MINDIE_VERSION}"
+
+          # MOTOR_VERSION 来自上游手动传参，会被写进 wheel 版本号和下面的 sed，先校验字符集
+          if ! printf '%s' "${MOTOR_VERSION}" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._+-]*$'; then
+            echo "::error::MOTOR_VERSION 非法: '${MOTOR_VERSION}'（仅允许字母数字和 . _ + -）"
+            exit 1
+          fi
+
+          # 版本号写进 wheel（两处 sed 与 hwcloud build_mindie_motor.sh 一致）
+          sed -i "s/__version__ = \".*\"/__version__ = \"${MOTOR_VERSION}\"/" ./motor/__init__.py
+          pip install -r requirements.txt -i https://repo.huaweicloud.com/repository/pypi/simple
+          bash build.sh
+
+          cd examples/features/observability
+          sed -i "s/version='1.0.0'/version='${MOTOR_VERSION}'/" setup.py
+          pip install -r requirements.txt -i https://repo.huaweicloud.com/repository/pypi/simple
+          bash build.sh
+
+          # 组装镜像阶段要用的包，布局与 hwcloud 的 MindIE-Motor_all_<arch>.tar.gz 一致（包名加 test_ 前缀）：
+          #   根目录：motor*.whl、ccae_reporter-*.whl、requirements.txt
+          #   motor/ ：requirements.txt + examples/
+          cd "${ATOMGIT_WORKSPACE}"
+          OUT=/tmp/motor-pkg
+          rm -rf "${OUT}"
+          mkdir -p "${OUT}/motor"
+          cp dist/motor*.whl "${OUT}/"
+          cp examples/features/observability/dist/ccae_reporter-*.whl "${OUT}/"
+          cp requirements.txt "${OUT}/"
+          cp examples/features/observability/requirements.txt "${OUT}/motor/"
+          cp -r examples "${OUT}/motor/"
+
+          # 构建信息文件，格式对齐 CI_gitcode/build/MindIE-Motor/build_mindie_motor.sh
+          # （MindIE-Motor.json + 每个 wheel 一份 <name>.json，含 sha256Sum / repoInfo / buildTime）
+          git -C "${ATOMGIT_WORKSPACE}" rev-parse HEAD > /tmp/commit-id.txt
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import time
+
+          out = pathlib.Path("/tmp/motor-pkg")
+          repo = {
+              "repoUrl": "https://gitcode.com/Ascend/MindIE-Motor.git",
+              "repoBranch": os.environ["MOTOR_BRANCH"],
+              "commitId": pathlib.Path("/tmp/commit-id.txt").read_text(encoding="utf-8").strip(),
+          }
+          (out / "MindIE-Motor.json").write_text(
+              json.dumps(
+                  {
+                      "repoUrl": repo["repoUrl"],
+                      "repoBranch": repo["repoBranch"],
+                      "commitId": repo["commitId"],
+                  },
+                  indent=1,
+              ),
+              encoding="utf-8",
+          )
+          for whl in sorted(out.glob("*.whl")):
+              sha = hashlib.sha256(whl.read_bytes()).hexdigest()
+              (out / (whl.name + ".json")).write_text(
+                  json.dumps(
+                      {
+                          "sha256Sum": sha,
+                          "repoInfo": [repo],
+                          "buildTime": time.strftime("%Y%m%d%H%M%S"),
+                      },
+                      indent=1,
+                  ),
+                  encoding="utf-8",
+              )
+          print("metadata:", sorted(p.name for p in out.glob("*.json")))
+          PY
+
+          # ===== 打包 msprobe 源码（对齐 CI_gitcode build_docker.sh 的 prepare_msprobe）=====
+          # 目的：镜像构建阶段不再访问 gitcode.com（避免 503），12 个 cell 也不必各 clone 一次；
+          # 镜像内仍执行 python3 setup.py bdist_wheel（与官方一致）。
+          echo "=== pack msprobe source (MSPROBE_VERSION=${MSPROBE_VERSION:-cba47dbbbcfc611aecd67943321100c67485b170}) ==="
+          MSPROBE_VERSION="${MSPROBE_VERSION:-cba47dbbbcfc611aecd67943321100c67485b170}"
+          rm -rf /tmp/msprobe
+          msprobe_ok=0
+          for i in 1 2 3 4 5; do
+            if git clone -q https://gitcode.com/Ascend/msprobe.git /tmp/msprobe; then msprobe_ok=1; break; fi
+            echo "msprobe clone 失败（第 ${i} 次），10 秒后重试"
+            rm -rf /tmp/msprobe
+            sleep 10
+          done
+          if [ "${msprobe_ok}" != "1" ]; then
+            echo "::error::msprobe clone 连续失败，无法生成 msprobe.tar.gz"
+            exit 1
+          fi
+          git -C /tmp/msprobe -c advice.detachedHead=false checkout -q "${MSPROBE_VERSION}"
+          echo "msprobe_commitid:$(git -C /tmp/msprobe rev-parse HEAD)"
+          tar -zcf "${OUT}/msprobe.tar.gz" -C /tmp msprobe
+          rm -rf /tmp/msprobe
+          ls -lh "${OUT}/msprobe.tar.gz"
+
+
+          tar -zcf "/tmp/${WHEEL_NAME}" -C "${OUT}" .
+          echo "=== package ==="
+          ls -l "/tmp/${WHEEL_NAME}"
+          # head 提前退出会让 tar 收到 SIGPIPE，pipefail 下会误判失败，这里不接管道
+          tar -tzf "/tmp/${WHEEL_NAME}" > /tmp/pkg-list.txt
+          wc -l /tmp/pkg-list.txt
+          head -20 /tmp/pkg-list.txt
+
+          # === 断言：产物必须带 examples（镜像内 /tmp/motor/examples 的唯一来源） ===
+          # 冒烟用例会 docker cp <镜像>:/tmp/motor/examples 到测试机上取部署脚本，
+          # 缺了它 RAS 用例会报 "YAML文件不存在: .../infer_service_template.yaml"。
+          echo "=== verify examples in package ==="
+          n_examples=$(grep -c '^\./motor/examples/' /tmp/pkg-list.txt || true)
+          echo "examples entries: ${n_examples}"
+          for f in \
+            motor/examples/deployer/yaml_template/infer_service_template.yaml \
+            motor/examples/deployer/yaml_template/controller_template.yaml \
+            motor/examples/deployer/deploy.py; do
+            if grep -qxF "./$f" /tmp/pkg-list.txt; then
+              echo "OK   $f"
+            else
+              echo "::error::产物缺少 $f —— 镜像里 /tmp/motor/examples 会不完整，冒烟部署必然失败"
+              exit 1
+            fi
+          done
+      - name: stage upload files
+        run: |
+          set -euo pipefail
+          # 参数由父流水线 with
+          BRANCH="${MOTOR_BRANCH:-${ATOMGIT_REF_NAME:-master}}"
+          # 与 Prepare_tag 同一公式：YYYYMMDD.<ATOMGIT_RUN_NUMBER>
+          run_date="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          if [ -n "${ATOMGIT_RUN_NUMBER:-}" ]; then
+            run_id="${run_date}.${ATOMGIT_RUN_NUMBER}"
+          else
+            run_id="${run_date}"
+            echo "::warning::ATOMGIT_RUN_NUMBER 未设置，日期目录退化为 ${run_id}"
+          fi
+          echo "RUN_ID=${run_id} (RUN_NUMBER=${ATOMGIT_RUN_NUMBER:-<unset>})"
+
+          # 分支目录：所有 OBS 路径按 MOTOR_BRANCH 分层（artifact/gitcode/test-motor/<branch>/...）
+          BRANCH="${MOTOR_BRANCH:-master}"
+          echo "OBS branch dir: ${BRANCH}"
+
+          # 日期子目录：插件按相对路径保留，key 会是 <branch>/daily/<run_id>/<file>
+          DATED=/workspace/obs-upload-dated
+          rm -rf "$DATED"
+          mkdir -p "$DATED/${BRANCH}/daily/${run_id}"
+
+          # 平铺目录：给 stage_1 的稳定路径用（<branch>/daily/<file>）
+          STABLE=/workspace/obs-upload-stable
+          rm -rf "$STABLE"
+          mkdir -p "$STABLE/${BRANCH}/daily"
+
+          cp "/tmp/${WHEEL_NAME}" "$STABLE/${BRANCH}/daily/${WHEEL_NAME}"
+          cp "/tmp/${WHEEL_NAME}" "$DATED/${BRANCH}/daily/${run_id}/${WHEEL_NAME}"
+
+          PKG_ARCH="${WHEEL_NAME%.tar.gz}"
+          PKG_ARCH="${PKG_ARCH##*all_}"
+          PKG_PREFIX="${WHEEL_NAME%%MindIE-Motor_all_*}"
+          for j in /tmp/motor-pkg/*.json; do
+            [ -e "$j" ] || continue
+            cp "$j" "$DATED/${BRANCH}/daily/${run_id}/${PKG_PREFIX}${PKG_ARCH}-$(basename "$j")"
+          done
+
+          echo "=== stable ==="
+          ls -lh "$STABLE/${BRANCH}/daily"
+          echo "=== dated/${run_id} ==="
+          ls -lh "$DATED/${BRANCH}/daily/${run_id}"
+
+      - name: upload to obs (stable)
+        uses: obs-upload
+        with:
+          endpoint: "obs.cn-north-4.myhuaweicloud.com"
+          bucket: ${{ inputs.OBS_BUCKET }}
+          access-key: ${{ secrets.MINDIE_OBS_AK }}
+          secret-key: ${{ secrets.MINDIE_OBS_SK }}
+          artifact-path: /workspace/obs-upload-stable
+          object-prefix: artifact/gitcode/test-motor/
+          if-no-files-found: error
+          overwrite: true
+          fail-on-error: true
+
+      - name: upload to obs (dated)
+        uses: obs-upload
+        with:
+          endpoint: "obs.cn-north-4.myhuaweicloud.com"
+          bucket: ${{ inputs.OBS_BUCKET }}
+          access-key: ${{ secrets.MINDIE_OBS_AK }}
+          secret-key: ${{ secrets.MINDIE_OBS_SK }}
+          artifact-path: /workspace/obs-upload-dated
+          object-prefix: artifact/gitcode/test-motor/
+          if-no-files-found: error
+          overwrite: true
+          fail-on-error: true
