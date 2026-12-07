@@ -83,7 +83,7 @@ KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选�
 
     **PD混部配置**
 
-    基线文件：[`model_configs/vllm/pd_hybrid/user_config.json`](../../../../../model_configs/vllm/pd_hybrid/user_config.json)。将事件配置放在 `motor_engine_union_config`。
+    基线文件：[`model_configs/vllm/pd_hybrid/qwen3_8b/A3/user_config.json`](../../../../../model_configs/vllm/pd_hybrid/qwen3_8b/A3/user_config.json)。将事件配置放在 `motor_engine_union_config`。
 
     ```json
     {
@@ -282,7 +282,7 @@ KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选�
     python deploy.py --config_dir ../../model_configs/vllm
 
     # PD 混部使用其独立配置目录
-    python deploy.py --config_dir ../../model_configs/vllm/pd_hybrid
+    python deploy.py --config_dir ../../model_configs/vllm/pd_hybrid/qwen3_8b/A3
     ```
 
     若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](../../deployment/k8s/README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。

@@ -105,30 +105,32 @@ examples目录中与PD混部部署相关的主要文件目录结构如下：
 
 ```text
 examples/
-├── deployer/                  # 部署工具目录
-│   ├── deploy.py              # 部署入口脚本
-│   ├── delete.sh              # 卸载脚本
-│   ├── show_log.sh            # 日志查看脚本
-│   ├── yaml_template/         # K8s YAML 模板
-│   ├── startup/               # 启动脚本
-│   ├── log_collect/           # 日志采集
-│   └── output_yamls/          # 生成的 YAML 输出目录
-└── model_configs/
-    └── vllm/
-        └── pd_hybrid/
-            ├── user_config.json   # PD 混部用户配置示例
-            ├── env.json           # PD 混部环境变量配置示例
-            └── README.md          # 示例说明
+└── deployer/                  # 部署工具目录
+    ├── deploy.py              # 部署入口脚本
+    ├── delete.sh              # 卸载脚本
+    ├── show_log.sh            # 日志查看脚本
+    ├── yaml_template/         # K8s YAML 模板
+    ├── startup/               # 启动脚本
+    ├── log_collect/           # 日志采集
+    └── output_yamls/          # 生成的 YAML 输出目录
+model_configs/
+└── vllm/
+    └── pd_hybrid/
+        └── qwen3_8b/
+            └── A3/
+                ├── user_config.json   # PD 混部用户配置示例
+                ├── env.json           # PD 混部环境变量配置示例
+                └── README.md          # 示例说明
 ```
 
-- PD混部示例配置请参考[PD混部部署示例](../../../../../model_configs/vllm/pd_hybrid/README.md)。
+- PD混部示例配置请参考[PD混部部署示例](../../../../../model_configs/vllm/pd_hybrid/qwen3_8b/A3/README.md)。
 - 部署工具使用方法详情请参考[Deployer部署工具](../../../../../examples/deployer/README.md)。
 
 ## 配置文件
 
 ### 配置user_config.json文件
 
-PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/user_config.json文件进行配置。
+PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/qwen3_8b/A3/user_config.json文件进行配置。
 
 **motor_deploy_config**
 
@@ -223,7 +225,7 @@ PD混部场景不需要配置Coordinator调度模式。Coordinator会根据运�
 
 **配置示例（KV Cache亲和调度，可选）**：
 
-启用KV Cache亲和调度时，在 model_configs/vllm/pd_hybrid/user_config.json配置文件中按以下示例修改motor_coordinator_config、motor_engine_union_config字段，并增加 kv_conductor_config字段即可。详情请参考[KV Cache亲和性调度](../../features/inference_scheduling/kvcache_affinity.md)。
+启用KV Cache亲和调度时，在 model_configs/vllm/pd_hybrid/qwen3_8b/A3/user_config.json配置文件中按以下示例修改motor_coordinator_config、motor_engine_union_config字段，并增加 kv_conductor_config字段即可。详情请参考[KV Cache亲和性调度](../../features/inference_scheduling/kvcache_affinity.md)。
 
 ```json
 "motor_coordinator_config": {
@@ -296,7 +298,7 @@ motor_engine_union_config字段用于配置PD混部原生引擎。其结构与PD
 
 ### 配置env.json文件
 
-PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/env.json文件进行配置，PD混部原生引擎的环境变量配置在motor_engine_union_env字段中，配置示例如下所示。
+PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/qwen3_8b/A3/env.json文件进行配置，PD混部原生引擎的环境变量配置在motor_engine_union_env字段中，配置示例如下所示。
 
 ```json
 {
@@ -359,14 +361,14 @@ PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/env.json文件进�
 
   ```bash
   cd examples/deployer
-  python3 deploy.py --config_dir ../../model_configs/vllm/pd_hybrid
+  python3 deploy.py --config_dir ../../model_configs/vllm/pd_hybrid/qwen3_8b/A3
   ```
 
   >[!NOTE] 说明
   >如需仅检查YAML生成，可在命令中增加`--dry-run`参数，示例如下：
   >
   >```bash
-  > python3 deploy.py --config_dir ../../model_configs/vllm/pd_hybrid --dry-run
+  > python3 deploy.py --config_dir ../../model_configs/vllm/pd_hybrid/qwen3_8b/A3 --dry-run
   >```
   >
   >正常部署时，`deploy.py` 会依次执行以下步骤：
@@ -382,8 +384,8 @@ PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/env.json文件进�
   ```bash
   cd examples/deployer
   python3 deploy.py \
-    --user_config_path ../../model_configs/vllm/pd_hybrid/user_config.json \
-    --env_config_path ../../model_configs/vllm/pd_hybrid/env.json
+    --user_config_path ../../model_configs/vllm/pd_hybrid/qwen3_8b/A3/user_config.json \
+    --env_config_path ../../model_configs/vllm/pd_hybrid/qwen3_8b/A3/env.json
   ```
 
 若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
@@ -489,7 +491,7 @@ curl -X POST http://<IP>:31015/v1/chat/completions \
 PD混部扩缩容时仅修改user_config.json配置文件中motor_deploy_config字段下hybrid_instances_num参数，然后在examples/deployer目录执行以下命令：
 
 ```bash
-python3 deploy.py --config_dir ../../model_configs/vllm/pd_hybrid --update_instance_num
+python3 deploy.py --config_dir ../../model_configs/vllm/pd_hybrid/qwen3_8b/A3 --update_instance_num
 ```
 
 若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。

@@ -1280,7 +1280,7 @@ PD模式下P与D**各自独立配置**"health_check_config"，未配置时使用
 
 ### motor_engine_union_env字段
 
-PD混部场景下，union 原生引擎的环境变量配置在 `env.json` 的 `motor_engine_union_env` 中。示例可参考 `model_configs/vllm/pd_hybrid/env.json`。
+PD混部场景下，union 原生引擎的环境变量配置在 `env.json` 的 `motor_engine_union_env` 中。示例可参考 `model_configs/vllm/pd_hybrid/qwen3_8b/A3/env.json`。
 
 **配置示例**：
 

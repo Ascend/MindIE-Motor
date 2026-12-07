@@ -41,7 +41,7 @@
 
 2. 准备配置文件。
 
-   MindIE Motor已提供[PD混部配置示例](../../../../../../model_configs/vllm/pd_hybrid/README.md)。实例数量用`hybrid_instances_num`，单个实例的容器数用`single_hybrid_instance_pod_num`，每个容器的卡数用`hybrid_pod_npu_num`，引擎配置在`motor_engine_union_config`，环境变量在`motor_engine_union_env`。**将配置文件拷贝至/home/examples/config目录**下。
+   MindIE Motor已提供[PD混部配置示例](../../../../../../model_configs/vllm/pd_hybrid/qwen3_8b/A3/README.md)。实例数量用`hybrid_instances_num`，单个实例的容器数用`single_hybrid_instance_pod_num`，每个容器的卡数用`hybrid_pod_npu_num`，引擎配置在`motor_engine_union_config`，环境变量在`motor_engine_union_env`。**将配置文件拷贝至/home/examples/config目录**下。
 
    ```json
    {
