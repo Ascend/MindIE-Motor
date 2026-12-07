@@ -65,11 +65,12 @@ def resolve_coordinator_ip(params: CheckParams) -> str:
     return fetch_ip_with_namespace_and_name(params.namespace, "coordinator", params.service_name)
 
 
-def resolve_model_name(engine_section, default="Unknown"):
+def resolve_model_name(user_config: dict, default: str = "Unknown") -> str:
     """Resolve model_name from engine_config (native) or model_config (legacy).
 
     Self-contained for independent release; does not depend on lib.utils.
     """
+    engine_section = user_config.get("motor_engine_prefill_config") or user_config.get("motor_engine_union_config", {})
     engine_config = engine_section.get("engine_config", {})
     engine_type = engine_section.get("engine_type", "vllm")
     if engine_type == "sglang":
@@ -123,8 +124,8 @@ def deploy_supports_skip_check():
     return _DEPLOY_SKIP_CHECK_SUPPORTED
 
 
-def build_deploy_cmd(boot_args, *extra_args):
-    cmd = ["python3", "deploy.py"] + list(boot_args) + list(extra_args)
+def build_deploy_cmd(boot_args):
+    cmd = ["python3", "deploy.py"] + list(boot_args)
     if deploy_supports_nostep() and "--nostep" not in cmd:
         cmd.append("--nostep")
     if deploy_supports_skip_check() and "--skip-check" not in cmd:
@@ -637,8 +638,7 @@ def main():
         logging.info("Sending requests to Coordinator without ssl!")
         http_pool_manager = urllib3.PoolManager(cert_reqs="CERT_NONE", timeout=http_timeout, retries=False)
     user_config = fetch_user_config(user_config_path)
-    prefill_section = user_config.get("motor_engine_prefill_config", {})
-    model_name = resolve_model_name(prefill_section)
+    model_name = resolve_model_name(user_config)
 
     try:
         coordinator_api_config = user_config["motor_coordinator_config"]["api_config"]
@@ -694,10 +694,6 @@ def main():
         if params.service_name:
             logging.info("Monitoring service %s in namespace %s", params.service_name, params.namespace)
         logging.info(f"Service {params.service_name or params.namespace} is deployed!!!")
-        test_deploy = subprocess.run(build_deploy_cmd(boot_args, "--dry-run"), check=False)
-        if test_deploy.returncode:
-            logging.error(f"Deploy config failed! Please check boot_args: {boot_args}")
-            sys.exit(1)
         where = f"namespace: {params.namespace}"
         if params.service_name:
             where = f"{where}, service: {params.service_name}"

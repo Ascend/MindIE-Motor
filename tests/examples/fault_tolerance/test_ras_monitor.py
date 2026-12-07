@@ -24,6 +24,13 @@ sys.modules[_SPEC.name] = ras_monitor
 _SPEC.loader.exec_module(ras_monitor)
 
 
+def test_resolve_model_name_for_pd_separation_and_mixed_deployment() -> None:
+    prefill = {"engine_config": {"served_model_name": "prefill-model"}}
+    union = {"engine_type": "sglang", "engine_config": {"served-model-name": "union-model"}}
+    assert ras_monitor.resolve_model_name({"motor_engine_prefill_config": prefill}) == "prefill-model"
+    assert ras_monitor.resolve_model_name({"motor_engine_union_config": union}) == "union-model"
+
+
 def _params(api_key: str = ""):
     return ras_monitor.CheckParams(
         with_cert=False,
@@ -105,9 +112,9 @@ def test_build_deploy_cmd_appends_supported_no_step_and_skip_check():
         patch.object(ras_monitor, "deploy_supports_nostep", return_value=True),
         patch.object(ras_monitor, "deploy_supports_skip_check", return_value=True),
     ):
-        cmd = ras_monitor.build_deploy_cmd(["--config_dir", "config"], "--dry-run")
+        cmd = ras_monitor.build_deploy_cmd(["--config_dir", "config"])
 
-    assert cmd == ["python3", "deploy.py", "--config_dir", "config", "--dry-run", "--nostep", "--skip-check"]
+    assert cmd == ["python3", "deploy.py", "--config_dir", "config", "--nostep", "--skip-check"]
 
 
 def test_build_deploy_cmd_omits_flags_unsupported_by_older_deploy():

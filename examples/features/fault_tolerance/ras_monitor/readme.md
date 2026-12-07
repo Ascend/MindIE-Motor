@@ -42,6 +42,8 @@ Docker only部署场景：
 nohup python3 ras_monitor.py --config_dir ../../model_configs/vllm --coordinator-ip <Coordinator IP> > ras_monitor_result.txt 2>&1 &
 ```
 
+`--config_dir` 必须指向原服务部署时使用的配置目录，由用户保证其中的配置文件正确且与原部署一致。
+
 `--coordinator-ip` 请填写部署 coordinator 容器的宿主机合法 IP（IPv4 或 IPv6）。非法地址会立即报错退出，不会进入探活等待。Docker 场景确认服务异常后，ras_monitor 会把观察结果写入日志并退出，不会调用 K8s 的 delete/deploy 重拉。
 
 RBG 部署场景（`deploy_mode: rbg`）下，ras_monitor 判定故障后的重拉仍执行旧 `delete.sh`，再调用
