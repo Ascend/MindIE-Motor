@@ -125,7 +125,9 @@ KV Store、KV Conductor、MF Store 之前；`infer_service_set` 的动态 PVC �
 - 同一 namespace 内所有存活服务的开关必须一致，以当前存活的服务为准：若已有无前缀服务却以打开的开关部署，或已有带编号服务却以关闭的开关部署，都会直接报错。没有存活服务时可自由设置开关。
 - “存活”以 InferServiceSet 为准（它在任何卸载时都会被删除），不看 ConfigMap。因此手动 `kubectl delete` 掉 InferServiceSet 后残留的 `motor-config*` 既不会挡住重新部署，也不会把下一个编号顶高；正在 `Terminating` 的 InferServiceSet 也不计入。
 
-该开关只对 `infer_service_set` 生效；`multi_deployment`、`single_container`、`rbg` 始终使用固定的 `motor-config` 并只部署一套。
+该开关只对 `infer_service_set` 生效。`multi_deployment`、`single_container`、`rbg` 使用固定的 `motor-config`，
+不能和另一种部署模式共用 namespace，同模式再次部署仍更新原来的资源；也不能在其所在的 namespace 中追加 `infer_service_set`。
+部署器以工作负载为准，残留的 ConfigMap 不会阻止新部署。
 
 ### RBG（RoleBasedGroup）模式
 

@@ -19,7 +19,8 @@ import subprocess
 import sys
 
 import lib.constant as C
-from lib.service_identity import output_root, service_name, validate as validate_service_identity
+from lib.service_identity import output_root, validate_namespace_for_deploy
+from lib.service_identity import validate as validate_service_identity
 from lib.tui.step import start_monitor
 from lib.utils import logger, read_json, set_env_to_shell, get_deploy_paths
 from lib.log_mount import common_log_root, apply_document_log_mounts
@@ -336,51 +337,6 @@ def ensure_namespace(namespace):
         _kubectl_output("create", "namespace", namespace)
 
 
-def warn_existing_service(namespace):
-    """Tell the operator this namespace already holds a Motor service."""
-    try:
-        raw = _kubectl_output(
-            "get",
-            "pods",
-            "-n",
-            namespace,
-            "--no-headers",
-            "-o",
-            "custom-columns=NAME:.metadata.name,SVC:.metadata.labels.motor\\.mindie\\.io/service",
-        )
-    except RuntimeError as exc:
-        logger.warning("Skip same-namespace check, cannot list pods in %s: %s", namespace, exc)
-        return
-    rows = []
-    for line in raw.splitlines():
-        parts = line.split()
-        if not parts or parts[0] in ("", "<none>"):
-            continue
-        label = parts[1] if len(parts) > 1 else "<none>"
-        rows.append(f"{parts[0]} (service={label})")
-    if not rows:
-        return
-    shown = ", ".join(rows[:12])
-    more = f"，另有 {len(rows) - 12} 个" if len(rows) > 12 else ""
-    current = service_name()
-    if current:
-        logger.warning(
-            "namespace %s 里已经有 Motor Pod：%s%s。"
-            "这次再拉一套，标识是 %s。NodePort 不能和已有的那套相同，否则端口冲突。",
-            namespace,
-            shown,
-            more,
-            current,
-        )
-        return
-    logger.warning(
-        "namespace %s 里已经有 Motor Pod：%s%s。这次部署不会生成 service 前缀，同名资源会被覆盖。",
-        namespace,
-        shown,
-        more,
-    )
-
-
 def deploy_services(user_config, env_config_path, dry_run=False, auto_log_collect=False):
     log_root = common_log_root(read_json(env_config_path)) if env_config_path else common_log_root({})
     sync_decode_first_token_timeout_from_env(user_config, env_config_path)
@@ -390,11 +346,12 @@ def deploy_services(user_config, env_config_path, dry_run=False, auto_log_collec
     if not deploy_config.get(C.CONFIG_JOB_ID):
         deploy_config[C.CONFIG_JOB_ID] = "mindie-motor"
         logger.info("motor_deploy_config.job_id is empty; using mindie-motor")
-    validate_service_identity(user_config, resolve_deploy_mode_for_services(deploy_config))
+    deploy_mode_arg = resolve_deploy_mode_for_services(deploy_config)
+    validate_service_identity(user_config, deploy_mode_arg)
     if not dry_run:
         namespace = deploy_config[C.CONFIG_JOB_ID]
+        validate_namespace_for_deploy(namespace, deploy_mode_arg)
         ensure_namespace(namespace)
-        warn_existing_service(namespace)
     update_kv_store_enabled_flag(user_config)
     update_kv_conductor_enabled_flag(user_config)
     update_engine_type_flag(user_config)
@@ -403,7 +360,6 @@ def deploy_services(user_config, env_config_path, dry_run=False, auto_log_collec
     update_a5_host_nic_overlay_from_env(env_config_path)
     update_host_ipc_from_env(env_config_path)
 
-    deploy_mode_arg = resolve_deploy_mode_for_services(deploy_config)
     if not dry_run and deploy_mode_arg != C.DEPLOY_MODE_RBG:
         set_env_to_shell(user_config, env_config_path, deploy_mode_arg)
     elif dry_run:

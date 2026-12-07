@@ -10,6 +10,7 @@
 
 import os
 import sys
+import threading
 import pytest
 from unittest.mock import patch, MagicMock
 
@@ -419,7 +420,14 @@ class TestRegisterManager:
     @patch("motor.node_manager.core.register_manager.RegisterManager.post_register_msg")
     def test_register_retry_mechanism(self, mock_post_register, mock_sleep, _mock_wait_api_ready, register_manager):
         """Test registration retry mechanism: unbounded retries with backoff."""
-        mock_sleep.return_value = None
+        caller = threading.current_thread()
+        recorded = []
+
+        def record(seconds):
+            if threading.current_thread() is caller:
+                recorded.append(seconds)
+
+        mock_sleep.side_effect = record
 
         # Fail 6 attempts, then succeed — the loop must not exit early
         mock_post_register.side_effect = [False] * 6 + [True]
@@ -429,9 +437,9 @@ class TestRegisterManager:
 
         # Retried until the first success
         assert mock_post_register.call_count == 7
-        # Backoff doubles from 2s up to the 32s cap
-        intervals = [call.args[0] for call in mock_sleep.call_args_list]
-        assert intervals == [2, 4, 8, 16, 32, 32]
+        # Backoff doubles from 2s up to the 32s cap. Patching this module's
+        # time.sleep replaces the shared time.sleep, so other threads are ignored.
+        assert recorded == [2, 4, 8, 16, 32, 32]
 
     @patch("motor.node_manager.core.register_manager.wait_until_api_ready", return_value=True)
     @patch("motor.node_manager.core.register_manager.RegisterManager.post_register_msg")
