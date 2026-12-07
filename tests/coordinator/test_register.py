@@ -920,3 +920,42 @@ def test_replay_port_dp_range_must_fit_before_registering():
     args = _args(prefill=["10.0.0.1:8000,10.0.0.1:8001"], kv_replay_port=[65535])
     with pytest.raises(SystemExit, match="KV-replay port range"):
         register.build_instances(args, "model")
+
+
+@pytest.mark.parametrize("action", ["set", "add"])
+@pytest.mark.parametrize("capability", [None, "concurrent_engine_sync", "prefill_handoff_decode"])
+def test_registration_declares_selected_capability_for_each_instance(action, capability, capsys):
+    argv = [
+        action,
+        "--prefill",
+        "10.0.0.1:7100",
+        "--decode",
+        "10.0.0.2:7200",
+        "--model-name",
+        "qwen",
+        "--no-health-check",
+        "--dry-run",
+    ]
+    if capability:
+        argv.extend(["--dispatch-capability", capability])
+    register.main(argv)
+    instances = json.loads(capsys.readouterr().out)["instances"]
+    assert [instance["role"] for instance in instances] == ["prefill", "decode"]
+    for instance in instances:
+        if capability:
+            assert instance["dispatch_capabilities"] == [capability]
+        else:
+            assert "dispatch_capabilities" not in instance
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["list"],
+        ["del", "--id", "1"],
+        ["add", "--decode", "10.0.0.2:7200", "--engine-type", "sglang"],
+    ],
+)
+def test_dispatch_capability_requires_vllm_set_or_add(argv):
+    with pytest.raises(SystemExit):
+        register.parse_args([*argv, "--dispatch-capability", "concurrent_engine_sync"])

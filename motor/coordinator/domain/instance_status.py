@@ -75,6 +75,7 @@ def _summarize_instance(
         "job_name": instance.job_name,
         "model_name": instance.model_name,
         "engine_type": instance.engine_type or "vllm",
+        "dispatch_capabilities": instance.dispatch_capabilities,
         "status": status,
         "pool": pool_name,
         "recovery_paused": instance.recovery_paused,

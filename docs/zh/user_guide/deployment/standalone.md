@@ -112,6 +112,23 @@ python3 -m motor.coordinator.register \
     --decode  "10.10.0.15:8000"
 ```
 
+对于以 `MooncakeConnectorV2` 启动的 vLLM 引擎，P/D 两端的 `use_layerwise` 均为 `true` 时，
+使用 CDP 注册，让 Decode 回调 Coordinator 的 worker 触发 Prefill。跨机时，Decode 必须能访问 worker 的回调地址和端口。
+
+```bash
+python3 -m motor.coordinator.register set \
+    --prefill 10.10.0.11:8000 --decode 10.10.0.12:8000 \
+    --dispatch-capability concurrent_engine_sync
+```
+
+`coordinator-only.sh` 启动服务后，使用 `register set/add` 注册实例。
+`--dispatch-capability` 对本次注册的所有 P/D 实例生效。
+用 curl 提交外部拓扑时，在请求体顶层填写 `"dispatch_capabilities": "concurrent_engine_sync"`。
+两端 `use_layerwise` 均为 `false` 的 CPCD 部署可沿用原命令，也可显式指定 `prefill_handoff_decode`。
+该参数仅声明已启动引擎的调度方式。首次按默认 CPCD 注册时可以省略。
+对同一 vLLM 实例再次执行 `register set` 时，省略参数会沿用 `GET /instances` 返回的已登记能力。切换模式时请显式指定参数。
+旧版 Coordinator 若未返回此字段，更新已声明能力的实例时请显式指定原模式。重复 `add` 同一实例会保留原能力。
+
 SGLang 引擎注册时需 `--engine-type sglang`，并为**每个** `--prefill` 组指定该引擎
 `--disaggregation-bootstrap-port`（PD bootstrap 会合端口）：
 

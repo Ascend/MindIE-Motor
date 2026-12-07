@@ -517,6 +517,7 @@ class TestCoordinatorServer:
             "job_name": "qwen-prefill-10.0.0.1-8000",
             "model_name": "Qwen3-8B",
             "engine_type": "vllm",
+            "dispatch_capabilities": [],
             "status": "active",
             "pool": "unknown",
             "recovery_paused": False,

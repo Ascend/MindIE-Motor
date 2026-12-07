@@ -7,3 +7,9 @@
 - **测试拦截 (Test interception)**：`test_register.py` 覆盖真实 CRC 碰撞、完整组派生、顺序规范化、空模型列表、按真实身份安全删除及 endpoint 重排；`test_coordinator_instance_manager.py` 覆盖跨角色冲突、SET 请求重复、DEL 身份不匹配和重排后删除；`test_instance.py` 覆盖未知 Endpoint 字段拒绝。
 - **场景 (Scenario)**：独立部署实例数量增长、多角色实例共存、管理 API 收到重复 ID、引擎冷启动返回空模型列表，或 Endpoint 参数拼写错误时。
 - **关键词 (Keywords)**：Coordinator, CRC32 collision, instance ID, Endpoint extra fields, empty models
+
+## 2026-12-07：实例就绪后 CDP 生成失败
+
+- 使用 layerwise vLLM 引擎时，原版 register 能登记 P/D，但没有写入实例的调度能力。路由因此选择 handoff，实际推理失败。把同一报文换成 curl 发送仍能复现。
+- register set/add 可显式指定 `--dispatch-capability concurrent_engine_sync`。注册工具将该值写入每个实例的能力列表；首次省略选项使用默认报文；对同一实例重复 set 时，省略参数会沿用管理面返回的已登记能力。
+- 单测检查能力字段的位置、默认报文和非法组合。双机 1P1D 对照中，只在原始报文的 P/D 各补上该字段，就恢复了 D 回调及普通、流式生成。

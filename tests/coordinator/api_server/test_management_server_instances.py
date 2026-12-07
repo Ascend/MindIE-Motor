@@ -38,7 +38,7 @@ from motor.coordinator.domain.instance_manager import InstanceManager, TYPE_MGMT
 from motor.config.coordinator import CoordinatorConfig
 from motor.common.resources.http_msg_spec import EventType
 from motor.common.resources.instance import Instance
-from motor.coordinator import domain as domain_pkg
+from motor.coordinator import domain as domain_pkg, register
 
 # Provider-assigned instance ids, as the Controller mints them (low sequential integers).
 PREFILL_INSTANCE_ID = 4097
@@ -163,6 +163,29 @@ def test_added_instance_is_immediately_routable(client_and_instances):
     assert instance.dispatch_capabilities == ["prefill_handoff_decode"]
     endpoints = [ep for pod in instance.endpoints.values() for ep in pod.values()]
     assert [(ep.ip, ep.business_port) for ep in endpoints] == [("10.10.0.11", "8000")]
+
+
+def test_register_repeat_set_inherits_dispatch_capability(client_and_instances, monkeypatch):
+    client, _, manager = client_and_instances
+
+    def management_request(method, url, payload=None, headers=None):
+        response = client.request(method, url, json=payload)
+        response.raise_for_status()
+        return response.status_code, response.text
+
+    monkeypatch.setattr(register, "mgmt_json", management_request)
+    instance = _managed_instance("prefill", "10.10.0.11", "8000", PREFILL_INSTANCE_ID)
+    instance.pop("dispatch_capabilities")
+    register.submit_instances("", {}, "set", [instance])
+    register.submit_instances("", {}, "set", [instance])
+    cdp = dict(instance, dispatch_capabilities=["concurrent_engine_sync"])
+    register.submit_instances("", {}, "set", [cdp])
+    register.submit_instances("", {}, "add", [instance])
+    register.submit_instances("", {}, "set", [dict(instance)])
+    assert manager.get_available_instances()[PREFILL_INSTANCE_ID].dispatch_capabilities == ["concurrent_engine_sync"]
+    cpcd = dict(instance, dispatch_capabilities=["prefill_handoff_decode"])
+    register.submit_instances("", {}, "set", [cpcd])
+    assert manager.get_available_instances()[PREFILL_INSTANCE_ID].dispatch_capabilities == ["prefill_handoff_decode"]
 
 
 def test_get_instances_reports_role_and_endpoints(client_and_instances):

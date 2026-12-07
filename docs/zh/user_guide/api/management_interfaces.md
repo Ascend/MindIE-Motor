@@ -179,6 +179,7 @@ python3 -m motor.coordinator.register list
       "job_name": "Qwen3-8B-decode-10.10.0.12-8000",
       "model_name": "Qwen3-8B",
       "engine_type": "sglang",
+      "dispatch_capabilities": ["concurrent_engine_sync"],
       "status": "active",
       "pool": "available",
       "healthy": true,
@@ -204,6 +205,7 @@ python3 -m motor.coordinator.register list
       "job_name": "Qwen3-8B-prefill-10.10.0.11-8000",
       "model_name": "Qwen3-8B",
       "engine_type": "sglang",
+      "dispatch_capabilities": ["concurrent_engine_sync"],
       "status": "active",
       "pool": "available",
       "healthy": true,
@@ -237,6 +239,7 @@ python3 -m motor.coordinator.register list
 | instances[].role | string | 实例角色：`prefill` / `decode` / `union`。 |
 | instances[].job_name | string | 实例作业名。 |
 | instances[].model_name | string | 模型名。 |
+| instances[].dispatch_capabilities | string[] | 实例已登记的调度能力，如 `concurrent_engine_sync` 或 `prefill_handoff_decode`。空数组表示未显式声明能力。 |
 | instances[].status | string | Controller 推送的实例状态，如 `active` / `inactive` / `paused`。熔断不会改写它。 |
 | instances[].pool | string | Coordinator 内部池：`available` / `unavailable` / `paused`；查不到归属时为 `unknown`。 |
 | instances[].healthy | bool | 仅当 `pool=available` 且 `status=active` 且熔断 `closed` 时为 `true`。 |
