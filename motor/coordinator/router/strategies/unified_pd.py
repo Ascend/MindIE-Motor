@@ -2835,6 +2835,7 @@ class UnifiedPDRouter(BaseRouter):
                 body=str(error).encode("utf-8"),
                 headers={"content-type": "text/plain; charset=utf-8"},
                 phase="prefill",
+                synthesized=True,
             ) from error
         if prefill_metadata.usage is not None:
             self._capture_prompt_tokens_details({"usage": prefill_metadata.usage})

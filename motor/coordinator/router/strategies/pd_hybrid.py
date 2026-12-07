@@ -75,6 +75,7 @@ from motor.coordinator.router.upstream_error import (
     UpstreamHTTPError,
     is_cb_reportable_failure,
     is_retryable_upstream_error,
+    render_sse_error_chunk,
 )
 from motor.coordinator.router.stream_response import (
     CommitAwareStreamingResponse,
@@ -1050,6 +1051,8 @@ class PDHybridRouter(BaseRouter):
     @staticmethod
     def _generate_streaming_error_chunk(error: Exception) -> bytes:
         """Build an SSE ``data:`` error chunk from *error* for mid-stream failure reporting."""
+        if (chunk := render_sse_error_chunk(error)) is not None:
+            return chunk
         if isinstance(error, UpstreamHTTPError) and error.body:
             try:
                 payload = json.loads(error.body)

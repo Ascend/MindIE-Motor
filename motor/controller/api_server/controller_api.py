@@ -20,6 +20,7 @@ from functools import wraps
 import uvicorn
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import PlainTextResponse
+from starlette.types import ASGIApp
 
 from motor.common.resources import (
     AdoptInstanceMsg,
@@ -33,6 +34,7 @@ from motor.common.resources import (
 )
 from motor.common.standby.standby_manager import StandbyManager, StandbyRole
 from motor.common.http.cert_util import CertUtil
+from motor.common.http.error_normalization import HTTPErrorNormalizationMiddleware
 from motor.common.logger import get_logger, ApiAccessFilter
 from motor.common.http.http_response import (
     format_success_response,
@@ -126,6 +128,7 @@ class ControllerAPI:
 
         # Observability API configuration
         self.enable_observability_api = config.observability_config.observability_enable
+        self.normalize_observability_http_errors = config.observability_config.normalize_http_errors
         self.enable_fault_tolerance = config.fault_tolerance_config.enable_fault_tolerance
         self.enable_dp_scale_down = config.fault_tolerance_config.enable_dp_scale_down
         self.enable_dp_scale_up = config.fault_tolerance_config.enable_dp_scale_up
@@ -200,6 +203,14 @@ class ControllerAPI:
         # Note: API server configuration cannot be updated while running
         # Only update the extracted config fields for future use
         with self.config_lock:
+            normalize_http_errors = config.observability_config.normalize_http_errors
+            if normalize_http_errors != self.normalize_observability_http_errors:
+                logger.warning(
+                    "observability_config.normalize_http_errors changed from %s to %s and requires restarting "
+                    "Controller to take effect",
+                    self.normalize_observability_http_errors,
+                    normalize_http_errors,
+                )
             # Observability API and fault tolerance configuration update
             self.enable_observability_api = config.observability_config.observability_enable
             self.enable_fault_tolerance = config.fault_tolerance_config.enable_fault_tolerance
@@ -906,8 +917,11 @@ class ControllerAPI:
 
     def _run_observability_api_server(self) -> None:
         try:
+            app: ASGIApp = self.observability_app
+            if self.normalize_observability_http_errors:
+                app = HTTPErrorNormalizationMiddleware(app, endpoint="observability")
             server_config = uvicorn.Config(
-                self.observability_app,
+                app,
                 host=self.observability_api_host,
                 port=self.observability_api_port,
                 log_level="info",

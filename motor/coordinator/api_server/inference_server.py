@@ -344,6 +344,7 @@ class InferenceServer(BaseCoordinatorServer):
         request_manager: RequestManager,
     ):
         super().__init__(config)
+        self.normalize_http_errors = self.coordinator_config.inference_workers_config.normalize_http_errors
         self._request_manager = request_manager
         self._count_tokens_proxy = CountTokensProxy()
         self._api_key_config = self.coordinator_config.api_key_config
@@ -410,6 +411,9 @@ class InferenceServer(BaseCoordinatorServer):
     def app(self) -> FastAPI:
         """Inference FastAPI app, run by process_worker with uvicorn."""
         return self._inference_app
+
+    def get_error_body_max_bytes(self) -> int:
+        return self.coordinator_config.exception_config.upstream_error_body_max_bytes
 
     def create_metaserver_app(self) -> FastAPI:
         """Dedicated per-worker app for Decode layerwise callbacks. No API key / TLS."""
@@ -987,6 +991,14 @@ class InferenceServer(BaseCoordinatorServer):
 
     def _apply_config_changes(self, new_config: CoordinatorConfig) -> None:
         """Apply Infer-specific config changes."""
+        normalize_http_errors = new_config.inference_workers_config.normalize_http_errors
+        if normalize_http_errors != self.normalize_http_errors:
+            logger.warning(
+                "inference_workers_config.normalize_http_errors changed from %s to %s and requires restarting "
+                "Coordinator to take effect",
+                self.normalize_http_errors,
+                normalize_http_errors,
+            )
         self._api_key_config = new_config.api_key_config
         # agent_status enabled gates the route at process start (route
         # registration is not hot-reloaded); TTL / capacity hot-reload here.

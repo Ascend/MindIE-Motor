@@ -15,6 +15,7 @@ from multiprocessing.process import BaseProcess
 from typing import Any
 
 import uvicorn
+from starlette.types import ASGIApp
 
 try:
     import uvloop
@@ -22,6 +23,7 @@ except ImportError:
     uvloop = None
 
 from motor.common.http.cert_util import CertUtil
+from motor.common.http.error_normalization import HTTPErrorNormalizationMiddleware
 from motor.common.utils.config_watcher import ConfigWatcher
 from motor.common.http.http_client import HTTPClientPool
 from motor.common.utils.env import Env
@@ -218,7 +220,11 @@ def run_inference_worker_proc(
     TokenizerManager(config)
 
     # Get the inference app and configure uvicorn
-    app = inference_server.app
+    app: ASGIApp = inference_server.app
+    if inference_server.normalize_http_errors:
+        app = HTTPErrorNormalizationMiddleware(
+            app, endpoint="inference", max_error_body_bytes=inference_server.get_error_body_max_bytes
+        )
     config_kwargs = InferenceServer.create_base_uvicorn_config(
         app,
         config.api_config.coordinator_api_host,

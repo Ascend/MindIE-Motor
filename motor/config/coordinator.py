@@ -873,6 +873,7 @@ class InferenceWorkersConfig:
     num_workers: int = 4  # Number of inference API worker processes; >1 = multiprocess
     # Base port for per-worker metaserver; 0=disabled. Worker i listens on base+i.
     worker_metaserver_base_port: int = 12000
+    normalize_http_errors: bool = True  # Read when the inference worker starts.
 
 
 @dataclass
@@ -1523,6 +1524,9 @@ class CoordinatorConfig:
             "num_workers",
         )
         self._validate_worker_metaserver_ports()
+
+        if not isinstance(self.inference_workers_config.normalize_http_errors, bool):
+            self._errors.append("inference_workers_config.normalize_http_errors must be a boolean")
 
         self._validate_ip_or_hostname(self.render_config.endpoint.host, "render_config.endpoint.host")
         self._validate_port_range(self.render_config.endpoint.port, "render_config.endpoint.port")
