@@ -38,6 +38,7 @@ generators do not have to thread it through every naming helper.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -101,7 +102,11 @@ def _multi_service_enabled(deploy_config) -> bool:
 
 
 def _missing_namespace(exc: BaseException) -> bool:
-    return "NotFound" in str(exc)
+    return "(NotFound)" in str(exc)
+
+
+def _missing_resource_api(exc: BaseException) -> bool:
+    return "the server doesn't have a resource type" in str(exc)
 
 
 def _collect_numbers(text: str, used: set[int]) -> None:
@@ -118,7 +123,7 @@ def _kubectl_text(*args: str) -> str:
     return run_cmd_get_output(["kubectl", *args], timeout=30)
 
 
-def _live_infer_service_sets(namespace: str) -> list[tuple[str, str]]:
+def _live_infer_service_sets(namespace: str, *, optional_api: bool = False) -> list[tuple[str, str]]:
     """``(name, service-label)`` of the InferServiceSets still live in this namespace.
 
     Numbered services carry the number on ``motor.mindie.io/service`` and in the set name
@@ -137,7 +142,7 @@ def _live_infer_service_sets(namespace: str) -> list[tuple[str, str]]:
             r"DEL:.metadata.deletionTimestamp",
         )
     except RuntimeError as exc:
-        if _missing_namespace(exc):
+        if _missing_namespace(exc) or (optional_api and _missing_resource_api(exc)):
             return []
         raise
     sets: list[tuple[str, str]] = []
@@ -152,6 +157,60 @@ def _live_infer_service_sets(namespace: str) -> list[tuple[str, str]]:
             continue
         sets.append((name, label))
     return sets
+
+
+def _live_workloads(resource: str, namespace: str, *options: str, optional_api: bool = False) -> list[dict]:
+    try:
+        raw = _kubectl_text("get", resource, "-n", namespace, *options, "-o", "json")
+    except RuntimeError as exc:
+        if _missing_namespace(exc) or (optional_api and _missing_resource_api(exc)):
+            return []
+        raise
+    return [obj for obj in json.loads(raw)["items"] if not obj["metadata"].get("deletionTimestamp")]
+
+
+def _legacy_workload(namespace: str, deploy_mode: str) -> str | None:
+    """Find a different deployment mode. The same mode may be deployed again."""
+    found: list[tuple[str, str]] = []
+    for obj in _live_workloads("deployments.apps", namespace):
+        if any(ref["kind"] == "InferServiceSet" for ref in obj["metadata"].get("ownerReferences", [])):
+            continue
+        pod_spec = obj["spec"]["template"]["spec"]
+        if not any(
+            (volume.get("configMap") or {}).get("name") == C.MOTOR_CONFIG_CONFIGMAP_NAME
+            for volume in (pod_spec.get("volumes") or [])
+        ):
+            continue
+        name = obj["metadata"]["name"]
+        mode = (
+            C.DEPLOY_MODE_SINGLE_CONTAINER
+            if name.endswith("-single-container")
+            else C.DEPLOY_MODE_MULTI_DEPLOYMENT_YAML
+        )
+        found.append((mode, f"Deployment/{name}"))
+    rbgs = _live_workloads(
+        C.RBG_RESOURCE, namespace, "-l", f"{C.RBG_MANAGED_LABEL}={C.RBG_MANAGED_VALUE}", optional_api=True
+    )
+    found.extend((C.DEPLOY_MODE_RBG, f'RoleBasedGroup/{obj["metadata"]["name"]}') for obj in rbgs)
+    if not found or {mode for mode, _name in found} == {deploy_mode}:
+        return None
+    return found[0][1]
+
+
+def validate_namespace_for_deploy(namespace: str, deploy_mode: str) -> None:
+    """Reject a deployment mode that cannot share this namespace. The same mode may be deployed again."""
+    existing = None
+    if deploy_mode != C.DEPLOY_MODE_INFER_SERVICE_SET:
+        sets = _live_infer_service_sets(namespace, optional_api=True)
+        if sets:
+            existing = f"InferServiceSet/{sets[0][0]}"
+    existing = existing or _legacy_workload(namespace, deploy_mode)
+    if existing:
+        raise ValueError(
+            f"Cannot deploy {deploy_mode} in namespace {namespace}: {existing} already exists. "
+            "Only InferServiceSet deployments with enable_multi_service on can share a namespace. "
+            "Use a different namespace."
+        )
 
 
 def _used_numbers(namespace: str) -> set[int]:

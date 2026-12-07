@@ -2,7 +2,7 @@
 
 本文说明如何在同一个 Kubernetes namespace 里部署多套互相独立的 Motor 服务。只适用于默认部署方式 `infer_service_set`。单套的拉起步骤仍按 [PD 分离服务部署](../README.md#k8s-pd-disaggregation) 或 [PD 混部服务部署](./pd_aggregation_deployment.md) 执行，本文只说明第二套怎么配、怎么访问、怎么卸载。
 
-`multi_deployment`、`single_container`、Docker 和 Slurm 不分配服务序号，资源名与原来一致。
+`multi_deployment`、`single_container`、`rbg` 不分配服务序号，资源名与原来一致。这三种模式不能和另一种部署模式共用 namespace，同模式再次部署仍更新原来的资源；已有这类服务的 namespace 也不能再追加 `infer_service_set`。混用时部署器会在写入集群资源前报错。Docker 和 Slurm 不属于这里描述的 Kubernetes 多服务部署。
 
 ## 服务如何区分
 

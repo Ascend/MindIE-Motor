@@ -134,13 +134,13 @@ def test_rbg_uses_common_checks_without_rewriting_startup(monkeypatch, tmp_path,
     monkeypatch.setattr(deploy, "validate_kv_cache_store_config", lambda _: calls.append("kv"))
     monkeypatch.setattr(deploy, "validate_node_selectors", lambda _: calls.append("nodes"))
     monkeypatch.setattr(deploy, "ensure_namespace", lambda _: None)
-    monkeypatch.setattr(deploy, "warn_existing_service", lambda _: None)
+    monkeypatch.setattr(deploy, "validate_namespace_for_deploy", lambda *_: calls.append("namespace-check"))
     monkeypatch.setattr(deploy, "set_env_to_shell", lambda *a: pytest.fail("RBG must not rewrite source scripts"))
     monkeypatch.setattr(
         deploy, "resolve_nodeports_for_yaml_files", lambda *a, **kw: pytest.fail("RBG must check its own Service files")
     )
     deploy.deploy_services(config, str(env_path), dry_run=dry_run)
-    assert calls == (["kv", "rbg"] if dry_run else ["kv", "nodes", "rbg"])
+    assert calls == (["kv", "rbg"] if dry_run else ["kv", "namespace-check", "nodes", "rbg"])
 
 
 @pytest.mark.parametrize(
