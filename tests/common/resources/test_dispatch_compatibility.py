@@ -35,11 +35,56 @@ def test_classify_vllm_dispatch_profile_handoff():
     assert classify_vllm_dispatch_profile(config) == DispatchProfile.HANDOFF
 
 
-def test_classify_vllm_dispatch_profile_mooncake_v2_handoff_with_decode_colocation():
-    # MooncakeConnectorV2 is the pull-based successor of V1 and keeps the handoff contract.
-    config = {"kv_transfer_config": {"kv_connector": "MooncakeConnectorV2", "kv_role": "kv_producer"}}
-    assert classify_vllm_dispatch_profile(config) == DispatchProfile.HANDOFF
+@pytest.mark.parametrize(
+    "extra,expected",
+    [
+        (None, DispatchProfile.HANDOFF),
+        ([], DispatchProfile.HANDOFF),
+        ({}, DispatchProfile.HANDOFF),
+        ({"use_layerwise": False}, DispatchProfile.HANDOFF),
+        ({"use_layerwise": "false"}, DispatchProfile.HANDOFF),
+        ({"use_layerwise": True}, DispatchProfile.TRIGGER),
+        ({"use_layerwise": " TrUe "}, DispatchProfile.TRIGGER),
+    ],
+)
+def test_classify_vllm_dispatch_profile_mooncake_v2(extra: object, expected: DispatchProfile) -> None:
+    transfer = {"kv_connector": "MooncakeConnectorV2", "kv_role": "kv_producer"}
+    if extra is not None:
+        transfer["kv_connector_extra_config"] = extra
+    config = {"kv_transfer_config": transfer}
+    assert classify_vllm_dispatch_profile(config) is expected
     assert supports_vllm_decode_colocation(config) is True
+
+
+@pytest.mark.parametrize("wrapper", ["MultiConnector", "AscendMultiConnector"])
+@pytest.mark.parametrize(
+    "transport_layerwise,store_layerwise,expected",
+    [
+        (True, False, DispatchProfile.TRIGGER),
+        (False, True, DispatchProfile.HANDOFF),
+    ],
+)
+def test_mooncake_v2_dispatch_uses_transport_layerwise_only(
+    wrapper: str, transport_layerwise: bool, store_layerwise: bool, expected: DispatchProfile
+) -> None:
+    config = {
+        "kv_transfer_config": {
+            "kv_connector": wrapper,
+            "kv_connector_extra_config": {
+                "connectors": [
+                    {
+                        "kv_connector": "MooncakeConnectorV2",
+                        "kv_connector_extra_config": {"use_layerwise": transport_layerwise},
+                    },
+                    {
+                        "kv_connector": "AscendStoreConnector",
+                        "kv_connector_extra_config": {"use_layerwise": store_layerwise},
+                    },
+                ]
+            },
+        }
+    }
+    assert classify_vllm_dispatch_profile(config) is expected
 
 
 def test_classify_vllm_dispatch_profile_ascend_multi_connector_follows_transport():
