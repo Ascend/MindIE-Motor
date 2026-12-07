@@ -62,6 +62,7 @@ class ObservabilityConfig:
     observability_enable: bool = False
 
     metrics_ttl: int = 5
+    normalize_http_errors: bool = True  # Read when the observability server starts.
 
 
 @dataclass
@@ -473,6 +474,9 @@ class ControllerConfig:
 
         if not (1 <= self.api_config.observability_api_port <= 65535):
             errors.append("observability_api_port must be in range 1-65535")
+
+        if not isinstance(self.observability_config.normalize_http_errors, bool):
+            errors.append("observability_config.normalize_http_errors must be a boolean")
 
         raise_if_config_errors(errors)
 

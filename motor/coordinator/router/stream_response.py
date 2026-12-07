@@ -22,10 +22,11 @@ from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 from starlette.types import Receive, Scope, Send
 
-from motor.common.http.security_utils import sanitize_error_message
 import motor.common.utils.error as cancel_error
+from motor.common.http.security_utils import sanitize_error_message
 from motor.coordinator.router.upstream_error import (
     UpstreamHTTPError,
+    render_sse_error_chunk,
     render_transport_error,
     render_upstream_error,
 )
@@ -350,6 +351,8 @@ class CommitAwareStreamingResponse(Response):
 
     @staticmethod
     def _committed_error_chunk(error: Exception) -> bytes:
+        if (chunk := render_sse_error_chunk(error)) is not None:
+            return chunk
         if isinstance(error, UpstreamHTTPError) and error.body:
             try:
                 payload = json.loads(error.body)

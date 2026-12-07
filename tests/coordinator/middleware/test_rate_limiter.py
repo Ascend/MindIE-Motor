@@ -441,6 +441,7 @@ def test_inference_server_hot_reload_forwards_priority_reserve_ratio():
     server._api_key_config = None
     server._agent_status_machine = None
     server._infer_ssl_config = None
+    server.normalize_http_errors = True
     limiter = SimpleRateLimiter(max_requests=10, window_size=60, priority_reserve_ratio=0.0)
     holder = RateLimitConfigHolder(rate_limiter=limiter)
     server._rate_limit_config = holder

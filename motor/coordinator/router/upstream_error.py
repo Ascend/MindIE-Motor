@@ -15,6 +15,10 @@ import httpx
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse, Response
 
+from motor.common.http.error_normalization import UpstreamPassthroughResponse, build_sse_error_chunk
+from motor.common.logger import get_logger
+
+logger = get_logger(__name__)
 
 RETRYABLE_UPSTREAM_STATUS_CODES = frozenset(
     {
@@ -28,6 +32,8 @@ RETRYABLE_UPSTREAM_STATUS_CODES = frozenset(
     }
 )
 FORWARDED_ERROR_HEADERS = frozenset({"content-type", "retry-after"})
+_REQUEST_ID_HEADERS = ("request-id", "x-request-id")
+_FALLBACK_ERROR_HEADERS = frozenset({"retry-after", *_REQUEST_ID_HEADERS})
 ERROR_MESSAGE_PREVIEW_BYTES = 1024
 
 
@@ -42,6 +48,9 @@ class UpstreamHTTPError(Exception):
     # True when ``body`` was capped at ``upstream_error_body_max_bytes`` and the engine's error
     # was larger, so ``body`` may be cut mid-payload and must not be forwarded verbatim.
     truncated: bool = False
+    # True when Motor synthesized this error locally (for example, an engine protocol mismatch)
+    # rather than forwarding an HTTP error body received from the upstream engine.
+    synthesized: bool = False
 
     def __str__(self) -> str:
         preview = self.body[:ERROR_MESSAGE_PREVIEW_BYTES]
@@ -64,6 +73,23 @@ class UpstreamHTTPError(Exception):
         headers = {
             name.lower(): value for name, value in response.headers.items() if name.lower() in FORWARDED_ERROR_HEADERS
         }
+        # HTTPX joins repeated headers in items(), but a request ID must retain its original value.
+        invalid_id = False
+        get_list = getattr(response.headers, "get_list", None)
+        for name in _REQUEST_ID_HEADERS:
+            values = (
+                get_list(name)
+                if callable(get_list)
+                else [value for key, value in response.headers.items() if key.lower() == name]
+            )
+            for value in values:
+                stripped = value.strip()
+                if value.isascii() and value.isprintable() and stripped:
+                    headers.setdefault(name, stripped)
+                else:
+                    invalid_id = True
+        if invalid_id:
+            logger.warning("Discarded invalid upstream request ID for %s HTTP %d", phase, response.status_code)
         return cls(
             status_code=response.status_code,
             body=body,
@@ -134,19 +160,36 @@ async def read_bounded_response_body(response: httpx.Response, limit: int) -> tu
     return bytes(body), False
 
 
+def render_sse_error_chunk(error: Exception) -> bytes | None:
+    """Build a post-commit SSE error frame when HTTP error normalization is active."""
+    if isinstance(error, UpstreamHTTPError):
+        return build_sse_error_chunk(
+            error,
+            upstream_status=error.status_code,
+            upstream_body=error.body,
+            upstream_truncated=error.truncated,
+            upstream_synthesized=error.synthesized,
+        )
+    return build_sse_error_chunk(error)
+
+
 def render_upstream_error(error: UpstreamHTTPError) -> Response:
     # Forward the engine's error body verbatim only when it is complete. A truncated body (engine
     # error exceeded upstream_error_body_max_bytes) may be cut mid-JSON, so forwarding it under the
     # engine's content-type would hand the client an invalid payload; fall back to a self-contained
     # JSON error that still preserves the upstream status code and a bounded preview.
     if error.body and not error.truncated:
-        return Response(
+        response_cls = Response if error.synthesized else UpstreamPassthroughResponse
+        return response_cls(
             content=error.body,
             status_code=error.status_code,
             headers=dict(error.headers),
         )
     return JSONResponse(
         status_code=error.status_code,
+        headers={
+            name.lower(): value for name, value in error.headers.items() if name.lower() in _FALLBACK_ERROR_HEADERS
+        },
         content={
             "error": {
                 "message": str(error),

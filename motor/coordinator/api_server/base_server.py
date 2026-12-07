@@ -20,7 +20,8 @@ from datetime import datetime, timezone
 from functools import wraps
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import HTTPException, status
+from starlette.types import ASGIApp
 
 from motor.common.logger import ApiAccessFilter, get_logger
 from motor.config.coordinator import CoordinatorConfig
@@ -40,7 +41,7 @@ class BaseCoordinatorServer:
         self._service_start_timestamp = int(datetime.now(timezone.utc).timestamp())
 
     @staticmethod
-    def create_base_uvicorn_config(app: FastAPI, host: str, port: int) -> dict[str, Any]:
+    def create_base_uvicorn_config(app: ASGIApp, host: str, port: int) -> dict[str, Any]:
         """Unified Uvicorn base config."""
         api_filter = ApiAccessFilter(
             {

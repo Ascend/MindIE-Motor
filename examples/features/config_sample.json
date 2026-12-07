@@ -122,7 +122,8 @@
     },
     "observability_config": {
       "observability_enable": false,
-      "metrics_ttl": 5
+      "metrics_ttl": 5,
+      "normalize_http_errors": true
     },
     "standby_config": {
       "enable_master_standby": false,
@@ -250,7 +251,8 @@
     },
     "inference_workers_config": {
       "num_workers": 4,
-      "worker_metaserver_base_port": 12000
+      "worker_metaserver_base_port": 12000,
+      "normalize_http_errors": true
     },
     "timeout_config": {
       "request_timeout": 30,
