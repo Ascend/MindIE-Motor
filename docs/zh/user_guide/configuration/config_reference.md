@@ -1,11 +1,11 @@
 # user_config.json配置文件全量参数说明
 
 本文档详细说明user_config.json配置文件中Controller、Coordinator等组件的全量可配置项，其结构与`examples/features/config_sample.json`结构一一对应。
-部署时，系统会将user_config.json中对应模块合并至组件运行时配置，遵循“代码默认值优先，用户配置覆盖”原则。此外，支持通过修改组件所监控的配置文件实现动态生效。配置文件位于`model_configs/`目录下（如：`model_configs/vllm/user_config.json`），请根据实际使用的引擎类型和模型选择对应配置。
+部署时，系统会将user_config.json中对应模块合并至组件运行时配置，未配置的字段采用代码默认值，显式用户配置覆盖默认值。只有[热更新白名单](update_config_whitelist.md)中的配置支持运行时更新；静态候选地址、目标端口和 ETCD 连接配置修改后需重启对应进程。配置文件位于`model_configs/`目录下（如：`model_configs/vllm/user_config.json`），请根据实际使用的引擎类型和模型选择对应配置。
 
 ## motor_deploy_config
 
-motor_deploy_config字段为部署与资源相关配置，由deploy.py读取并用于生成K8s资源、注入环境变量等。其配置样例如下所示：
+motor_deploy_config字段包含部署与资源配置，供部署工具和相关运行组件读取。K8s 部署工具使用其中的配置生成资源、注入环境变量；Docker 候选探测配置的读取方式见[服务发现配置](#service-discovery-config)。其配置样例如下所示：
 
 ```json
 "motor_deploy_config": {
@@ -106,22 +106,30 @@ HPA自动扩缩容通过`user_config.json`顶层的`scaling_policy`配置；跨R
 
 CLI 候选参数、输入互斥规则及部署步骤见 [Docker 主备部署指南](../deployment/docker/ha.md)。
 
-### ETCD 地址配置<a id="etcd-addresses"></a>
+## Controller / Coordinator 共用的 ETCD 配置规则<a id="etcd-addresses"></a>
 
-以下规则同时适用于 `motor_controller_config.etcd_config` 和 `motor_coordinator_config.etcd_config`：
+连接地址分别配置在两个组件下，TLS 开关和客户端证书共用部署配置。字段归属如下：
+
+| 配置路径 | 内容 | 生效方式 |
+| --- | --- | --- |
+| `motor_controller_config.etcd_config` | Controller 的 ETCD 地址、端口及服务器身份 | 启动时加载，修改后重启 Controller |
+| `motor_coordinator_config.etcd_config` | Coordinator 的 ETCD 地址、端口及服务器身份 | 启动时加载，修改后重启 Coordinator |
+| `motor_deploy_config.tls_config.etcd_tls_config` | 两组件共用的 TLS 开关、CA、客户端证书和私钥路径 | 连接协议及证书路径变更后重启相关组件 |
+
+两个组件的 `etcd_config` 遵循同一套规则：
 
 - 新配置使用非空 `etcd_hosts` 数组。只有一个元素时，可填写域名或 IP；多个元素时必须是同一地址族的静态 IP。单地址和多地址均可使用明文或 TLS。
 - 兼容旧 `etcd_host` 字符串，加载时转换为单元素列表。同时填写两字段时，只允许 `etcd_hosts` 与 `[etcd_host]` 完全一致，否则报错；建议选择一个字段填写。
 - `etcd_port` 对所有地址共用。地址中不带协议和端口；IPv6 可使用带或不带方括号的 IP 字面量。不同 ETCD 地址必须属于同一 ETCD 集群。
 - 默认地址为 `["etcd.default.svc.cluster.local"]`，默认端口为 `2379`。静态列表在启动时加载，修改后需重启对应组件。
 
-TLS 开关位于 `motor_deploy_config.tls_config.etcd_tls_config.enable_tls`，与组件管理 API TLS、主备开关和候选探针配置独立。关闭时使用明文，不读取证书文件，也不使用 `etcd_tls_server_name`；开启主备仍按原规则自动启用 ETCD 持久化。
+TLS 开关位于 `motor_deploy_config.tls_config.etcd_tls_config.enable_tls`，与组件管理 API TLS、主备开关和候选探针配置独立。按服务端配置需要开启；关闭时使用明文，无需填写证书、私钥或 `etcd_tls_server_name`，也无需挂载证书文件；开启主备仍按原规则自动启用 ETCD 持久化。
 
 开启 TLS 时，使用同一 `etcd_tls_config` 中的 `ca_file`、`cert_file`、`key_file` 指定 CA、客户端证书和匹配的无密码 PEM 私钥；这些都是容器内路径。ETCD 客户端不使用 `passwd_file` 解密私钥。文件由部署挂载，配置路径不会触发自动挂载。
 
 `etcd_tls_server_name` 位于各组件的 `etcd_config`，默认 `""`。多 IP 开启 TLS 时必须填写一个共同 DNS SAN 名称，例如 `motor-etcd.internal`；ETCD 每个成员的独立服务器证书都须包含该名称，并通过配置 CA 的校验。连接仍使用 IP，该名称只用于 TLS 身份校验，无需 DNS 解析或修改 ETCD `--name`。单地址未填此字段时保留原校验行为，K8s 旧配置无需修改。
 
-双向 TLS 还要求 ETCD 提供 HTTPS 客户端接口并验证 Motor 客户端证书；peer TLS 独立配置。完整示例和证书只读挂载步骤见 [Docker 主备部署指南](../deployment/docker/ha.md#etcd-mtls)。
+ETCD 服务端须与客户端的协议和认证配置匹配。服务端接入要求、客户端文件准备及挂载步骤见 [Docker 主备部署指南](../deployment/docker/ha.md#etcd-mtls)。
 
 ## 组件级Kubernetes Labels和Annotations<a id="additional-labels-annotations"></a>
 
