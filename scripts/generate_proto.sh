@@ -65,9 +65,10 @@ for proto_file in $PROTO_FILES; do
         --python_out="." \
         --grpc_python_out="." \
         "$(basename "$proto_file")"
+    protoc_ret=$?
     cd "$ROOT_DIR"
 
-    if [ $? -eq 0 ]; then
+    if [ $protoc_ret -eq 0 ]; then
         echo "✓ Successfully generated code from $proto_file"
 
         # Fix import paths in _pb2_grpc.py if it exists
