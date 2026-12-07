@@ -8,6 +8,8 @@ Conductor 负责索引查询，实际 KV 复用和数据传输由引擎及存储
 
 kv-conductor 以**可选组件**的形式随 motor wheel 发布。完整的构建和启动流程：
 
+独立和单容器部署按 `POD_IP`（缺省时取 `HOST_IP`）选择监听地址。IPv6 使用 `::`，IPv4 或未配置地址时使用 `0.0.0.0`。可通过 `KV_CONDUCTOR_HOST` 显式指定监听 IP，例如 `::1` 或 `[::1]`。IPv6 通配监听能否同时接受 IPv4 取决于系统配置。
+
 ### 1. 编译二进制
 
 ```bash
@@ -253,7 +255,7 @@ Coordinator                                  KV Conductor
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
 | `--port` / `-p` | `13333` | HTTP 服务端口 |
-| `--host` | `::` | 绑定地址（默认双栈） |
+| `--host` | `::` | 绑定地址（IPv6 通配地址） |
 | `--maintenance-interval-secs` | `30` | 后台维护周期，至少按 1 秒执行 |
 | `--pending-ttl-secs` | `60` | Pool-first 等待项 TTL |
 | `--content-ttl-secs` | `300` | 跨介质迁移映射保留 TTL |

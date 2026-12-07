@@ -186,6 +186,13 @@ impl MatchMode {
     }
 }
 
+pub(crate) fn canonical_host(host: &str) -> String {
+    match host.parse::<std::net::Ipv6Addr>() {
+        Ok(ip) => ip.to_string(),
+        Err(_) => host.to_owned(),
+    }
+}
+
 /// Normalize a pool `backend_id` to the node IP used in `hbm_ip_index`.
 ///
 /// Accepts `tcp://10.0.0.1:5558`, `10.0.0.1:5558`, `[::1]:5558`, or a bare IP.
@@ -193,7 +200,7 @@ pub(crate) fn lookup_ip_from_backend_id(s: &str) -> String {
     let rest = s.strip_prefix("tcp://").unwrap_or(s);
     if let Some(inner) = rest.strip_prefix('[') {
         if let Some(end) = inner.find(']') {
-            return inner[..end].to_string();
+            return canonical_host(&inner[..end]);
         }
     }
     // IPv4 / hostname with a numeric port. Skip IPv6 (contains extra ':').
@@ -202,7 +209,7 @@ pub(crate) fn lookup_ip_from_backend_id(s: &str) -> String {
             return host.to_string();
         }
     }
-    rest.to_string()
+    canonical_host(rest)
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +294,10 @@ mod tests {
 
     #[test]
     fn test_lookup_ip_from_backend_id_strips_port() {
+        for id in ["2001:0DB8:0:0:0:0:0:1", "tcp://[2001:DB8::1]:5558"] {
+            assert_eq!(lookup_ip_from_backend_id(id), "2001:db8::1");
+        }
+        assert_eq!(lookup_ip_from_backend_id("Node-A:5558"), "Node-A");
         assert_eq!(lookup_ip_from_backend_id("10.0.0.1"), "10.0.0.1");
         assert_eq!(lookup_ip_from_backend_id("10.0.0.1:5558"), "10.0.0.1");
         assert_eq!(lookup_ip_from_backend_id("tcp://10.0.0.1:5558"), "10.0.0.1");

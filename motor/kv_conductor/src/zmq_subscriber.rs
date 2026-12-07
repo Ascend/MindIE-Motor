@@ -191,6 +191,9 @@ impl ZmqSubscriber {
             .map_err(|e| KvConductorError::Internal(format!("ZMQ SUB socket: {e}")))?;
 
         socket
+            .set_ipv6(true)
+            .map_err(|e| KvConductorError::Internal(format!("ZMQ SUB IPv6: {e}")))?;
+        socket
             .connect(endpoint)
             .map_err(|e| KvConductorError::Internal(format!("ZMQ connect to {endpoint}: {e}")))?;
 
@@ -722,6 +725,10 @@ pub fn replay_events_with_metrics(
             return;
         }
     };
+    if let Err(e) = socket.set_ipv6(true) {
+        tracing::warn!(%replay_endpoint, "replay: failed to enable IPv6: {e}");
+        return;
+    }
     if let Err(e) = socket.connect(replay_endpoint) {
         tracing::warn!(%replay_endpoint, "replay: connect failed: {e}");
         return;

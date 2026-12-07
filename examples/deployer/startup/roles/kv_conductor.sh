@@ -12,7 +12,7 @@
 set_kv_conductor_env
 
 KV_CONDUCTOR_PORT=${KV_CONDUCTOR_PORT:-13333}
-KV_CONDUCTOR_HOST=${KV_CONDUCTOR_HOST:-0.0.0.0}
+KV_CONDUCTOR_HOST=$(kv_conductor_bind_host)
 
 # If KV_CONDUCTOR_PORT is a full URL (e.g. "tcp://10.98.27.88:13333"),
 # extract just the trailing port number for the --port argument.

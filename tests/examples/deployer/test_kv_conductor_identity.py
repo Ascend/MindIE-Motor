@@ -108,7 +108,17 @@ def test_invalid_identity_mode_fails_before_workload_generation(tmp_path):
 
 
 @pytest.mark.parametrize("mode", [None, "", "legacy", "v1", "v2"])
-def test_startup_passes_identity_mode_only_for_v1(tmp_path, mode):
+@pytest.mark.parametrize(
+    ("pod_ip", "host_ip", "override", "expected_host"),
+    [
+        ("", "", "", "0.0.0.0"),
+        ("127.0.0.1", "::1", "", "0.0.0.0"),
+        ("::1", "", "", "::"),
+        ("", "::1", "", "::"),
+        ("::1", "", "127.0.0.1", "127.0.0.1"),
+    ],
+)
+def test_startup_arguments(tmp_path, mode, pod_ip, host_ip, override, expected_host):
     bash = shutil.which("bash")
     if bash is None:
         pytest.skip("bash is not available")
@@ -117,6 +127,8 @@ def test_startup_passes_identity_mode_only_for_v1(tmp_path, mode):
     python_stub.chmod(0o755)
     startup = tmp_path / "kv_conductor.sh"
     startup.write_text(
+        "set_common_env() { :; }\n"
+        'source "$COMMON_SH"\n'
         "set_kv_conductor_env() { :; }\n"
         + (DEPLOYER_ROOT / "startup" / "roles" / "kv_conductor.sh").read_text(encoding="utf-8"),
         encoding="utf-8",
@@ -126,6 +138,10 @@ def test_startup_passes_identity_mode_only_for_v1(tmp_path, mode):
     env.update(
         PATH=f"{tmp_path}{os.pathsep}{env['PATH']}",
         CAPTURE_ARGS=str(output),
+        COMMON_SH=str(DEPLOYER_ROOT / "startup" / "common.sh"),
+        POD_IP=pod_ip,
+        HOST_IP=host_ip,
+        KV_CONDUCTOR_HOST=override,
         KV_CONDUCTOR_PORT="tcp://host:14444",
     )
     if mode is not None:
@@ -137,7 +153,7 @@ def test_startup_passes_identity_mode_only_for_v1(tmp_path, mode):
         assert not output.exists()
         return
     assert result.returncode == 0, result.stderr
-    expected = ["-m", "motor.kv_conductor", "--host", "0.0.0.0", "--port", "14444"]
+    expected = ["-m", "motor.kv_conductor", "--host", expected_host, "--port", "14444"]
     if mode == "v1":
         expected.extend(["--identity-mode", "v1"])
     assert output.read_text(encoding="utf-8").splitlines() == expected

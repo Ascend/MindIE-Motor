@@ -107,6 +107,17 @@ setup_log_paths() {
     done <<< "$assignments"
 }
 
+kv_conductor_bind_host() {
+    local address="${POD_IP:-${HOST_IP:-}}"
+    if [[ -n "${KV_CONDUCTOR_HOST:-}" ]]; then
+        echo "$KV_CONDUCTOR_HOST"
+    elif [[ "$address" == *:* ]]; then
+        echo "::"
+    else
+        echo "0.0.0.0"
+    fi
+}
+
 apply_patches() {
     local patch_root="${MOTOR_PATCH_ROOT}"
     if [ ! -f "${patch_root}/patch_apply.py" ] && [ -f "${SCRIPT_DIR}/../patch/patch_apply.py" ]; then

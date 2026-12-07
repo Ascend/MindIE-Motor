@@ -22,6 +22,9 @@ use kv_conductor::indexer::CacheMaintenanceConfig;
 use kv_conductor::registry::WorkerRegistry;
 use kv_conductor::server::{create_router, AppState};
 
+#[path = "common/ipv6.rs"]
+mod ipv6_test_support;
+
 fn publish(publisher: &zmq::Socket, event: &Value) {
     let payload = rmp_serde::to_vec(&(1.0_f64, vec![event], 0_u32)).unwrap();
     publisher
@@ -84,28 +87,47 @@ async fn wait_coverage(
 
 #[tokio::test]
 async fn zmq_root_continuation_and_removal_preserve_http_identity_isolation() {
+    check_identity_over_loopback("127.0.0.1").await;
+}
+
+#[tokio::test]
+async fn zmq_root_continuation_and_removal_preserve_http_identity_isolation_over_ipv6() {
+    if ipv6_test_support::ipv6_loopback_available() {
+        check_identity_over_loopback("[::1]").await;
+    }
+}
+
+async fn check_identity_over_loopback(host: &str) {
     let registry = Arc::new(WorkerRegistry::with_identity_config(
         CacheMaintenanceConfig::default(),
         IdentityConfig {
             mode: IdentityMode::V1,
         },
     ));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind(format!("{host}:0")).await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let router = create_router(AppState { registry });
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let client = Client::new();
+    let client = Client::builder().no_proxy().build().unwrap();
+    assert!(client
+        .get(format!("{base_url}/health"))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
 
     let context = zmq::Context::new();
     let publisher = context.socket(zmq::PUB).unwrap();
     publisher.set_linger(0).unwrap();
     publisher.set_sndtimeo(1000).unwrap();
-    publisher.bind("tcp://127.0.0.1:*").unwrap();
+    publisher.set_ipv6(host == "[::1]").unwrap();
+    publisher.bind(&format!("tcp://{host}:*")).unwrap();
     let endpoint = publisher.get_last_endpoint().unwrap().unwrap();
     let registration = json!({
         "instance_id": "engine", "modelname": "model", "type": "vllm",
         "block_size": 2, "dp_rank": 0, "tenant_id": "default",
-        "medium_endpoints": {"npu": endpoint},
+        "medium_endpoints": {"npu": &endpoint},
     });
     let response = client
         .post(format!("{base_url}/register"))
@@ -130,16 +152,29 @@ async fn zmq_root_continuation_and_removal_preserve_http_identity_isolation() {
     )
     .await;
 
+    // Terminate the old context so ZMQ releases the port before the publisher restarts.
+    drop(publisher);
+    drop(context);
+    let context = zmq::Context::new();
+    let publisher = context.socket(zmq::PUB).unwrap();
+    publisher.set_linger(0).unwrap();
+    publisher.set_ipv6(host == "[::1]").unwrap();
+    publisher.bind(&endpoint).unwrap();
+
     // The continuation carries its parent and LoRA evidence, but no root salt.
-    publish(
-        &publisher,
-        &json!({
-            "type": "BlockStored", "block_hashes": [101], "parent_block_hash": 100,
-            "token_ids": [3, 4], "block_size": 2, "medium": "GPU", "lora_name": "adapter-A",
-            "extra_keys": [["adapter-A"]], "group_idx": 0, "kv_cache_spec_kind": "FullAttention",
-        }),
-    );
-    wait_coverage(&client, &base_url, &matched_identity, 2, None).await;
+    let continuation = json!({
+        "type": "BlockStored", "block_hashes": [101], "parent_block_hash": 100,
+        "token_ids": [3, 4], "block_size": 2, "medium": "GPU", "lora_name": "adapter-A",
+        "extra_keys": [["adapter-A"]], "group_idx": 0, "kv_cache_spec_kind": "FullAttention",
+    });
+    wait_coverage(
+        &client,
+        &base_url,
+        &matched_identity,
+        2,
+        Some((&publisher, &continuation)),
+    )
+    .await;
     for different_identity in [
         identity("adapter-B", "salt-A"),
         identity("adapter-A", "salt-B"),

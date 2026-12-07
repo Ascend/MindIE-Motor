@@ -32,9 +32,9 @@ use kv_conductor::server::{create_router, AppState};
 #[command(name = "kv-conductor")]
 #[command(version = env!("CARGO_PKG_VERSION"))]
 struct Cli {
-    /// Host address to bind to (IPv4/IPv6, dual-stack by default)
-    #[arg(long, default_value = "::")]
-    host: String,
+    /// Host address to bind to (IPv4 or IPv6 literal; IPv6 brackets optional)
+    #[arg(long, default_value = "::", value_parser = parse_bind_host)]
+    host: IpAddr,
 
     /// Port to listen on
     #[arg(long, short, default_value = "13333")]
@@ -72,6 +72,16 @@ fn log_ansi_enabled(stdout_is_terminal: bool, no_color: bool) -> bool {
     stdout_is_terminal && !no_color
 }
 
+fn parse_bind_host(host: &str) -> Result<IpAddr, std::net::AddrParseError> {
+    match host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+    {
+        Some(ipv6) => ipv6.parse().map(IpAddr::V6),
+        None => host.parse(),
+    }
+}
+
 #[tokio::main]
 async fn main() {
     // Initialize tracing with plain UTF-8 output unless stdout is a real terminal.
@@ -96,8 +106,7 @@ async fn main() {
         mode: cli.identity_mode,
     };
 
-    let host: IpAddr = cli.host.parse().expect("invalid host address");
-    let addr = SocketAddr::new(host, cli.port);
+    let addr = SocketAddr::new(cli.host, cli.port);
 
     let registry = Arc::new(WorkerRegistry::with_identity_config(
         CacheMaintenanceConfig {
@@ -170,6 +179,19 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_cli_accepts_ip_literals_with_optional_ipv6_brackets() {
+        let default = Cli::try_parse_from(["kv-conductor"]).unwrap();
+        assert_eq!(default.host, "::".parse::<IpAddr>().unwrap());
+        for (value, expected) in [("127.0.0.1", "127.0.0.1"), ("::1", "::1"), ("[::1]", "::1")] {
+            let cli = Cli::try_parse_from(["kv-conductor", "--host", value]).unwrap();
+            assert_eq!(cli.host, expected.parse::<IpAddr>().unwrap());
+        }
+        for value in ["[::1", "[::1]:13333", "[127.0.0.1]"] {
+            assert!(Cli::try_parse_from(["kv-conductor", "--host", value]).is_err());
+        }
+    }
 
     #[test]
     fn identity_cli_defaults_to_legacy_and_accepts_v1_without_group() {
