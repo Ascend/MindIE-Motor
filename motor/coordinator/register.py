@@ -38,6 +38,7 @@ import zlib
 from ipaddress import ip_address
 from pathlib import Path
 
+from motor.common.resources.dispatch import DispatchPlan
 from motor.common.utils.net import format_address, split_address
 
 DEFAULT_BASE_URL = "http://127.0.0.1"
@@ -151,8 +152,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--no-health-check", action="store_true", help="Skip probing each endpoint's /v1/models before add/set."
     )
+    parser.add_argument(
+        "--dispatch-capability",
+        choices=(DispatchPlan.CONCURRENT_ENGINE_SYNC.value, DispatchPlan.PREFILL_HANDOFF_DECODE.value),
+        help="Declare the dispatch mode of every vLLM instance in this set/add operation.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print the instances JSON without POSTing.")
     args = parser.parse_args(argv)
+    if args.dispatch_capability and args.action not in ("set", "add"):
+        parser.error("--dispatch-capability requires set or add")
     has_groups = bool(args.prefill or args.decode)
     if args.action == "list":
         if has_groups or args.ids or args.kv_events_port or args.kv_replay_port or args.bootstrap_port:
@@ -184,6 +192,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     engine_type = (args.engine_type or "").strip().lower()
     if engine_type not in ("vllm", "sglang"):
         parser.error(f"--engine-type must be one of: vllm, sglang; got {args.engine_type!r}")
+    if args.dispatch_capability and engine_type != "vllm":
+        parser.error("--dispatch-capability requires --engine-type vllm")
     args.engine_type = engine_type
     if engine_type != "sglang" and args.bootstrap_port:
         parser.error("--bootstrap-port is only valid with --engine-type sglang")
@@ -363,6 +373,7 @@ def build_instances(args: argparse.Namespace, model_name: str | None) -> list[di
     # instance pool) always carries the canonical lowercase value, matching the
     # external JSON protocol which lowercases engine_type in to_internal().
     engine_type = (getattr(args, "engine_type", "") or "vllm").strip().lower() or "vllm"
+    dispatch_capability = getattr(args, "dispatch_capability", None)
     kv_events_ports = getattr(args, "kv_events_port", [])
     if kv_events_ports and len(kv_events_ports) != len(args.prefill):
         sys.exit("ERROR: repeat --kv-events-port exactly once per --prefill instance group")
@@ -392,18 +403,19 @@ def build_instances(args: argparse.Namespace, model_name: str | None) -> list[di
                 )
                 continue
             name = model_name or "unknown"
-            instances.append(
-                {
-                    "job_name": f"{name}-{role}-{ip}-{port}",
-                    "model_name": name,
-                    "engine_type": engine_type,
-                    "id": derive_instance_id(role, group),
-                    "role": role,
-                    "status": "active",
-                    "enable_multi_endpoints": True,
-                    "endpoints": by_ip,
-                }
-            )
+            instance = {
+                "job_name": f"{name}-{role}-{ip}-{port}",
+                "model_name": name,
+                "engine_type": engine_type,
+                "id": derive_instance_id(role, group),
+                "role": role,
+                "status": "active",
+                "enable_multi_endpoints": True,
+                "endpoints": by_ip,
+            }
+            if dispatch_capability:
+                instance["dispatch_capabilities"] = [dispatch_capability]
+            instances.append(instance)
     for instance_id in args.ids:
         # These schema placeholders make --dry-run self-contained. Before a live
         # deletion, _prepare_instances_for_refresh replaces them with the identity
@@ -618,6 +630,13 @@ def _prepare_instances_for_refresh(action: str, instances: list[dict], registere
         same_add_identity = same_endpoint_identity and existing.get("job_name") == instance.get("job_name")
         if not same_endpoint_identity or (action == "add" and not same_add_identity):
             sys.exit(f"ERROR: instance ID {instance['id']} is already registered to a different instance")
+        if (
+            action == "set"
+            and instance.get("engine_type") == "vllm"
+            and existing.get("dispatch_capabilities")
+            and "dispatch_capabilities" not in instance
+        ):
+            instance["dispatch_capabilities"] = existing["dispatch_capabilities"]
 
 
 def submit_instances(mgmt_url: str, mgmt_headers: dict[str, str], action: str, instances: list[dict]) -> None:

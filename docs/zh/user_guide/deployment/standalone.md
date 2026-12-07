@@ -163,7 +163,7 @@ cp examples/deployer/coordinator-only.json.template /opt/motor-coord/coordinator
 
 上例会把每个 IP 注册为一个实例，节点内的每个端口作为该实例的一个 DP endpoint；使用 `PREFILL_ENDPOINTS` 时整个值需加引号。
 
-- 注册失败按 `REGISTER_RETRY_INTERVAL`（默认 10s）重试，最多 `REGISTER_MAX_RETRIES`（默认 36000 次），成功即停止；
+- 注册命令参数解析失败（退出码 2）时立即停止。其他失败按 `REGISTER_RETRY_INTERVAL`（默认 10s）重试，最多 `REGISTER_MAX_RETRIES`（默认 36000 次），成功即停止；
 - 每次探测 Coordinator liveness 的超时由 `REGISTER_LIVENESS_TIMEOUT`（默认 5s）控制；
 - 全部重试失败时脚本以非零码退出，并停掉本次已拉起的进程；
 - `--no-register` 关闭自动注册，退回手工注册流程；
@@ -181,6 +181,22 @@ python3 -m motor.coordinator.register \
     --decode  "10.10.0.12:8000" \
     --decode  "10.10.0.15:8000"
 ```
+
+对于以 `MooncakeConnectorV2` 启动的 vLLM 引擎，P/D 两端的 `use_layerwise` 均为 `true` 时，
+使用 CDP 注册，让 Decode 回调 Coordinator 的 worker 触发 Prefill。跨机时，Decode 必须能访问 worker 的回调地址和端口。
+
+```bash
+python3 -m motor.coordinator.register set \
+    --prefill 10.10.0.11:8000 --decode 10.10.0.12:8000 \
+    --dispatch-capability concurrent_engine_sync
+```
+
+`register set/add` 和上节 Shell 自动注册使用同一个 `--dispatch-capability` 参数，对本次所有 P/D 实例生效。
+用 curl 提交外部拓扑时，在请求体顶层填写 `"dispatch_capabilities": "concurrent_engine_sync"`。
+两端 `use_layerwise` 均为 `false` 的 CPCD 部署可沿用原命令，也可显式指定 `prefill_handoff_decode`。
+该参数仅声明已启动引擎的调度方式。首次按默认 CPCD 注册时可以省略。
+对同一 vLLM 实例再次执行 `register set` 时，省略参数会沿用 `GET /instances` 返回的已登记能力。切换模式时请显式指定参数。
+旧版 Coordinator 若未返回此字段，更新已声明能力的实例时请显式指定原模式。重复 `add` 同一实例会保留原能力。
 
 SGLang 引擎注册时需 `--engine-type sglang`，并为**每个** `--prefill` 组指定该引擎
 `--disaggregation-bootstrap-port`（PD bootstrap 会合端口）：

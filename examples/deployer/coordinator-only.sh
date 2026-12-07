@@ -38,6 +38,7 @@ PREFILL_SPECS=()
 DECODE_SPECS=()
 PREFILL_GROUPS=()
 DECODE_GROUPS=()
+DISPATCH_CAPABILITY=""
 REGISTER_CMD=()
 
 usage() {
@@ -70,6 +71,8 @@ Options:
                            (7100,7101) or an inclusive range (7100-7103). Separate
                            nodes with ';', e.g.
                            "10.0.0.1:7100-7103;10.0.0.2:7100,7101,7102,7103".
+  --dispatch-capability MODE  Declare vLLM dispatch mode for automatic registration:
+                              concurrent_engine_sync (CDP) or prefill_handoff_decode (CPCD).
   --decode ENDPOINTS       Register Decode nodes. Same format as --prefill.
   --no-register            Do not register Prefill/Decode instances.
   -h, --help               Show this help.
@@ -127,6 +130,13 @@ while (($#)); do
     --env-file) ENV_FILE=${2:?missing value for --env-file}; shift 2 ;;
     --prefill) PREFILL_SPECS+=("${2:?missing value for --prefill}"); shift 2 ;;
     --decode) DECODE_SPECS+=("${2:?missing value for --decode}"); shift 2 ;;
+    --dispatch-capability)
+      DISPATCH_CAPABILITY=${2:?missing value for --dispatch-capability}
+      case "$DISPATCH_CAPABILITY" in
+        concurrent_engine_sync|prefill_handoff_decode) ;;
+        *) printf 'Invalid --dispatch-capability: %s\n' "$DISPATCH_CAPABILITY" >&2; exit 1 ;;
+      esac
+      shift 2 ;;
     --no-register) ENABLE_REGISTER=false; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; printf '[coord-only] ERROR: unknown argument: %s\n' "$1" >&2; exit 1 ;;
@@ -631,6 +641,9 @@ build_registration_command() {
     host="[$host]"
   fi
   REGISTER_CMD=(python3 -m motor.coordinator.register set)
+  if [[ -n "$DISPATCH_CAPABILITY" ]]; then
+    REGISTER_CMD+=(--dispatch-capability "$DISPATCH_CAPABILITY")
+  fi
   local group
   for group in ${PREFILL_GROUPS[@]+"${PREFILL_GROUPS[@]}"}; do
     REGISTER_CMD+=(--prefill "$group")
@@ -675,6 +688,10 @@ register_instances_with_retry() {
       return 0
     else
       rc=$?
+    fi
+    if ((rc == 2)); then
+      log "PD registration argument error (rc=$rc); log=$logfile"
+      return "$rc"
     fi
     if ((attempt == max_retries)); then
       log "PD registration failed after $max_retries attempts (last rc=$rc); log=$logfile"

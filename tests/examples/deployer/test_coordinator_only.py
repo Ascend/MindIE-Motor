@@ -153,6 +153,14 @@ def test_expand_spec_rejects_invalid_input(spec):
         expand_spec(spec)
 
 
+def test_reject_invalid_dispatch_mode_before_startup():
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--dispatch-capability", "unknown"], capture_output=True, text=True, check=False
+    )
+    assert result.returncode != 0
+    assert "Invalid --dispatch-capability" in result.stderr
+
+
 def test_help_documents_new_options():
     result = subprocess.run(
         ["bash", str(SCRIPT), "--help"],
@@ -163,7 +171,7 @@ def test_help_documents_new_options():
         check=False,
     )
     assert result.returncode == 0
-    for option in ("--substitute-env", "--env-file", "--prefill", "--decode", "--no-register"):
+    for option in ("--substitute-env", "--env-file", "--prefill", "--decode", "--dispatch-capability", "--no-register"):
         assert option in result.stdout
 
 
@@ -236,8 +244,49 @@ def test_script_expands_cli_endpoint_specs(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("capability", ["", "concurrent_engine_sync", "prefill_handoff_decode"])
+def test_script_forwards_only_explicit_dispatch_capability(capability):
+    script = (
+        _script_function("build_registration_command")
+        + r"""
+set -eu
+probe_host=127.0.0.1
+COORDINATOR_MGMT_PORT=1026
+REGISTER_LIVENESS_TIMEOUT=10
+MGMT_API_KEY_FILE=
+MODEL_NAME=
+DISPATCH_CAPABILITY=$1
+PREFILL_GROUPS=(10.0.0.1:7100)
+DECODE_GROUPS=(10.0.0.2:7200)
+build_registration_command
+printf '%s\n' "${REGISTER_CMD[@]}"
+"""
+    )
+    result = subprocess.run(
+        ["bash", "-c", script, "_", capability], capture_output=True, text=True, check=True, timeout=10
+    )
+    expected_option = ["--dispatch-capability", capability] if capability else []
+    assert result.stdout.splitlines() == [
+        "python3",
+        "-m",
+        "motor.coordinator.register",
+        "set",
+        *expected_option,
+        "--prefill",
+        "10.0.0.1:7100",
+        "--decode",
+        "10.0.0.2:7200",
+        "--coordinator",
+        "http://127.0.0.1",
+        "--mgmt-port",
+        "1026",
+        "--timeout",
+        "10",
+    ]
+
+
 def _run_retry(
-    tmp_path: Path, max_retries: int | str, succeed_on: int | None, interval: int | str = 1
+    tmp_path: Path, max_retries: int | str, succeed_on: int | None, interval: int | str = 1, error_code: int = 1
 ) -> tuple[int, int, str]:
     """Source the retry function and run a fake register command."""
     counter = tmp_path / "counter"
@@ -247,7 +296,7 @@ def _run_retry(
         f"count=$(( $(cat '{counter}' 2>/dev/null || echo 0) + 1 ))\n"
         f"echo $count > '{counter}'\n"
         f"if [[ $count -eq {succeed_on or 0} ]]; then exit 0; fi\n"
-        "exit 1\n",
+        f"exit {error_code}\n",
         encoding="utf-8",
     )
     register.chmod(0o755)
@@ -279,6 +328,13 @@ def test_register_retry_stops_on_first_success(tmp_path):
     assert code == 0
     assert attempts == 3
     assert "succeeded on attempt 3" in output
+
+
+def test_register_retry_stops_on_argument_error(tmp_path):
+    code, attempts, output = _run_retry(tmp_path, max_retries=5, succeed_on=None, error_code=2)
+    assert code == 2
+    assert attempts == 1
+    assert "argument error" in output
 
 
 def test_register_retry_returns_failure_after_max_attempts(tmp_path):

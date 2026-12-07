@@ -562,6 +562,12 @@ engines, submits a single SET via the existing register module, and checks membe
 before announcing success. Without configured AIGW metadata, its inference API advertises the
 model shared by the registered engines.
 
+Standalone vLLM registrations can declare an engine dispatch mode with `--dispatch-capability` on
+`set` or `add`, including automatic registration by `coordinator-only.sh`. The CLI writes a one-element
+`dispatch_capabilities` list on each P/D instance. Initial registration without the option uses the default payload. A repeat
+`set` without the option preserves capabilities reported for the matching vLLM instance by
+`GET /instances`. A duplicate `add` preserves the registered mode.
+
 Standalone `motor.coordinator.register` IDs occupy signed-int32 range `0x40000000..0x7fffffff` and hash the role plus
 the sorted complete endpoint group. The same normalization also determines job names and endpoint IDs, so CLI input
 order does not change registration identity. This namespace separates them from ordinary low sequential Controller
