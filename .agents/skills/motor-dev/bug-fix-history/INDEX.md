@@ -51,6 +51,7 @@
 
 | 日期 | 模块 | 案例 | 文件 | 关键词 |
 |------|------|------|------|--------|
+| 2026-12-08 | testing | 固定延时导致 Agent Hint 驱逐单测偶发失败 | [agent-hint-idle-evict-timing.md](testing/agent-hint-idle-evict-timing.md) | Agent Hint, asyncio.Event, idle evict, fixed sleep |
 | 2026-12-07 | common | Mooncake V2 逐层传输被误判为 Handoff | [mooncake-v2-layerwise-dispatch.md](common/mooncake-v2-layerwise-dispatch.md) | MooncakeConnectorV2, use_layerwise, TRIGGER |
 | 2026-11-28 | kv_conductor | ANSI 转义字节混入 conductor 日志导致采集文件不可读 | [log-ansi-escape-encoding.md](kv_conductor/log-ansi-escape-encoding.md) | tracing-subscriber, ANSI, UTF-8, show_log, 日志乱码 |
 | 2026-11-25 | deployer | TUI 内部署触发 NodePort 冲突时按键无响应、界面卡死 | [tui-nodeport-prompt-raw-mode.md](deployer/tui-nodeport-prompt-raw-mode.md) | TUI, NodePort, input(), raw mode, setraw, 卡死 |
