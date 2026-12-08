@@ -60,8 +60,6 @@ L3及以下不触发ScaleP2D：L3需人工介入，L2走Token重推等其他策�
 
 ### 使用样例
 
-启用ScaleP2D需同时完成Controller侧JSON配置（`user_config.json`中的`motor_controller_config`字段）与InferServiceSet YAML配置（CRD部署场景）。
-
 **操作步骤**
 
 1. 配置`user_config.json`中的`motor_controller_config`字段，示例如下，更多参数解释请参见[user_config.json配置文件全量参数说明](../../configuration/config_reference.md#motor_controller_config)。
@@ -86,62 +84,18 @@ L3及以下不触发ScaleP2D：L3需人工介入，L2走Token重推等其他策�
    | scale_p2d_d_instance_reinit_wait_timeout | int | 1–600 | 否 | 60 | ScaleP2D执行抢占前，等待D实例自恢复（重初始化）的最长时间（秒）。等待期间若D实例恢复为`initial` / `active`，则不再执行ScaleP2D；超时后若D实例仍处于`inactive`等可抢占状态，则继续后续P实例选择流程。 |
    | strategy_center_check_interval | int | > 0 | 否 | 10 | 策略中心轮询间隔（秒）。策略中心会由故障上报即时唤醒，该间隔仅作为兜底周期重评估。示例取`1`可加快巡检。 |
 
-2. 开启InferServiceSet CRD侧的优先级调度能力。
+2. 在同一份 `user_config.json` 的 `motor_deploy_config` 中设置两项部署策略。数值越小，调度优先级越高，取值范围为 1–32。两个字典独立生效，省略时沿用原有渲染行为。
 
-   修改文件：`examples/deployer/yaml_template/infer_service_template.yaml`（CRD模式下deploy脚本据此生成`output_yamls/infer_service.yaml`）。
-
-   在`InferServiceSet.spec.template`下增加`schedulingStrategy`，类型设为`Priority`，示例如下：
-
-   ```yaml
-   spec:
-     template:
-       schedulingStrategy:
-         type: Priority
-       roles:
-         # ...
+   ```json
+   {
+     "motor_deploy_config": {
+       "priority_scheduling": {"prefill": 2, "decode": 1},
+       "fault_scheduling": {"prefill": "external-force", "decode": "external-force"}
+     }
+   }
    ```
 
-3. 为prefill / decode角色配置`priority`字段。
-
-   在`prefill`、`decode`两个role的`spec`同级增加`priority`字段（仅开启优先级调度时生效）。
-
-   PD分离场景下，建议prefill的`priority`数值大于decode（即prefill优先级最低，更易被抢占），与ScaleP2D优先释放P算力的策略一致。示例如下：
-
-   ```yaml
-       - name: prefill
-         replicas: 4
-         priority: 2          # 优先级最低
-         # ...
-
-       - name: decode
-         replicas: 4
-         priority: 1
-         # ...
-   ```
-
-   | 配置项 | 类型 | 取值范围 | 是否必填 | 默认值 | 说明 |
-   |--------|------|----------|------|--------|------|
-   | priority | int | 1–32 | 否 | 无 | 仅`schedulingStrategy.type`为`Priority`时生效。数值越小，调度优先级越高。未配置时该角色不参与优先级抢占。 |
-
-4. 开启InferServiceSet CRD侧的实例强制删除能力。
-
-   将`prefill`、`decode`角色Pod模板（`spec.template.metadata.labels`）中的`fault-scheduling`由默认的`grace`改为`external-force`：
-
-   ```yaml
-           template:
-             metadata:
-               labels:
-                 fault-scheduling: external-force   # 原为 grace
-                 fault-retry-times: "10000"
-                 app: mindie-server
-                 # ...
-   ```
-
-   | 配置项 | 类型 | 取值范围 | 是否必填 | 默认值 | 说明 |
-   |--------|------|----------|------|--------|------|
-   | fault-scheduling | string | grace / external-force | 是 | grace | 取值为`external-force`时开启实例级重调度：强制删除原实例并级联删除Pod，供ScaleP2D实现P实例的强制释放。 |
-
-5. 创建与`job_id`同名的命名空间后，使用deploy脚本部署服务。`{namespace}`须与`user_config.json`中的`job_id`一致。
+3. 创建与`job_id`同名的命名空间后，使用deploy脚本部署服务。`{namespace}`须与`user_config.json`中的`job_id`一致。
 
    ```bash
    kubectl create namespace {namespace}

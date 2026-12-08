@@ -445,6 +445,72 @@ def _set_scaling_policy_scope(infer_doc: dict, namespace: str) -> None:
                 labels["infer_huawei_com_inferservice_name"] = instance_name
 
 
+def _append_extra_container_env(infer_doc, deploy_config):
+    roles_by_config_key = {
+        f"{role[C.NAME].replace('-', '_')}_extra_container_env": role for role in infer_doc[C.SPEC][C.TEMPLATE][C.ROLES]
+    }
+    for config_key, extra_env in deploy_config.items():
+        if not config_key.endswith("_extra_container_env"):
+            continue
+        if config_key not in roles_by_config_key:
+            raise ValueError(f"{config_key}: no matching InferServiceSet role")
+        if not isinstance(extra_env, dict):
+            raise ValueError(f"{config_key} must be an object")
+        if not extra_env:
+            continue
+        role = roles_by_config_key[config_key]
+        container = role[C.SPEC][C.TEMPLATE][C.SPEC][C.CONTAINERS][0]
+        env = container.setdefault(C.ENV, [])
+        existing_names = {item[C.NAME] for item in env}
+        for name, value in extra_env.items():
+            if not name or "=" in name or any(ord(char) < 32 or ord(char) > 126 for char in name):
+                raise ValueError(f"{config_key}: invalid environment variable name {name!r}")
+            if name in existing_names:
+                raise ValueError(f"{config_key}: {name} already exists in container env")
+            if isinstance(value, str):
+                env.append({C.NAME: name, C.VALUE: value})
+            elif (
+                isinstance(value, dict)
+                and set(value) == {"valueFrom"}
+                and isinstance(value["valueFrom"], dict)
+                and value["valueFrom"]
+            ):
+                env.append({C.NAME: name, "valueFrom": value["valueFrom"]})
+            else:
+                raise ValueError(f"{config_key}.{name} must be a string or an object containing valueFrom")
+
+
+def _apply_role_scheduling(infer_doc, deploy_config):
+    """Apply explicitly configured role priorities and Pod fault-scheduling labels."""
+    template = infer_doc[C.SPEC][C.TEMPLATE]
+    roles = {role[C.NAME]: role for role in template[C.ROLES]}
+    for key in ("priority_scheduling", "fault_scheduling"):
+        values = deploy_config.get(key, {})
+        if not isinstance(values, dict):
+            raise ValueError(f"motor_deploy_config.{key} must map role names to values")
+        for name, value in values.items():
+            if name not in roles:
+                raise ValueError(f"{key}: unknown InferServiceSet role {name!r}")
+            role = roles[name]
+            if key == "priority_scheduling":
+                if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 32:
+                    raise ValueError(f"{key}.{name} must be an integer from 1 to 32")
+                template.setdefault("schedulingStrategy", {})["type"] = "Priority"
+                role["priority"] = value
+            else:
+                if value not in (
+                    "grace",
+                    "force",
+                    "external-grace",
+                    "external-force",
+                    C.FAULT_SCHEDULING_EXTERNAL_FORCE_POD_FAILED,
+                    "off",
+                ):
+                    raise ValueError(f"{key}.{name}: unsupported fault-scheduling value {value!r}")
+                labels = role[C.SPEC][C.TEMPLATE].setdefault(C.METADATA, {}).setdefault(C.LABELS, {})
+                labels[C.FAULT_SCHEDULING_LABEL] = value
+
+
 def generate_yaml_infer_service_set(input_yaml, output_file, user_config):
     """Generate InferServiceSet yaml from template and user_config."""
     logger.info("Generating InferServiceSet YAML from %s to %s", input_yaml, output_file)
@@ -466,6 +532,7 @@ def generate_yaml_infer_service_set(input_yaml, output_file, user_config):
     # when build_engine_env_items() reads it. Second call in _configure_kv_store_role is idempotent.
     if k8s_utils.g_kv_store_enabled:
         normalize_kv_cache_store_config(user_config)
+    _apply_role_scheduling(infer_doc, deploy_config)
     _configure_controller_role(infer_doc, user_config)
     k8s_utils.add_scale_in_reader(all_docs, user_config, namespace, get_infer_role(infer_doc, C.CONTROLLER))
     _configure_coordinator_role(infer_doc, user_config)
@@ -487,6 +554,13 @@ def generate_yaml_infer_service_set(input_yaml, output_file, user_config):
         if role[C.NAME] in (C.ROLE_ENCODE, C.ROLE_PREFILL, C.ROLE_DECODE, C.ROLE_UNION):
             k8s_utils.configure_pod_log_identity(role[C.SPEC][C.TEMPLATE][C.SPEC])
     configure_container_snapshot(infer_doc, user_config)
+    _append_extra_container_env(infer_doc, deploy_config)
+    for name, requested in deploy_config.get("fault_scheduling", {}).items():
+        role = get_infer_role(infer_doc, name)
+        labels = role[C.SPEC][C.TEMPLATE][C.METADATA][C.LABELS]
+        effective = labels.get(C.FAULT_SCHEDULING_LABEL)
+        if effective != requested:
+            raise ValueError(f"fault_scheduling.{name}={requested!r} conflicts with rendered value {effective!r}")
     os.makedirs(os.path.dirname(output_file), exist_ok=True)
     write_yaml(all_docs, output_file, False)
     k8s_utils.g_generate_yaml_list.append(output_file)

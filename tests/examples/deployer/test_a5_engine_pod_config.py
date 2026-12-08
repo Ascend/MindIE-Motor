@@ -12,6 +12,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 DEPLOYER_ROOT = Path(__file__).resolve().parents[3] / "examples" / "deployer"
 sys.path.insert(0, str(DEPLOYER_ROOT))
 
@@ -102,6 +104,26 @@ def test_apply_a5_engine_pod_config_default_path_no_host_network():
     assert "hixlep" in mounted
     assert "hccl-rootinfo" in mounted
     assert "npu-smi-bin" not in mounted
+
+
+@pytest.mark.parametrize("overlay", [False, True])
+@pytest.mark.parametrize("auto_gen", [False, True])
+def test_a5_hccl_root_info_mount(monkeypatch, overlay, auto_gen):
+    monkeypatch.setattr(k8s_utils, "g_a5_host_nic_overlay", overlay)
+    config = {C.HARDWARE_TYPE: C.HARDWARE_TYPE_ASCEND950, "auto_gen_hccl_root_info": auto_gen}
+    pod = {C.VOLUMES: []}
+    container = {C.VOLUME_MOUNTS: [], C.ENV: []}
+    apply_a5_engine_pod_config(pod, container, config)
+    for entries in (pod[C.VOLUMES], container[C.VOLUME_MOUNTS]):
+        names = {entry[C.NAME] for entry in entries}
+        assert ("hccl-rootinfo" in names) == (not auto_gen)
+        assert "urma-admin" in names
+
+
+def test_a5_hccl_root_info_requires_boolean():
+    config = {C.HARDWARE_TYPE: C.HARDWARE_TYPE_ASCEND950, "auto_gen_hccl_root_info": "false"}
+    with pytest.raises(ValueError, match="auto_gen_hccl_root_info"):
+        apply_a5_engine_pod_config({}, {}, config)
 
 
 def test_apply_a5_engine_pod_config_host_nic_overlay_when_enabled():
