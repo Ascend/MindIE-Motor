@@ -67,6 +67,8 @@ elif [ "$ROLE" = "union" ]; then
     set_union_env
 fi
 
+setup_prometheus_multiproc_dir || exit 1
+
 # Resolve after role overrides so derived paths follow the effective root directory.
 setup_log_paths --role "$ROLE" || exit 1
 apply_instance_port_env || exit 1

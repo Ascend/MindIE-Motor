@@ -178,6 +178,7 @@ if grep -q '"motor_engine_union_config"' "$USER_CONFIG_PATH"; then
             export ROLE=union INDEX="$i" JOB_NAME="u$i"
             export COMPUTE_UNIT_LOG_SUBPATH="${COMPUTE_UNIT_LOG_SUBPATH:+${COMPUTE_UNIT_LOG_SUBPATH}/}union-${INDEX}"
 
+            setup_prometheus_multiproc_dir || exit 1
             setup_log_paths --role "$ROLE" || exit 1
             exec python3 -m motor.node_manager.main
         ) &
@@ -194,6 +195,7 @@ else
             export ROLE=prefill INDEX="$i" JOB_NAME="p$i"
             export COMPUTE_UNIT_LOG_SUBPATH="${COMPUTE_UNIT_LOG_SUBPATH:+${COMPUTE_UNIT_LOG_SUBPATH}/}prefill-${INDEX}"
 
+            setup_prometheus_multiproc_dir || exit 1
             setup_log_paths --role "$ROLE" || exit 1
             exec python3 -m motor.node_manager.main
         ) &
@@ -207,6 +209,7 @@ else
             export ROLE=decode INDEX="$i" JOB_NAME="d$i"
             export COMPUTE_UNIT_LOG_SUBPATH="${COMPUTE_UNIT_LOG_SUBPATH:+${COMPUTE_UNIT_LOG_SUBPATH}/}decode-${INDEX}"
 
+            setup_prometheus_multiproc_dir || exit 1
             setup_log_paths --role "$ROLE" || exit 1
             exec python3 -m motor.node_manager.main
         ) &

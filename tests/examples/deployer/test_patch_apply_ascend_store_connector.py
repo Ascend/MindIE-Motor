@@ -72,7 +72,7 @@ def test_engine_applies_patches_before_starting_node_manager(patch_status):
     script = MOTOR_ROOT / "examples/deployer/startup/roles/engine.sh"
     helpers = (
         "setup_jemalloc set_cann_env set_mf_store_env setup_log_paths set_prefill_env apply_instance_port_env "
-        "set_container_snapshot_engine_env"
+        "set_container_snapshot_engine_env setup_prometheus_multiproc_dir"
     )
     stub = "\n".join(f"{name}() {{ :; }}" for name in helpers.split())
     stub += '\nis_a5_hardware() { return 1; }\nROLE=prefill\n'
