@@ -183,6 +183,8 @@ def test_single_container_script_isolates_paths_and_preserves_role_environment(t
         "role = os.environ['ROLE']\nindex = os.environ.get('INDEX', '0')\n"
         "if sys.argv[2] == 'ccae_reporter.run':\n    role = 'reporter-' + sys.argv[3].lower()\n"
         "elif sys.argv[2] == 'parent':\n    role = 'parent'\n"
+        "if sys.argv[2] == 'motor.node_manager.main':\n"
+        "    os.environ['PROM_DIR_READY'] = str(Path(os.environ['PROMETHEUS_MULTIPROC_DIR']).is_dir())\n"
         "target = Path(os.environ['CAPTURE_DIR']) / (role + '-' + index + '.json')\n"
         "target.write_text(json.dumps({**os.environ, 'argv': sys.argv[3:]}))\n",
         encoding="utf-8",
@@ -221,9 +223,6 @@ def test_single_container_script_isolates_paths_and_preserves_role_environment(t
             "set_cann_env",
             "apply_patches",
             "set_kv_conductor_env",
-            "set_prefill_env",
-            "set_decode_env",
-            "set_union_env",
             "gen_kv_store_config",
             "set_kv_store_env",
             "motor_track_child",
@@ -233,6 +232,8 @@ def test_single_container_script_isolates_paths_and_preserves_role_environment(t
     stubs += '\nis_a5_hardware() { return 1; }\n'
     stubs += 'set_coordinator_env() { export COORDINATOR_ENV_MARKER=coordinator; }\n'
     stubs += 'set_controller_env() { export CONTROLLER_ENV_MARKER=controller; }\n'
+    for role in ("prefill", "decode", "union"):
+        stubs += f'set_{role}_env() {{ export PROMETHEUS_MULTIPROC_DIR="$CONFIG_PATH/metrics {role}"; }}\n'
     stubs += 'motor_supervise_children() { wait; python3 -m parent; }\n'
     env = {
         "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"],
@@ -295,6 +296,8 @@ def test_single_container_script_isolates_paths_and_preserves_role_environment(t
         role, index = name.rsplit("-", 1)
         job = {"prefill": "p", "decode": "d", "union": "u"}[role] + index
         assert observed[name]["JOB_NAME"] == job
+        assert observed[name]["PROMETHEUS_MULTIPROC_DIR"] == f"{tmp_path}/metrics {role}"
+        assert observed[name]["PROM_DIR_READY"] == "True"
 
 
 def test_role_environment_is_applied_before_managed_log_paths(tmp_path):
@@ -333,6 +336,55 @@ def test_role_environment_is_applied_before_managed_log_paths(tmp_path):
     expected = tmp_path / "role-root/qwen/run/vllm-0-prefill-0-0/vllm"
     assert str(expected / "motor") in result.stdout
     assert (expected / "cann/work").is_dir()
+
+
+@pytest.mark.parametrize("setting", [None, "", "directory", "file"])
+def test_engine_prepares_prometheus_directory_before_launch(tmp_path, setting):
+    startup = DEPLOYER / "startup"
+    common = (startup / "common.sh").read_text()
+    functions = common[common.index("setup_log_paths()") : common.index("apply_patches()")]
+    stubs = """
+set_cann_env() { :; }
+is_a5_hardware() { return 1; }
+apply_patches() { :; }
+set_mf_store_env() { :; }
+set_prefill_env() {
+    if [ "${METRICS_PATH+x}" ]; then export PROMETHEUS_MULTIPROC_DIR="$METRICS_PATH"; fi
+}
+setup_log_paths() { :; }
+apply_instance_port_env() { :; }
+set_container_snapshot_engine_env() { :; }
+python3() {
+    if [ -n "${PROMETHEUS_MULTIPROC_DIR:-}" ]; then
+        [ -d "$PROMETHEUS_MULTIPROC_DIR" ] || return 9
+    fi
+    echo 'node manager called'
+}
+"""
+    env = {"PATH": os.environ["PATH"], "ROLE": "prefill"}
+    metrics = tmp_path / "metrics with spaces"
+    if setting in ("directory", "file"):
+        env["METRICS_PATH"] = str(metrics)
+    if setting == "file":
+        metrics.write_text("not a directory", encoding="utf-8")
+    if setting == "":
+        env["METRICS_PATH"] = ""
+    result = subprocess.run(
+        ["bash"],
+        input=functions + stubs + (startup / "roles/engine.sh").read_text(),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if setting == "file":
+        assert result.returncode == 1
+        assert "node manager called" not in result.stdout
+        assert metrics.read_text(encoding="utf-8") == "not a directory"
+    else:
+        assert result.returncode == 0, result.stderr
+        assert "node manager called" in result.stdout
+        assert metrics.is_dir() is (setting == "directory")
 
 
 @pytest.mark.parametrize("mode", ["multi_deployment", "single_container"])

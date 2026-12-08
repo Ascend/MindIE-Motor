@@ -107,6 +107,12 @@ setup_log_paths() {
     done <<< "$assignments"
 }
 
+setup_prometheus_multiproc_dir() {
+    if [ -n "${PROMETHEUS_MULTIPROC_DIR:-}" ]; then
+        mkdir -p -- "$PROMETHEUS_MULTIPROC_DIR" || return 1
+    fi
+}
+
 kv_conductor_bind_host() {
     local address="${POD_IP:-${HOST_IP:-}}"
     if [[ -n "${KV_CONDUCTOR_HOST:-}" ]]; then
