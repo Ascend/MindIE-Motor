@@ -1274,7 +1274,14 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
                     self._refresh_instance_fault_level(ins_id)
                     return
 
-        if not has_recovery_fault and not superseded and not has_strategy and not requires_reconfiguration:
+        latches_clear = ins_metadata.kill_prepare is not True and ins_metadata.recover_reconfigure is not True
+        if (
+            not has_recovery_fault
+            and not superseded
+            and not requires_reconfiguration
+            and not has_strategy
+            and latches_clear
+        ):
             runtime = get_ft_runtime_store().get(ins_id)
             if runtime is not None and runtime["phase"] == FtPhase.WAITING_ENGINE_FAULT.value:
                 get_ft_runtime_store().resume_after_fault_clear(ins_id)
@@ -1301,53 +1308,76 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
                 current_strategy.evaluate_update(recovery_context)
                 return
 
-            # Elastic scale-up in progress (scale → bootstrap → joiners → resume).
-            # Joiner faults stay on the scale-up deadline. A survivor hard fault
-            # aborts inside the scale-up worker and uses its reconfiguration exit.
+            # Scale-up decides its own cases first and calls the shared submit.
+            # Anything it does not own continues on the shared recovery path.
             runtime_guard = get_ft_runtime_store().get(ins_id)
-            if (
-                runtime_guard is not None
-                and runtime_guard.get("phase") == FtPhase.WARMING_UP.value
-                and runtime_guard.get("stage") != "failed"
-            ):
-                logger.info(
-                    "Instance %d: skip new recovery plan while WARMING_UP (scale-up in progress)",
-                    ins_id,
-                )
-                return
-
-            plan = self._select_recovery_plan(
-                ins_id,
-                ins_metadata,
-                recovery_context,
-                fault_state=(fault_level, fault_code),
-                superseded=superseded,
-                shrink_allowed=shrink_allowed,
-                scale_p2d_pending=scale_p2d_pending,
+            phase_now = None if runtime_guard is None else runtime_guard.get("phase")
+            stage_now = None if runtime_guard is None else runtime_guard.get("stage")
+            from motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up import (
+                decide_scale_up_follow_up,
             )
-            if plan.strategy is ScaleP2DStrategy and scale_p2d_pending == {}:
-                # Suppress repeated Prefill preemption, not fault evaluation or other recovery.
+
+            follow_up = decide_scale_up_follow_up(ins_metadata, phase_now, stage_now, ins_id)
+            if follow_up.hold:
                 return
-        native_isolation = (
-            recovery_failed
-            and fault_level > FaultLevel.L2
-            and not superseded
-            and (recovery_context.hardware_fault_observed or recovery_context.engine_fault_observed)
-        )
-        if native_isolation and not InstanceManager().is_instance_separated(ins_id):
+            common_plan = None
+            isolate_instance = False
+            if follow_up.strategy is not None:
+                plan = RecoveryPlan(
+                    RecoverySource(recovery_context.source),
+                    follow_up.strategy,
+                    recovery_context,
+                    None,
+                )
+                task_submitted = self._submit_recovery_task(
+                    ins_id,
+                    ins_metadata,
+                    plan,
+                    evidence,
+                    fault_state=(fault_level, fault_code),
+                    runtime_guard=runtime_guard,
+                )
+                if task_submitted:
+                    if follow_up.release_scale_up_pending:
+                        ins_metadata.scale_up_pending = False
+                    if follow_up.release_reconfigure:
+                        ins_metadata.recover_reconfigure = False
+            else:
+                plan = self._select_recovery_plan(
+                    ins_id,
+                    ins_metadata,
+                    recovery_context,
+                    fault_state=(fault_level, fault_code),
+                    superseded=superseded,
+                    shrink_allowed=shrink_allowed,
+                    scale_p2d_pending=scale_p2d_pending,
+                )
+                if plan.strategy is ScaleP2DStrategy and scale_p2d_pending == {}:
+                    # Suppress repeated Prefill preemption, not fault evaluation or other recovery.
+                    return
+                common_plan = plan
+                isolate_instance = (
+                    recovery_failed
+                    and fault_level > FaultLevel.L2
+                    and not superseded
+                    and (recovery_context.hardware_fault_observed or recovery_context.engine_fault_observed)
+                )
+
+        if isolate_instance and not InstanceManager().is_instance_separated(ins_id):
             # Observer callbacks acquire metadata locks; isolate only after planning and outside them.
             InstanceManager().separate_instance(ins_id)
-        with ins_metadata.lock:
-            if ins_metadata.strategy is not None:
-                return
-            task_submitted = self._submit_recovery_task(
-                ins_id,
-                ins_metadata,
-                plan,
-                evidence,
-                fault_state=(fault_level, fault_code),
-                runtime_guard=runtime_guard,
-            )
+        if common_plan is not None:
+            with ins_metadata.lock:
+                if ins_metadata.strategy is not None:
+                    return
+                task_submitted = self._submit_recovery_task(
+                    ins_id,
+                    ins_metadata,
+                    common_plan,
+                    evidence,
+                    fault_state=(fault_level, fault_code),
+                    runtime_guard=runtime_guard,
+                )
 
         if task_submitted:
             with self.config_lock:
@@ -1604,6 +1634,13 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
                         if not observed_versions or hardware_versions.get(key) == observed_versions.get(key)
                     )
                 clear_software_faults = not ins_metadata.prev_strategy_failed
+                if (
+                    not ins_metadata.prev_strategy_failed
+                    and strategy.__class__.__name__ == "DpScaleDownStrategy"
+                    and getattr(completed_context, "source", "") == "user"
+                ):
+                    # User asked to recover. The scale-up strategy runs on the next tick.
+                    ins_metadata.scale_up_pending = True
         try:
             # These operations acquire FaultManager locks and must stay outside
             # InstanceMetadata.lock.
@@ -1624,6 +1661,11 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
                 ins_metadata.strategy_future = None
                 ins_metadata.strategy_fault_level = FaultLevel.HEALTHY
                 ins_metadata.strategy_settling = False
+                scale_up_ready = ins_metadata.scale_up_pending is True or ins_metadata.recover_reconfigure is True
+        if scale_up_ready:
+            self._strategy_finished_event.set()
+            with self.work_condition:
+                self.work_condition.notify_all()
         return True
 
     def _recovery_round_busy(self, instance_id: int, metadata: InstanceMetadata) -> bool:
@@ -1653,12 +1695,12 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
         seed: set[int],
         to_remove: list[int],
     ) -> dict[str, Any] | None:
-        """Accept kill→wait-native-scale-down→recycle→scale-up without owning FT strategy.
+        """Accept kill→wait-native-scale-down without owning the FT strategy.
 
         Soft-inject / ``execute()`` are intentionally not used here: native
         software-fault planning still owns ``DpScaleDownStrategy``. This helper
-        only kicks workers on the problem Pods and then waits for that commit
-        before recycling empty shells and elastic scale-up. Returns a result
+        only kicks workers on the problem Pods and then waits for that commit.
+        Scale-up is submitted later, after the slot is free. Returns a result
         dict, or ``None`` when another recovery round is already in progress.
 
         The strategy slot and ``_problem_pod_recover_futures`` are checked and
@@ -1678,10 +1720,14 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
             if self._recovery_round_busy(instance_id, metadata):
                 return None
             self._problem_pod_recover_futures[instance_id] = reservation
+            metadata.kill_prepare = True
 
         try:
             strategy = DpScaleDownStrategy()
             strategy.bind_config(self.config)
+            strategy.release_kill_prepare = lambda restart=False, md=metadata: self._release_problem_pod_prepare(
+                md, restart
+            )
             get_ft_runtime_store().transition(
                 instance_id,
                 original_dp_ranks=list(original),
@@ -1696,10 +1742,12 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
                 target_dp,
                 self.config.fault_tolerance_config,
             )
+            future.add_done_callback(lambda fut, iid=instance_id: self._on_problem_pod_recover_done(iid, fut))
         except Exception:
             with metadata.lock:
                 if self._problem_pod_recover_futures.get(instance_id) is reservation:
                     self._problem_pod_recover_futures.pop(instance_id, None)
+                metadata.kill_prepare = False
             raise
 
         with metadata.lock:
@@ -1709,7 +1757,7 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
         logger.info(
             "Instance %d: user recovery action=kill_problem_pod_workers "
             "seed=%s expanded=%s target_dp=%s to_remove=%s "
-            "(wait native scale-down, then recycle + scale-up)",
+            "(wait native scale-down; scale-up is a later strategy)",
             instance_id,
             sorted(seed),
             sorted(expanded),
@@ -1761,21 +1809,11 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
             metadata.strategy_fault_level = FaultLevel.L2
             metadata.prev_strategy_failed = False
         recyclable = TopologyResolver.recyclable_pods(instance, set(dead))
-        survivors = {int(rank) for rank in original} - {int(rank) for rank in dead}
         try:
             strategy.recovery_action = "SCALE_UP"
             self._prepare_recovery_task(instance_id, strategy, self._capture_software_evidence(instance_id))
             get_ft_runtime_store().transition(instance_id, phase=FtPhase.SCALED_DOWN_RUNNING)
-            future = self.executor.submit(
-                self._execute_strategy,
-                strategy,
-                instance_id,
-                original,
-                set(dead),
-                self.config.fault_tolerance_config,
-                survivors,
-                operation=strategy.run_scale_up_recovery,
-            )
+            future = self.executor.submit(self._execute_strategy, strategy, instance_id)
             future.add_done_callback(self._on_strategy_finished)
         except Exception:
             with metadata.lock:
@@ -1818,6 +1856,7 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
         """
         from motor.controller.fault_tolerance.strategy import (
             DpScaleDownStrategy,
+            DpScaleUpStrategy,
             InstanceReconfigurationStrategy,
         )
 
@@ -1848,8 +1887,6 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
                 except ValueError:
                     expanded = set(seed)
                 to_remove = sorted(expanded - set(dead))
-                strategy = DpScaleDownStrategy()
-                strategy.bind_config(self.config)
                 # Whole problem Pods: kill remaining workers; FT finishes scale-down.
                 target_dp = TopologyResolver.elastic_pod_cut_target_dp(original, expanded)
                 if to_remove and target_dp is None:
@@ -1894,8 +1931,10 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
                     else:
                         results.append(item)
                     continue
-                # Problem pods already empty shells: recycle + wait for join/warmup.
+                # Problem pods already empty shells: the scale-up strategy recycles and expands.
                 # transition/submit stay outside metadata.lock; see _accept_empty_shell_scale_up.
+                strategy = DpScaleUpStrategy()
+                strategy.bind_config(self.config)
                 item = self._accept_empty_shell_scale_up(
                     instance_id,
                     metadata,
@@ -1997,6 +2036,36 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
             metadata.strategy_future = future
             metadata.strategy_fault_level = FaultLevel.L2
             metadata.prev_strategy_failed = False
+
+    def _release_problem_pod_prepare(self, metadata: InstanceMetadata, restart: bool) -> None:
+        """Drop the kill-prepare latch. A restart request suppresses the later scale-up."""
+        with metadata.lock:
+            metadata.kill_prepare = False
+            if restart:
+                metadata.recover_reconfigure = True
+                metadata.scale_up_pending = False
+        self._strategy_finished_event.set()
+        with self.work_condition:
+            self.work_condition.notify_all()
+
+    def _on_problem_pod_recover_done(self, instance_id: int, future: concurrent.futures.Future) -> None:
+        """After the kill worker returns, queue scale-up only when scale-down committed."""
+        ok = False
+        try:
+            ok = bool(future.result())
+        except Exception:
+            logger.exception("Instance %d problem-pod recover worker failed", instance_id)
+        with self.lock:
+            metadata = self.instances.get(instance_id)
+        if metadata is None:
+            return
+        with metadata.lock:
+            metadata.kill_prepare = False
+            if ok and metadata.recover_reconfigure is not True:
+                metadata.scale_up_pending = True
+        self._strategy_finished_event.set()
+        with self.work_condition:
+            self.work_condition.notify_all()
 
     def _on_strategy_finished(self, _future: concurrent.futures.Future) -> None:
         """Wake the strategy center as soon as an asynchronous strategy returns."""

@@ -121,7 +121,6 @@ def test_collection_without_timestamp_still_has_fixed_deadline(owner, hardware):
     with (
         patch("motor.controller.fault_tolerance.engine_recovery.runner.time.monotonic", side_effect=lambda: clock[0]),
         patch.object(strategy.event, "wait", side_effect=lambda delay: clock.__setitem__(0, clock[0] + delay)),
-        patch("motor.controller.fault_tolerance.engine_recovery.runner.probe_recovery_rank"),
     ):
         strategy.execute(7)
     assert strategy.is_failed()
@@ -142,17 +141,11 @@ def test_common_collection_does_not_read_shrink_tuning(owner):
     )
     ft = strategy._controller_config.fault_tolerance_config
     ft.dp_scale_down_config = None
-    ft.recovery_request_timeout_sec = 4
     ft.recovery_preparation_poll_interval_sec = 0.25
-    with (
-        patch("motor.controller.fault_tolerance.engine_recovery.runner.probe_recovery_rank") as probe,
-        patch.object(
-            strategy.event, "wait", side_effect=lambda _delay: strategy.stop() if wait.call_count == 3 else None
-        ) as wait,
-    ):
+    with patch.object(
+        strategy.event, "wait", side_effect=lambda _delay: strategy.stop() if wait.call_count == 3 else None
+    ) as wait:
         strategy.execute(7)
-    probe.assert_called_once()
-    assert probe.call_args.args[2] == 4
     assert wait.call_count == 3
     assert all(call.args == (0.25,) for call in wait.call_args_list)
 
@@ -179,10 +172,7 @@ def test_owner_executes_renamed_shrink_through_declared_capabilities(owner):
             None,
         )
     )
-    with (
-        patch("motor.controller.fault_tolerance.engine_recovery.runner.probe_recovery_rank"),
-        patch.object(strategy.event, "wait"),
-    ):
+    with patch.object(strategy.event, "wait"):
         strategy.execute(7)
     assert strategy.plan_provider.call_count == 2
     assert isinstance(strategy.selected_strategy, RenamedShrink)

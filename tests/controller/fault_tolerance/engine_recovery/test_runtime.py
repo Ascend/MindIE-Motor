@@ -415,6 +415,31 @@ def test_stale_owner_does_not_recreate_removed_runtime_or_resume_new_owner():
     assert store.get(1)["reconfiguration_dispatched"] is False
 
 
+def test_warming_up_policy_ignores_joiners_outside_serving_roster():
+    from motor.controller.fault_tolerance.engine_recovery.runtime import get_ft_runtime_store, partial_loss_policy
+
+    store = get_ft_runtime_store()
+    store.set_persist_callback(None)
+    store.clear()
+    try:
+        store.transition(
+            7,
+            phase=FtPhase.WARMING_UP,
+            original_dp_ranks=[0, 1, 2, 3],
+            serving_dp_ranks=[0, 1],
+            dead_committed=[],
+        )
+        policy = partial_loss_policy(7)
+        assert policy.protect_transaction is False
+        assert policy.ignored_dead_ranks == frozenset({2, 3})
+        assert policy.suppress_legacy_shutdown is True
+
+        store.transition(7, serving_dp_ranks=[])
+        assert partial_loss_policy(7).ignored_dead_ranks == frozenset()
+    finally:
+        store.clear()
+
+
 def test_relaunch_phase_preserves_protection_and_restart_identity():
     from motor.controller.fault_tolerance.engine_recovery.runtime import get_ft_runtime_store, partial_loss_policy
 

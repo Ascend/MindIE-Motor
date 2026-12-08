@@ -455,7 +455,6 @@ class NodeManagerFaultToleranceConfig:
     enable_kv_migration: bool = False
     enable_fast_recovery_proxy: bool = False
     # Copied from Controller fault_tolerance_config.enable_dp_scale_up.
-    # When true, vLLM launch sets VLLM_ASCEND_ENABLE_MOE_DISTRIBUTE_V3=1.
     enable_dp_scale_up: bool = False
     #: Whether an external supervisor (Kubernetes, Docker restart policy, etc.)
     #: restarts this NodeManager container after exit. When false, suicide and

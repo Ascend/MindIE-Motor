@@ -601,6 +601,66 @@ def test_scaled_down_state_transition_ignores_committed_abnormal_rank():
         store.clear()
 
 
+def test_warming_up_heartbeat_records_joiner_without_instance_init():
+    """Joiner initial heartbeats update endpoint status and leave an ACTIVE instance ACTIVE."""
+    manager = create_instance_manager_with_config()
+    manager.enable_dp_scale_down = True
+    now = time.time()
+    survivor_ip = "192.0.2.40"
+    joiner_ip = "192.0.2.41"
+    instance = Instance(
+        id=309,
+        job_name="warming-joiner",
+        model_name="model",
+        role="decode",
+        endpoints={
+            survivor_ip: {
+                0: Endpoint(id=0, ip=survivor_ip, business_port="8000", status=EndpointStatus.NORMAL, hb_timestamp=now),
+                1: Endpoint(id=1, ip=survivor_ip, business_port="8001", status=EndpointStatus.NORMAL, hb_timestamp=now),
+            },
+            joiner_ip: {
+                0: Endpoint(id=2, ip=joiner_ip, business_port="8002", status=EndpointStatus.NORMAL, hb_timestamp=now),
+                1: Endpoint(id=3, ip=joiner_ip, business_port="8003", status=EndpointStatus.NORMAL, hb_timestamp=now),
+            },
+        },
+    )
+    instance.update_instance_status(InsStatus.ACTIVE)
+    manager.add_instance(instance)
+    # add_instance stamps every endpoint INITIAL. Survivors are already serving.
+    now = time.time()
+    for endpoint in instance.endpoints[survivor_ip].values():
+        endpoint.status = EndpointStatus.NORMAL
+        endpoint.hb_timestamp = now
+    store = get_ft_runtime_store()
+    store.clear()
+    store.transition(
+        instance.id,
+        phase=FtPhase.WARMING_UP,
+        original_dp_ranks=[0, 1, 2, 3],
+        serving_dp_ranks=[0, 1],
+        dead_committed=[],
+    )
+    heartbeat = HeartbeatMsg(
+        job_name=instance.job_name,
+        ins_id=instance.id,
+        ip=joiner_ip,
+        status={2: EndpointStatus.INITIAL, 3: EndpointStatus.INITIAL},
+    )
+
+    try:
+        assert manager.handle_heartbeat(heartbeat) == (True, 200)
+        joiner = instance.endpoints[joiner_ip]
+        assert joiner[0].status == EndpointStatus.INITIAL
+        assert joiner[1].status == EndpointStatus.INITIAL
+        assert instance.status == InsStatus.ACTIVE
+
+        instance.endpoints[survivor_ip][0].status = EndpointStatus.ABNORMAL
+        assert manager._handle_state_transition(instance) is True
+        assert instance.status == InsStatus.INACTIVE
+    finally:
+        store.clear()
+
+
 def test_handle_heartbeat_invalid_message(instance_manager):
     """Test heartbeat handling with invalid message"""
     # Test with None message

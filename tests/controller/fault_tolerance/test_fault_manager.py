@@ -47,6 +47,7 @@ from motor.controller.fault_tolerance.engine_recovery.planner import build_recov
 from motor.controller.fault_tolerance.engine_recovery.serving import ServingOverlay
 from motor.controller.fault_tolerance.strategy import (
     DpScaleDownStrategy,
+    DpScaleUpStrategy,
     EngineRelaunchStrategy,
     InstanceReconfigurationStrategy,
     EngineFastRecoveryStrategy,
@@ -3655,7 +3656,7 @@ def test_empty_shell_worker_exception_releases_strategy_slot(fault_manager_with_
     manager = fault_manager_with_instances
     metadata = manager.instances[1]
     _seed_empty_shell_runtime(1)
-    strategy = DpScaleDownStrategy()
+    strategy = DpScaleUpStrategy()
     with (
         patch("motor.controller.fault_tolerance.fault_manager.TopologyResolver.recyclable_pods", return_value=["pod"]),
         patch.object(strategy, "run_scale_up_recovery", side_effect=RuntimeError("unexpected")),

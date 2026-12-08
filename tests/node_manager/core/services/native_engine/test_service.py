@@ -197,16 +197,18 @@ def test_multi_endpoint_without_engine_log_path_launches_all_endpoints(monkeypat
     assert os.environ.get("SERVICE_ENGINE_LOG_PATH") == engine_root
 
 
-def test_pull_sets_moe_distribute_v3_when_dp_scale_up_is_enabled():
+def test_pull_preserves_moe_distribute_v3_when_dp_scale_up_is_enabled():
     service = _native_engine_service(engine_type="vllm")
     service.enable_dp_scale_up = True
     service.backend.prepare.return_value = _make_launch_spec(_fake_deploy_config(enable_virtual_inference=False))
     service.supervisor.start.return_value = True
 
-    service.pull(PDRole.ROLE_U, [_make_endpoint(0)], instance_id=1, master_dp_ip="127.0.0.1")
+    with patch.dict("os.environ", {}, clear=False):
+        os.environ["VLLM_ASCEND_ENABLE_MOE_DISTRIBUTE_V3"] = "0"
+        service.pull(PDRole.ROLE_U, [_make_endpoint(0)], instance_id=1, master_dp_ip="127.0.0.1")
 
     environment = service.backend.prepare.call_args.args[0].environment
-    assert environment["VLLM_ASCEND_ENABLE_MOE_DISTRIBUTE_V3"] == "1"
+    assert environment["VLLM_ASCEND_ENABLE_MOE_DISTRIBUTE_V3"] == "0"
 
 
 def test_pull_leaves_moe_distribute_v3_unset_when_dp_scale_up_is_disabled():

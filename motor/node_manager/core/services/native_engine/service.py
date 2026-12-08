@@ -51,8 +51,6 @@ from motor.node_manager.core.services.registry import SERVICE_ENGINE, register_s
 
 logger = get_logger(__name__)
 
-VLLM_ASCEND_MOE_DISTRIBUTE_V3_ENV = "VLLM_ASCEND_ENABLE_MOE_DISTRIBUTE_V3"
-
 
 def _create_native_engine(hardware_type: str, config):
     """Factory for NativeEngineService — keeps constructor details out of the daemon."""
@@ -214,16 +212,6 @@ class NativeEngineService:
             if kv and kv.enable and kv.backend == "memcache" and kv.local_service_mode == "standalone":
                 # Memcache falls back to this variable when the engine client's config has no label.
                 base_env.pop("MMC_LOCAL_SERVICE_NODE_LABEL", None)
-            if self.engine_type == "vllm" and self.enable_dp_scale_up:
-                previous = base_env.get(VLLM_ASCEND_MOE_DISTRIBUTE_V3_ENV)
-                if previous not in (None, "1"):
-                    logger.warning(
-                        "Motor overrides environment %s=%r with '1' because DP scale-up is enabled",
-                        VLLM_ASCEND_MOE_DISTRIBUTE_V3_ENV,
-                        previous,
-                    )
-                base_env[VLLM_ASCEND_MOE_DISTRIBUTE_V3_ENV] = "1"
-                logger.info("DP scale-up enabled; set %s=1", VLLM_ASCEND_MOE_DISTRIBUTE_V3_ENV)
             pod_ip = base_env.get("POD_IP")
             if pod_ip and not base_env.get("VLLM_HOST_IP"):
                 base_env["VLLM_HOST_IP"] = pod_ip

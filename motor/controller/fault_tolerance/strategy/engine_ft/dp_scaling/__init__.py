@@ -10,6 +10,7 @@
 """DP scaling workflows and their public recovery context."""
 
 from .context import ScaleDownContext
-from .strategy import DpScaleDownStrategy
+from .scale_down import DpScaleDownStrategy
+from .scale_up import DpScaleUpStrategy
 
-__all__ = ["DpScaleDownStrategy", "ScaleDownContext"]
+__all__ = ["DpScaleDownStrategy", "DpScaleUpStrategy", "ScaleDownContext"]

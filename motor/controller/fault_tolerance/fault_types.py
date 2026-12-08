@@ -586,6 +586,21 @@ class InstanceMetadata(BaseModel):
         exclude=True,
         description="Current strategy is stopping before a higher-level strategy starts",
     )
+    kill_prepare: bool = Field(
+        default=False,
+        exclude=True,
+        description="Recover is draining or about to kill marked ranks; do not start another plan",
+    )
+    scale_up_pending: bool = Field(
+        default=False,
+        exclude=True,
+        description="A recover-driven scale-down has committed; submit scale-up when the slot is free",
+    )
+    recover_reconfigure: bool = Field(
+        default=False,
+        exclude=True,
+        description="Marked ranks were not healthy before the kill; restart the instance once",
+    )
 
     @model_validator(mode="after")
     def init_lock(self):
@@ -609,6 +624,9 @@ class InstanceMetadata(BaseModel):
                 "strategy",
                 "strategy_future",
                 "strategy_preempted",
+                "kill_prepare",
+                "scale_up_pending",
+                "recover_reconfigure",
             },
             **kwargs,
         )

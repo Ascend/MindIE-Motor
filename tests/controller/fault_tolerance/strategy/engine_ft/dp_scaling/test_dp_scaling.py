@@ -17,13 +17,17 @@ import time
 
 import pytest
 
-from motor.common.resources.endpoint import Endpoint
+from motor.common.resources.endpoint import Endpoint, EndpointStatus
 from motor.common.resources.instance import FtCapabilitySnapshot, NodeManagerInfo, ParallelConfig
 from motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.topology import FaultNormalizer
 from motor.controller.fault_tolerance.engine_recovery.runtime import FtPhase, FtRuntime, get_ft_runtime_store
 from motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.context import ScaleDownContext
-from motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling import DpScaleDownStrategy
-from motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy import _engine_http_url
+from motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling import DpScaleDownStrategy, DpScaleUpStrategy
+from motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.base import (
+    _build_node_manager_groups,
+    _engine_http_url,
+    _query_via_node_managers,
+)
 from motor.controller.fault_tolerance.strategy.engine_ft.fast_recovery import EngineFastRecoveryStrategy
 
 
@@ -98,23 +102,22 @@ def _execute(
     strategy.context_provider = context_provider
     with (
         patch(
-            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy._get_instance",
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down._get_instance",
             return_value=instance,
         ),
-        patch.object(
-            DpScaleDownStrategy,
-            "_query_via_node_managers",
+        patch(
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down._query_via_node_managers",
             side_effect=statuses,
         ) as query,
         patch.object(DpScaleDownStrategy, "_apply_via_node_managers", side_effect=apply_error) as apply,
         patch.object(DpScaleDownStrategy, "_guard_node_managers", side_effect=guard_error) as guard,
         patch.object(DpScaleDownStrategy, "_finalize_node_managers", side_effect=finalize_error) as finalize,
         patch(
-            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.ServingOverlay.pause_for_recovery",
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down.ServingOverlay.pause_for_recovery",
             return_value=withdraw,
         ) as withdraw_call,
         patch(
-            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.ServingOverlay.publish",
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down.ServingOverlay.publish",
             return_value=publish,
         ),
         patch(
@@ -200,7 +203,7 @@ def test_non_ready_survivor_is_polled_before_single_apply(initial_status):
 
 def test_healthy_survivor_wait_timeout_falls_back_before_apply():
     with patch(
-        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.time.monotonic",
+        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down.time.monotonic",
         side_effect=itertools.chain([0, 0, 0, 2], itertools.repeat(2)),
     ):
         result = _execute(
@@ -504,7 +507,7 @@ def test_commit_failure_or_expired_ack_aborts_without_publishing(failure):
             clock[0] = 10.0
 
     with patch(
-        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.time.monotonic",
+        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down.time.monotonic",
         side_effect=lambda: clock[0],
     ):
         result = _execute(finalize_error=finalize)
@@ -556,28 +559,28 @@ def test_node_manager_grouping_and_status_set_validation():
         endpoints + [headless] if include_headless else endpoints
     )
     instance.get_node_managers.return_value.append(NodeManagerInfo(pod_ip=headless.ip, port="9000"))
-    groups = DpScaleDownStrategy._build_node_manager_groups(instance, {1})
+    groups = _build_node_manager_groups(instance, {1})
     assert [group.local_endpoint_ids for group in groups] == [(0,), (1,), (1,)]
     assert [group.survivor_endpoint_ids for group in groups] == [(0,), (), ()]
     survivor_groups = [group for group in groups if group.survivor_endpoint_ids]
 
     with patch(
-        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.NodeManagerApiClient.query_engine_ft_entries",
+        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.base.NodeManagerApiClient.query_engine_ft_entries",
         side_effect=lambda _node_manager, endpoint_ids, _timeout: {endpoint_ids[0]: {"status": "unhealthy"}},
     ) as query:
-        result = DpScaleDownStrategy._query_via_node_managers(survivor_groups, 1)
+        result = _query_via_node_managers(survivor_groups, 1)
     assert set(result) == {0}
     query.assert_called_once()
 
     with patch(
-        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.NodeManagerApiClient.query_engine_ft_entries",
+        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.base.NodeManagerApiClient.query_engine_ft_entries",
         return_value={1: {"status": "unhealthy"}},
     ):
         with pytest.raises(RuntimeError, match="status set mismatch"):
-            DpScaleDownStrategy._query_via_node_managers(survivor_groups, 1)
+            _query_via_node_managers(survivor_groups, 1)
 
     with patch(
-        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.NodeManagerApiClient.finalize_engine_ft"
+        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down.NodeManagerApiClient.finalize_engine_ft"
     ) as finalize:
         DpScaleDownStrategy._finalize_node_managers(groups, {1}, "request", True, 2, 1)
     retired_by_pod = sorted((call.args[0].pod_ip, call.args[2]) for call in finalize.call_args_list)
@@ -593,7 +596,7 @@ def test_missing_node_manager_topology_fails_closed():
     instance.get_node_managers.return_value = []
 
     with pytest.raises(RuntimeError, match="no NodeManager topology"):
-        DpScaleDownStrategy._build_node_manager_groups(instance, {1})
+        _build_node_manager_groups(instance, {1})
 
 
 def test_fast_recovery_without_config_hands_off():
@@ -623,26 +626,17 @@ def test_problem_pod_recovery_preserves_original_survivor_ranks(dead):
 
     with (
         patch(
-            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy._get_instance",
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down._get_instance",
             return_value=instance,
         ),
         patch(
-            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.ServingOverlay.withdraw",
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down.ServingOverlay.withdraw",
             return_value=True,
         ),
         patch.object(strategy, "_drain_inflight_requests", return_value=False),
-        patch.object(strategy, "_probe_survivor_rank") as probe,
         patch.object(strategy, "_kill_problem_pod_workers") as kill,
         patch.object(strategy, "_wait_native_scale_down", return_value=True) as wait_sd,
-        patch.object(strategy, "_wait_survivors_healthy_before_recycle", return_value=True) as wait_healthy,
-        patch(
-            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.TopologyResolver.recyclable_pods",
-            return_value=["192.0.2.1" if 0 in dead else "192.0.2.2"],
-        ),
-        patch(
-            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.PodLifecycle.stop_recyclable_pods"
-        ) as stop_pods,
-        patch.object(strategy, "_auto_scale_up", return_value=True) as scale_up,
+        patch.object(strategy, "_marked_ranks_healthy", return_value=True),
         patch.object(strategy, "execute") as execute,
     ):
         if 0 not in dead:
@@ -658,23 +652,40 @@ def test_problem_pod_recovery_preserves_original_survivor_ranks(dead):
     assert ok is True
     kill.assert_called_once()
     assert kill.call_args.args[1] == dead
-    probe.assert_called_once()
-    assert probe.call_args.args[1] == dead
     wait_sd.assert_called_once()
-    wait_healthy.assert_called_once()
-    stop_pods.assert_called_once()
-    assert scale_up.call_count == 1
-    assert scale_up.call_args.args[0] == 7
-    assert scale_up.call_args.args[1] == list(range(16))
-    assert scale_up.call_args.kwargs["survivor_rank_ids"] == set(range(16)) - dead
     execute.assert_not_called()
     assert hasattr(strategy, "_soft_inject_for_kill_shrink") is False
+
+
+def test_kill_restarts_when_marked_rank_is_not_healthy():
+    instance = _scale_up_instance(2)
+    strategy = DpScaleDownStrategy()
+    strategy.bind_config(SimpleNamespace(fault_tolerance_config=_config()))
+    get_ft_runtime_store().clear()
+    get_ft_runtime_store().get_or_create(7)
+    with (
+        patch(
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down._get_instance",
+            return_value=instance,
+        ),
+        patch(
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down.ServingOverlay.withdraw",
+            return_value=True,
+        ),
+        patch.object(strategy, "_drain_inflight_requests", return_value=False),
+        patch.object(strategy, "_kill_problem_pod_workers") as kill,
+        patch.object(strategy, "_probe_endpoint_ft_status", return_value={"status": "failed", "ft_state": "failed"}),
+    ):
+        ok = strategy.run_problem_pod_recover(7, [0, 1, 2, 3], {2, 3}, 2, _config())
+    assert ok is False
+    assert strategy.restart_instance is True
+    kill.assert_not_called()
 
 
 @pytest.mark.parametrize("success", [True, False])
 def test_recycle_empty_shells_scale_up_releases_strategy_slot(success):
     instance = _scale_up_instance(8)
-    strategy = DpScaleDownStrategy()
+    strategy = DpScaleUpStrategy()
     strategy.bind_config(SimpleNamespace(fault_tolerance_config=_config()))
     store = get_ft_runtime_store()
     store.clear()
@@ -682,15 +693,15 @@ def test_recycle_empty_shells_scale_up_releases_strategy_slot(success):
 
     with (
         patch(
-            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy._get_instance",
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up._get_instance",
             return_value=instance,
         ),
         patch(
-            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.TopologyResolver.recyclable_pods",
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up.TopologyResolver.recyclable_pods",
             return_value=["192.0.2.2"],
         ),
         patch(
-            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.PodLifecycle.stop_recyclable_pods"
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up.PodLifecycle.stop_recyclable_pods"
         ) as stop_pods,
         patch.object(strategy, "_wait_survivors_healthy_before_recycle", return_value=True) as wait_healthy,
         patch.object(strategy, "_auto_scale_up", return_value=success) as scale_up,
@@ -714,53 +725,16 @@ def test_recycle_empty_shells_scale_up_releases_strategy_slot(success):
         assert store.get(9)["last_error"] == "DP scale-up failed"
 
 
-def test_empty_shell_ports_follow_endpoint_business_and_bootstrap_ports():
-    """A live engine on its real port blocks recycle; unused 10000/10002/9000 do not."""
-    shell = [
-        Endpoint(id=8, ip="192.0.2.2", business_port="18000", bootstrap_port=19000),
-        Endpoint(id=9, ip="192.0.2.2", business_port="18002", bootstrap_port=19000),
-    ]
-    survivor = [Endpoint(id=0, ip="192.0.2.1", business_port="8000", bootstrap_port=8100)]
-    instance = MagicMock()
-    instance.endpoints = {
-        "192.0.2.1": {ep.id: ep for ep in survivor},
-        "192.0.2.2": {ep.id: ep for ep in shell},
-    }
-    probed: list[tuple[str, int]] = []
-
-    def _connect(address, timeout):
-        probed.append((address[0], int(address[1])))
-        if address[1] == 18000:
-            raise OSError("closed")
-        if address[1] in (18002, 19000):
-            return MagicMock()
-        raise OSError("not an endpoint port")
-
-    with patch("socket.create_connection", side_effect=_connect):
-        closed, detail = DpScaleDownStrategy._empty_shell_ports_closed(instance, ["192.0.2.2"])
-
-    assert closed is False
-    assert "192.0.2.2:18002" in detail or "192.0.2.2:19000" in detail
-    assert probed == [("192.0.2.2", 18000), ("192.0.2.2", 19000), ("192.0.2.2", 18002)]
-    assert not any(port in (10000, 10002, 9000) for _, port in probed)
-
-    def _all_closed(address, timeout):
-        probed.append((address[0], int(address[1])))
-        raise OSError("closed")
-
-    probed.clear()
-    with patch("socket.create_connection", side_effect=_all_closed):
-        closed, detail = DpScaleDownStrategy._empty_shell_ports_closed(instance, ["192.0.2.2"])
-
-    assert closed is True
-    assert detail == "closed"
-    assert ("192.0.2.1", 8000) not in probed
-
-
 def test_scale_up_ready_sees_ranks_hidden_by_get_all_endpoints():
     """Presence uses the raw roster, not get_all_endpoints()'s id==0 filter."""
     endpoints = [
-        Endpoint(id=rank, ip="192.0.2.1" if rank < 8 else "192.0.2.2", business_port="8000") for rank in range(16)
+        Endpoint(
+            id=rank,
+            ip="192.0.2.1" if rank < 8 else "192.0.2.2",
+            business_port="8000",
+            status=EndpointStatus.NORMAL,
+        )
+        for rank in range(16)
     ]
     instance = MagicMock()
     instance.get_all_endpoints.return_value = tuple(ep for ep in endpoints if ep.id == 0)
@@ -775,11 +749,17 @@ def test_scale_up_ready_sees_ranks_hidden_by_get_all_endpoints():
     healthy = {rank: {"id": rank, "status": "healthy", "ft_state": "normal"} for rank in range(16)}
     group = MagicMock()
     group.survivor_endpoint_ids = list(range(16))
-    strategy = DpScaleDownStrategy()
+    strategy = DpScaleUpStrategy()
 
     with (
-        patch.object(strategy, "_build_node_manager_groups", return_value=[group]) as build,
-        patch.object(strategy, "_query_via_node_managers", return_value=healthy) as query,
+        patch(
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up._build_node_manager_groups",
+            return_value=[group],
+        ) as build,
+        patch(
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up._query_via_node_managers",
+            return_value=healthy,
+        ) as query,
     ):
         ready, statuses = strategy._scale_up_ready(instance, list(range(16)), 1.0)
 
@@ -788,6 +768,37 @@ def test_scale_up_ready_sees_ranks_hidden_by_get_all_endpoints():
     build.assert_called_once()
     query.assert_called_once()
     instance.get_all_endpoints.assert_not_called()
+    assert build.call_args.kwargs["dead_ranks"] == set()
+
+
+def test_scale_up_ready_skips_initial_joiners():
+    """Initial joiners are not in the FT roster yet, so the poll must not ask their NodeManager."""
+    endpoints = [
+        Endpoint(id=0, ip="192.0.2.1", business_port="10000", status=EndpointStatus.NORMAL),
+        Endpoint(id=1, ip="192.0.2.1", business_port="10002", status=EndpointStatus.NORMAL),
+        Endpoint(id=2, ip="192.0.2.2", business_port="10000", status=EndpointStatus.INITIAL),
+        Endpoint(id=3, ip="192.0.2.2", business_port="10002", status=EndpointStatus.INITIAL),
+    ]
+    instance = _instance(endpoints)
+    strategy = DpScaleUpStrategy()
+    seen = []
+
+    def query(groups, timeout, executor=None):
+        asked = []
+        for group in groups:
+            asked.extend(int(rank) for rank in group.survivor_endpoint_ids)
+        seen.append(sorted(asked))
+        return {rank: {"id": rank, "status": "healthy", "ft_state": None} for rank in asked}
+
+    with patch(
+        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up._query_via_node_managers",
+        side_effect=query,
+    ):
+        ready, statuses = strategy._scale_up_ready(instance, [0, 1, 2, 3], 1.0)
+
+    assert ready is False
+    assert seen == [[0, 1]]
+    assert set(statuses) == {0, 1}
 
 
 def test_engine_http_calls_bracket_ipv6_literals():
@@ -798,7 +809,8 @@ def test_engine_http_calls_bracket_ipv6_literals():
     instance.model_name = "qwen3_235b"
     instance.endpoints = {ep.ip: {ep.id: ep}}
     instance.get_node_managers.return_value = [NodeManagerInfo(pod_ip=ep.ip, port="9000")]
-    strategy = DpScaleDownStrategy()
+    scale_down = DpScaleDownStrategy()
+    scale_up = DpScaleUpStrategy()
     seen: list[str] = []
 
     def capture(req, timeout=None):
@@ -811,20 +823,18 @@ def test_engine_http_calls_bracket_ipv6_literals():
         return response
 
     with patch("urllib.request.urlopen", side_effect=capture):
-        strategy._poll_is_scaling_status(ep, 1)
-        strategy._resume_elastic_ep(instance, "e1", 1)
-        strategy._probe_endpoint_ft_status(ep, 1)
-        strategy._read_inflight_requests(ep)
-        strategy._probe_survivor_rank(instance, set(), 1)
-        dispatch = strategy._trigger_scale_elastic_ep(instance, target_dp_size=1, old_rank_ids={0}, timeout=1)
-        strategy._drain_scale_elastic_ep(dispatch, timeout=2)
+        scale_up._poll_is_scaling_status(ep, 1)
+        scale_up._resume_elastic_ep(instance, "e1", 1)
+        scale_down._probe_endpoint_ft_status(ep, 1)
+        scale_down._read_inflight_requests(ep)
+        dispatch = scale_up._trigger_scale_elastic_ep(instance, target_dp_size=1, old_rank_ids={0}, timeout=1)
+        scale_up._drain_scale_elastic_ep(dispatch, timeout=2)
 
     assert seen == [
         "http://[2001:db8::1]:8000/is_scaling_elastic_ep",
         "http://[2001:db8::1]:8000/resume_elastic_ep",
         "http://[2001:db8::1]:8000/v1/fault_tolerance/status",
         "http://[2001:db8::1]:8000/metrics",
-        "http://[2001:db8::1]:8000/v1/chat/completions",
         "http://[2001:db8::1]:8000/scale_elastic_ep",
     ]
 
@@ -841,7 +851,7 @@ def _scale_up_instance(ranks_per_pod=2):
 def _dispatch(error=None):
     import concurrent.futures
 
-    from motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy import _ScaleDispatch
+    from motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up import _ScaleDispatch
 
     fut = concurrent.futures.Future()
     if error is None:
@@ -851,9 +861,78 @@ def _dispatch(error=None):
     return _ScaleDispatch(pool=MagicMock(), futures={fut: Endpoint(id=0, ip="192.0.2.1", business_port="8000")})
 
 
+@pytest.mark.parametrize(
+    ("phase", "error", "epoch", "prior", "expected"),
+    [
+        ("completed", None, "e2", "e1", "e2"),
+        ("completed", None, "e1", None, "e1"),
+        ("completed", None, "e1", "e1", None),
+        ("completed", None, None, None, None),
+        ("completed", "boom", "e2", "e1", None),
+        ("completed", "boom", "e1", "e1", None),
+        ("preparing", None, "e2", "e1", "e2"),
+        ("preparing", None, "e1", "e1", None),
+        ("failed", None, "e2", "e1", None),
+    ],
+)
+def test_gate2_accepts_completed_only_for_a_new_epoch(phase, error, epoch, prior, expected):
+    """A completed status from the previous epoch is not this round's success."""
+    strategy = DpScaleUpStrategy()
+    endpoint = Endpoint(id=0, ip="192.0.2.1", business_port="8000")
+    instance = _instance([endpoint])
+    status = {"phase": phase, "epoch": epoch, "error": error}
+    with (
+        patch.object(strategy, "_survivor_hard_fault", return_value=None),
+        patch.object(strategy, "_poll_is_scaling_status", return_value=status),
+        patch(
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up._get_instance",
+            return_value=instance,
+        ),
+    ):
+        got = strategy._wait_elastic_preparing(
+            instance,
+            {0},
+            _config(),
+            time.monotonic() + 0.05,
+            _dispatch(),
+            prior_epoch=prior,
+        )
+    assert got == expected
+
+
+def test_gate2_waits_out_stale_completed_until_epoch_changes():
+    strategy = DpScaleUpStrategy()
+    endpoint = Endpoint(id=0, ip="192.0.2.1", business_port="8000")
+    instance = _instance([endpoint])
+    with (
+        patch.object(strategy, "_survivor_hard_fault", return_value=None),
+        patch.object(
+            strategy,
+            "_poll_is_scaling_status",
+            side_effect=[
+                {"phase": "completed", "epoch": "e1"},
+                {"phase": "preparing", "epoch": "e2"},
+            ],
+        ),
+        patch(
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up._get_instance",
+            return_value=instance,
+        ),
+    ):
+        got = strategy._wait_elastic_preparing(
+            instance,
+            {0},
+            _config(),
+            time.monotonic() + 1.0,
+            _dispatch(),
+            prior_epoch="e1",
+        )
+    assert got == "e2"
+
+
 @pytest.mark.parametrize("failed_rank", [0, 2], ids=["survivor-aborts", "joiner-keeps-waiting"])
 def test_scale_up_ready_loop_distinguishes_survivor_and_joiner_failure(failed_rank):
-    strategy = DpScaleDownStrategy()
+    strategy = DpScaleUpStrategy()
     store = get_ft_runtime_store()
     store.clear()
     store.get_or_create(1)
@@ -864,15 +943,14 @@ def test_scale_up_ready_loop_distinguishes_survivor_and_joiner_failure(failed_ra
     statuses[failed_rank] = {"status": "healthy" if failed_rank == 0 else "failed", "ft_state": "failed"}
     with (
         patch(
-            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy._get_instance",
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up._get_instance",
             return_value=instance,
         ),
         patch.object(strategy, "_wait_elastic_preparing", return_value="epoch-1"),
-        patch.object(strategy, "_wait_elastic_paused", return_value="epoch-1"),
-        patch.object(strategy, "_resume_elastic_ep"),
+        patch.object(strategy, "_poll_is_scaling_status", return_value={"phase": "preparing", "epoch": "epoch-1"}),
         patch.object(strategy, "_scale_up_ready", return_value=(False, statuses)) as query,
         patch(
-            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.ServingOverlay.publish_restored"
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up.ServingOverlay.publish_restored"
         ) as publish,
     ):
         assert not strategy._run_scale_up_gates(
@@ -886,8 +964,86 @@ def test_scale_up_ready_loop_distinguishes_survivor_and_joiner_failure(failed_ra
         assert query.call_count > 1
 
 
+@pytest.mark.parametrize(
+    ("status", "prior", "aborts"),
+    [
+        ({"phase": "failed", "epoch": "e2", "error": "rejected"}, "e1", True),
+        ({"phase": "completed", "epoch": "e2", "error": "rejected"}, "e1", True),
+        ({"phase": "failed", "epoch": "e1", "error": "old"}, "e1", False),
+        ({"phase": "preparing", "epoch": "e2"}, "e1", False),
+    ],
+)
+def test_ready_loop_aborts_on_this_round_scale_failure(status, prior, aborts):
+    """After gate-2, a failed scaling status ends the wait instead of spinning to the deadline."""
+    strategy = DpScaleUpStrategy()
+    store = get_ft_runtime_store()
+    store.clear()
+    store.get_or_create(1)
+    instance = _scale_up_instance()
+    started = time.monotonic()
+    budget = 30.0 if aborts else 0.05
+    with (
+        patch(
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up._get_instance",
+            return_value=instance,
+        ),
+        patch.object(strategy, "_wait_elastic_preparing", return_value="e2"),
+        patch.object(strategy, "_poll_is_scaling_status", return_value=status),
+        patch.object(strategy, "_scale_up_ready", return_value=(False, {})) as query,
+        patch(
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up.ServingOverlay.publish_restored"
+        ) as publish,
+    ):
+        assert not strategy._run_scale_up_gates(
+            1,
+            list(range(4)),
+            {0, 1},
+            _config(),
+            time.monotonic() + budget,
+            1.0,
+            _dispatch(),
+            store,
+            prior_epoch=prior,
+        )
+    publish.assert_not_called()
+    if aborts:
+        assert time.monotonic() - started < 1.0
+        query.assert_not_called()
+    else:
+        assert query.call_count > 1
+
+
+def test_ready_loop_keeps_waiting_when_scale_status_poll_fails():
+    strategy = DpScaleUpStrategy()
+    store = get_ft_runtime_store()
+    store.clear()
+    store.get_or_create(1)
+    instance = _scale_up_instance()
+    with (
+        patch(
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_up._get_instance",
+            return_value=instance,
+        ),
+        patch.object(strategy, "_wait_elastic_preparing", return_value="e2"),
+        patch.object(strategy, "_poll_is_scaling_status", side_effect=OSError("down")),
+        patch.object(strategy, "_scale_up_ready", return_value=(False, {})) as query,
+    ):
+        assert not strategy._run_scale_up_gates(
+            1,
+            list(range(4)),
+            {0, 1},
+            _config(),
+            time.monotonic() + 0.05,
+            1.0,
+            _dispatch(),
+            store,
+            prior_epoch="e1",
+        )
+    assert query.call_count > 1
+
+
 def test_auto_scale_up_does_not_scale_when_joiners_absent():
-    strategy = DpScaleDownStrategy()
+    strategy = DpScaleUpStrategy()
     get_ft_runtime_store().clear()
     get_ft_runtime_store().get_or_create(1)
     with (
@@ -915,11 +1071,11 @@ def test_auto_scale_up_runs_one_round_at_a_time():
             assert hold.wait(timeout=2.0)
         return False
 
-    first = DpScaleDownStrategy()
-    second = DpScaleDownStrategy()
+    first = DpScaleUpStrategy()
+    second = DpScaleUpStrategy()
     with (
-        patch.object(DpScaleDownStrategy, "_wait_joiner_ranks_present", side_effect=wait_joiners),
-        patch.object(DpScaleDownStrategy, "_trigger_scale_elastic_ep") as trigger,
+        patch.object(DpScaleUpStrategy, "_wait_joiner_ranks_present", side_effect=wait_joiners),
+        patch.object(DpScaleUpStrategy, "_trigger_scale_elastic_ep") as trigger,
     ):
         worker = threading.Thread(
             target=lambda: first._auto_scale_up(1, list(range(4)), _config(), survivor_rank_ids={0, 1})
@@ -959,7 +1115,7 @@ def test_guard_renews_same_owner_within_existing_node_manager_limit():
     with (
         patch.object(strategy, "_guard_node_managers") as guard,
         patch(
-            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.time.monotonic", return_value=0.0
+            "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down.time.monotonic", return_value=0.0
         ) as now,
     ):
         strategy._renew_guard([], "owner", config, None)
@@ -976,7 +1132,7 @@ def test_apply_dispatch_uses_execution_budget_before_result_poll():
         clock[0] = 2.0
 
     with patch(
-        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.time.monotonic",
+        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down.time.monotonic",
         side_effect=lambda: clock[0],
     ):
         result = _execute(apply_error=apply_slow)
@@ -992,7 +1148,7 @@ def test_collected_snapshot_does_not_restart_readiness_budget():
     initial = ScaleDownContext(engine_fault_observed=True, readiness_deadline=1.0, pending_removed_ranks=(1,))
 
     with patch(
-        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.strategy.time.monotonic",
+        "motor.controller.fault_tolerance.strategy.engine_ft.dp_scaling.scale_down.time.monotonic",
         side_effect=lambda: clock[0],
     ):
         result = _execute(context=initial)
@@ -1034,6 +1190,37 @@ def test_preparation_stays_waiting_until_apply_without_deciding_bounce():
     assert phases[: phases.index(FtPhase.SCALING_DOWN)]
     assert set(phases[: phases.index(FtPhase.SCALING_DOWN)]) == {FtPhase.WAITING_ENGINE_FAULT}
     result.apply.assert_called_once()
+
+
+def test_drain_inflight_skips_dead_committed_ranks():
+    """A rank already in dead_committed is not polled for in-flight metrics."""
+    strategy = DpScaleDownStrategy()
+    store = get_ft_runtime_store()
+    store.clear()
+    store.get_or_create(29)
+    store.transition(
+        29,
+        phase=FtPhase.SCALED_DOWN_RUNNING,
+        dead_committed=[31],
+        original_dp_ranks=[0, 31],
+    )
+    live = Endpoint(id=0, ip="192.0.2.1", business_port="10000")
+    dead = Endpoint(id=31, ip="192.0.2.2", business_port="10030")
+    instance = MagicMock()
+    instance.id = 29
+    instance.endpoints = {"192.0.2.1": {0: live}, "192.0.2.2": {31: dead}}
+    seen = []
+
+    def read(ep):
+        seen.append(int(ep.id))
+        return 0
+
+    strategy.event.set()
+    with patch.object(strategy, "_read_inflight_requests", side_effect=read):
+        stopped = strategy._drain_inflight_requests(instance)
+
+    assert stopped is True
+    assert seen == [0]
 
 
 def test_gate_rejects_agent_without_engine_ft():

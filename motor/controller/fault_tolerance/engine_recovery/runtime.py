@@ -492,6 +492,21 @@ class PartialLossPolicy:
     suppress_legacy_shutdown: bool = False
 
 
+def _warming_ignored_ranks(runtime: dict[str, Any]) -> frozenset[int]:
+    """Ranks recorded by heartbeat but excluded from the instance state machine.
+
+    ``dead_committed`` is cleared when the empty shell is recycled, so joiner
+    heartbeats can land. During warmup those joiners are the original ranks
+    outside ``serving_dp_ranks``. An empty serving roster means no joiner filter.
+    """
+    ignored = {int(rank) for rank in (runtime.get("dead_committed") or [])}
+    serving = {int(rank) for rank in (runtime.get("serving_dp_ranks") or [])}
+    if serving:
+        original = {int(rank) for rank in (runtime.get("original_dp_ranks") or [])}
+        ignored.update(original - serving)
+    return frozenset(ignored)
+
+
 def partial_loss_policy(instance_id: int) -> PartialLossPolicy:
     """Return one coherent partial-loss policy from a single runtime snapshot."""
     runtime = _RUNTIME_STORE.get(instance_id)
@@ -506,7 +521,12 @@ def partial_loss_policy(instance_id: int) -> PartialLossPolicy:
         return PartialLossPolicy(protect_transaction=True, suppress_legacy_shutdown=True)
     if phase in _PARTIAL_LOSS_TRANSACTION_PHASES:
         return PartialLossPolicy(protect_transaction=True, suppress_legacy_shutdown=True)
-    if phase in (FtPhase.SCALED_DOWN_RUNNING.value, FtPhase.WARMING_UP.value):
+    if phase == FtPhase.WARMING_UP.value:
+        return PartialLossPolicy(
+            ignored_dead_ranks=_warming_ignored_ranks(runtime),
+            suppress_legacy_shutdown=True,
+        )
+    if phase == FtPhase.SCALED_DOWN_RUNNING.value:
         return PartialLossPolicy(
             ignored_dead_ranks=frozenset(runtime["dead_committed"]),
             suppress_legacy_shutdown=True,
