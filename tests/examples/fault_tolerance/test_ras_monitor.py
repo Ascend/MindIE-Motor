@@ -10,8 +10,13 @@
 
 import importlib.util
 import sys
+from argparse import Namespace
+from dataclasses import replace
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
+
+import pytest
+from urllib3.exceptions import HTTPError
 
 
 _MODULE_PATH = (
@@ -31,7 +36,7 @@ def test_resolve_model_name_for_pd_separation_and_mixed_deployment() -> None:
     assert ras_monitor.resolve_model_name({"motor_engine_union_config": union}) == "union-model"
 
 
-def _params(api_key: str = ""):
+def _params() -> ras_monitor.CheckParams:
     return ras_monitor.CheckParams(
         with_cert=False,
         model_name="test",
@@ -40,71 +45,108 @@ def _params(api_key: str = ""):
         coordinator_obs_port="1027",
         namespace="test",
         coordinator_ip="127.0.0.1",
-        management_api_key=api_key,
     )
 
 
-def test_instances_are_all_unhealthy_requires_non_empty_strict_booleans():
-    assert ras_monitor.instances_are_all_unhealthy({"instances": [{"healthy": False}]}) is True
-    assert ras_monitor.instances_are_all_unhealthy({"instances": []}) is False
-    assert ras_monitor.instances_are_all_unhealthy({"instances": [{"healthy": True}]}) is False
-    assert ras_monitor.instances_are_all_unhealthy({"instances": [{"id": 1}]}) is False
-    assert ras_monitor.instances_are_all_unhealthy({"instances": [{"healthy": 0}]}) is False
-
-
-def test_query_all_instances_unhealthy_uses_observability_port_and_api_key():
-    response = MagicMock(status=200, data=b'{"instances":[{"healthy":false}]}')
+@pytest.mark.parametrize(
+    ("status", "data", "expected"),
+    [
+        (200, b'{"ready":true}', True),
+        (200, b'{"status":"ok","ready":false}', False),
+        (503, b'{"ready":true}', None),
+        (200, b'{"status":"ok"}', None),
+        (200, b'{"ready":"false"}', None),
+        (200, b'{"ready":0}', None),
+        (200, b'["ready"]', None),
+        (200, b"invalid json", None),
+    ],
+)
+def test_query_coordinator_ready_requires_http_200_and_a_boolean(
+    status: int,
+    data: bytes,
+    expected: bool | None,
+) -> None:
     pool = MagicMock()
-    pool.request.return_value = response
+    pool.request.return_value = MagicMock(status=status, data=data)
 
-    assert ras_monitor.query_all_instances_unhealthy(pool, _params("secret")) is True
+    assert ras_monitor.query_coordinator_ready(pool, _params()) is expected
     pool.request.assert_called_once_with(
         "GET",
-        "http://127.0.0.1:1027/instances",
-        headers={"X-Motor-Management-Key": "secret"},
+        "http://127.0.0.1:1026/readiness",
+        timeout=5.0,
+        redirect=False,
     )
 
 
-def test_query_failure_does_not_trigger_restart():
+def test_query_coordinator_ready_uses_custom_management_port_and_https_for_ipv6() -> None:
     pool = MagicMock()
-    pool.request.side_effect = RuntimeError("network down")
+    pool.request.return_value = MagicMock(status=200, data=b'{"ready":true}')
+    params = replace(_params(), coordinator_ip="2001:db8::1", coordinator_api_mgmt_port="2026", with_cert=True)
 
-    assert ras_monitor.query_all_instances_unhealthy(pool, _params()) is False
-
-
-def test_two_consecutive_all_unhealthy_results_trigger_restart():
-    with (
-        patch.object(ras_monitor, "query_all_instances_unhealthy", return_value=True) as query,
-        patch.object(ras_monitor.time, "sleep") as sleep,
-    ):
-        assert ras_monitor.wait_for_all_instances_unhealthy(MagicMock(), _params(), 300) is True
-
-    assert query.call_count == 2
-    sleep.assert_called_once_with(ras_monitor.INSTANCE_STATUS_POLL_INTERVAL)
+    assert ras_monitor.query_coordinator_ready(pool, params) is True
+    pool.request.assert_called_once_with(
+        "GET",
+        "https://[2001:db8::1]:2026/readiness",
+        timeout=5.0,
+        redirect=False,
+    )
 
 
-def test_single_all_unhealthy_result_does_not_trigger_restart():
-    with (
-        patch.object(ras_monitor, "query_all_instances_unhealthy", side_effect=[True, False]) as query,
-        patch.object(ras_monitor.time, "monotonic", side_effect=[0, 0, 10]),
-        patch.object(ras_monitor.time, "sleep") as sleep,
-    ):
-        assert ras_monitor.wait_for_all_instances_unhealthy(MagicMock(), _params(), 10) is False
+def test_query_coordinator_ready_reports_network_failure_as_unknown() -> None:
+    pool = MagicMock()
+    pool.request.side_effect = HTTPError("network down")
 
-    assert query.call_count == 2
-    sleep.assert_called_once_with(ras_monitor.INSTANCE_STATUS_POLL_INTERVAL)
+    assert ras_monitor.query_coordinator_ready(pool, _params()) is None
 
 
-def test_healthy_result_resets_consecutive_all_unhealthy_count():
-    with (
-        patch.object(ras_monitor, "query_all_instances_unhealthy", side_effect=[True, False, True, True]) as query,
-        patch.object(ras_monitor.time, "monotonic", side_effect=[0, 0, 10, 20]),
-        patch.object(ras_monitor.time, "sleep") as sleep,
-    ):
-        assert ras_monitor.wait_for_all_instances_unhealthy(MagicMock(), _params(), 40) is True
+@pytest.mark.parametrize(
+    ("busy_window_metrics", "expected_elapsed"),
+    [
+        pytest.param([], 300, id="failed-request-in-first-window"),
+        pytest.param([(1, 0, 1), (1,), (1, 0, 1)], 600, id="busy-window-before-failed-request"),
+    ],
+)
+def test_unready_coordinator_keeps_observation_window_before_existing_inference_probe(
+    monkeypatch: pytest.MonkeyPatch,
+    busy_window_metrics: list[tuple[int, ...]],
+    expected_elapsed: int,
+) -> None:
+    elapsed = 0.0
 
-    assert query.call_count == 4
-    assert sleep.call_count == 3
+    def advance_time(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+
+    pool = MagicMock()
+    pool.request.return_value = MagicMock(status=200, data=b'{"ready":false}')
+    monkeypatch.setattr(ras_monitor, "parse_ras_monitor_args", lambda: (Namespace(coordinator_ip="127.0.0.1"), []))
+    monkeypatch.setattr(ras_monitor, "resolve_user_config_path", lambda _: "user_config.json")
+    monkeypatch.setattr(
+        ras_monitor,
+        "fetch_user_config",
+        lambda _: {
+            "motor_deploy_config": {"job_id": "test"},
+            "motor_coordinator_config": {"api_config": {"coordinator_api_mgmt_port": 2026}},
+        },
+    )
+    monkeypatch.setattr(ras_monitor, "load_cert", lambda: None)
+    monkeypatch.setattr(ras_monitor.urllib3, "PoolManager", MagicMock(return_value=pool))
+    monkeypatch.setattr(ras_monitor.time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(ras_monitor.time, "sleep", advance_time)
+    monkeypatch.setattr(ras_monitor, "check_service_status", MagicMock(return_value=True))
+    metrics = [*busy_window_metrics, (1, 0, 0), (1,), (1, 1, 0)]
+    monkeypatch.setattr(ras_monitor, "get_metrics_values", MagicMock(side_effect=metrics))
+    infer = MagicMock(return_value=False)
+    monkeypatch.setattr(ras_monitor, "infer_with_retry", infer)
+
+    with pytest.raises(SystemExit) as result:
+        ras_monitor.main()
+
+    assert result.value.code == 1
+    assert elapsed == expected_elapsed
+    assert pool.request.call_count >= 2
+    pool.request.assert_called_with("GET", "http://127.0.0.1:2026/readiness", timeout=5.0, redirect=False)
+    infer.assert_called_once_with(pool, ANY, 5, 180)
 
 
 def test_build_deploy_cmd_appends_supported_no_step_and_skip_check():
