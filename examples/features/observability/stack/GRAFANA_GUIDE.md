@@ -14,7 +14,7 @@
 | 账号 | `motor` | `.env` 的 `GF_SECURITY_ADMIN_USER` |
 | 密码 | `motor` | `.env` 的 `GF_SECURITY_ADMIN_PASSWORD` |
 
-登录后进入 **Dashboards** 即可看到下文的三个内置看板。
+登录后进入 **Dashboards** 即可看到下文的四个内置看板。
 
 ## 2. 页面设计总览
 
@@ -37,13 +37,14 @@ Docker 模式已配置三者间的联动跳转：
 
 ### 2.2 看板（Dashboards）
 
-看板 JSON 位于 `grafana/dashboards/`，由 `grafana/provisioning/dashboards/dashboard-providers.yml` 自动加载（平铺、无文件夹层级，`foldersFromFilesStructure: false`，`updateIntervalSeconds: 30`）。当前仅保留三个：
+看板 JSON 位于 `grafana/dashboards/`，由 `grafana/provisioning/dashboards/dashboard-providers.yml` 自动加载（平铺、无文件夹层级，`foldersFromFilesStructure: false`，`updateIntervalSeconds: 30`）。当前仅保留四个：
 
 | 看板 | UID | 文件 | 内容 |
 |------|-----|------|------|
 | **MindIE Motor Metrics · 指标总览** | `motor-all-metrics` | `motor-all-metrics.json` | 集群概览、PD Role / Instance 分组、吞吐与延迟 |
 | **KV 缓存** | `motor-kv-cache` | `motor-kv-cache.json` | vLLM KV cache 使用率、prefix cache 命中率 |
 | **引擎性能剖析** | `motor-vllm-profiling` | `motor-vllm-profiling.json` | `vllm_profiling_*` 性能剖析（显存、forward/execute/scheduler 时延等） |
+| **容量规划与 HPA** | `motor-capacity-planning` | `motor-capacity-planning.json` | `motor:*_utilization`、`motor:*_replicas_required`、`motor:request_rate`、`motor:pd_ratio_*` 等容量规划契约指标 |
 
 > Grafana 容器以 **只读** 方式挂载 `grafana/dashboards`，因此在 UI 上的临时修改不会落盘；要长期保留改动需写回对应 JSON 文件（见第 4 节）。
 
@@ -114,6 +115,7 @@ curl -s http://localhost:9090/api/v1/targets
    - 指标总览 → `grafana/dashboards/motor-all-metrics.json`
    - KV 缓存 → `grafana/dashboards/motor-kv-cache.json`
    - 引擎性能剖析 → `grafana/dashboards/motor-vllm-profiling.json`
+   - 容量规划与 HPA → `grafana/dashboards/motor-capacity-planning.json`
 
    provisioner 每 30s 重新加载挂载目录，刷新页面即可看到生效（容器以只读挂载，必须写回文件才会持久化）。
 

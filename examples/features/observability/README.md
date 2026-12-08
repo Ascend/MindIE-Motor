@@ -255,7 +255,8 @@ Coordinator 含多个指标视图，Engine 数量取决于发现到的实例数�
 - 看板变量因看板而异：`cluster`（指标总览、引擎性能剖析）、`source`（KV 缓存、引擎性能剖析）、
   `role` / `pd_role` / `instance_id` 等；按各看板顶部变量栏选择，不要套用到所有看板。
 - 内置看板：`motor-all-metrics`（指标总览）、`motor-kv-cache`（KV 缓存）、
-  `motor-vllm-profiling`（引擎性能剖析，需 §1.3 开启 Profiling）。
+  `motor-vllm-profiling`（引擎性能剖析，需 §1.3 开启 Profiling）、
+  `motor-capacity-planning`（容量规划利用率 / 所需实例数 / PD 配比等 HPA 契约指标）。
 - 页面布局、数据源与新增指标方法见 [`stack/GRAFANA_GUIDE.md`](stack/GRAFANA_GUIDE.md)。
 
 也可在 Grafana **Explore** 中直接写 PromQL 验证，例如：
