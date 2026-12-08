@@ -834,7 +834,7 @@ RUN set -e && \
     ARCH_INCL="$(ls -d /usr/include/c++/${GCC_VER}/aarch64-*linux* 2>/dev/null | head -1 || true)" && \
     export CPLUS_INCLUDE_PATH="/usr/include/c++/${GCC_VER}${ARCH_INCL:+:${ARCH_INCL}}${CPLUS_INCLUDE_PATH:+:${CPLUS_INCLUDE_PATH}}" && \
     case "${SOC_VERSION:-}" in \
-        ascend950dt_9582) TORCH_DEVICE_BACKEND_AUTOLOAD=0 mfcli kernel install --soc-version A5 ;; \
+        Ascend950DT_9582) TORCH_DEVICE_BACKEND_AUTOLOAD=0 mfcli kernel install --soc-version A5 ;; \
         ascend910_9391) TORCH_DEVICE_BACKEND_AUTOLOAD=0 mfcli kernel install --soc-version A3 ;; \
         ascend910b1) TORCH_DEVICE_BACKEND_AUTOLOAD=0 mfcli kernel install --soc-version A2 ;; \
     esac && \
