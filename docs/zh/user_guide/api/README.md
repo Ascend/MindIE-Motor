@@ -37,7 +37,7 @@ MindIE Motor提供下列管理接口：
 
 - [启动探针接口](./management_interfaces.md#启动探针接口)：`/startup`
 - [存活探针接口](./management_interfaces.md#存活探针接口)：`/liveness`
-- [就绪探针接口](./management_interfaces.md#就绪探针接口)：`/readiness`
+- [就绪探针接口](./management_interfaces.md#就绪探针接口)：`/readiness`，供 ras_monitor 查询业务就绪状态。
 - [实例查询接口](./management_interfaces.md#实例查询接口)：`/instances`
 - [实例刷新接口](./management_interfaces.md#实例刷新接口)：`/instances/refresh`
 - [精度告警状态清理接口](./management_interfaces.md#精度告警状态清理接口)：`/precision/alarm_cleared`
@@ -72,7 +72,7 @@ MindIE Motor提供下列管理接口：
 MindIE Motor 的监控指标由 Coordinator 统一汇聚、聚合，通过 Coordinator Observability 端口对外提供。指标接口是**获取指标的唯一推荐途径**：
 
 - [指标查询接口](./metrics_interfaces.md#接口格式)：`/metrics`，支持聚合视图（`full`/`instance`/`role`/`dp`/`node`）与返回格式（Prometheus / OpenTelemetry）。
-- [实例查询接口](./management_interfaces.md#实例查询接口)：`/instances`，供 ras_monitor 或外部运维工具获取实例健康状态。
+- [实例查询接口](./management_interfaces.md#实例查询接口)：`/instances`，供运维工具查询实例健康状态。
 
 >[!NOTE] 说明
 >

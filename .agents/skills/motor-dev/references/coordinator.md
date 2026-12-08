@@ -608,13 +608,18 @@ unauthenticated so Kubernetes probes continue to work. Controller and standalone
 load the same secret from a mounted/local file. This authentication is independent from inference `api_key_config`
 and from `mgmt_tls_config`; use TLS as well when management traffic crosses an untrusted network.
 
-`GET /instances` is the external query for ras_monitor / customer tools. It is served on the Obs port
+`ras_monitor` reads the Boolean `ready` field from `GET /readiness` on the management port
+(`coordinator_api_mgmt_port`, default `1026`). It uses a 5-second HTTP connect and read timeout and waits up to
+10 seconds after each sample within the 300-second metrics window.
+The existing metrics and inference checks determine the recovery action.
+
+`GET /instances` provides instance status to external tools. It is served on the Obs port
 (`coordinator_obs_port`, default `1027`; Kubernetes NodePort `31017`) and obtains its authoritative snapshot from Mgmt
 through `GET_INSTANCE_STATUS`. The original Mgmt-port route (`coordinator_api_mgmt_port`, default `1026`) remains for
 internal compatibility; the Obs route applies the same management API-key check. Each item keeps Controller-pushed `status`,
 adds Coordinator pool membership (`available` / `unavailable` / `paused`; `unknown` when membership is missing), overlays the circuit-breaker snapshot
 (`state` / `trip_count` / `failure_count` / `current_timeout`), and derives `healthy` (`true` only when
-`pool=available`, `status=active`, and the breaker is `closed`).
+`pool=available`, `status=active`, the breaker is `closed`, and `recovery_paused` is false).
 
 ## Unified Profiling Trigger
 

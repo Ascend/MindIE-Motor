@@ -35,9 +35,10 @@ logging.basicConfig(
 )
 
 TEST_METRIC_NAME = "request_success_total"
-MGMT_API_KEY_HEADER = "X-Motor-Management-Key"
-INSTANCE_STATUS_POLL_INTERVAL = 10
-INSTANCE_STATUS_UNHEALTHY_THRESHOLD = 2
+READINESS_POLL_INTERVAL = 10
+# Match the Coordinator registration client's 5s liveness timeout for management probes.
+READINESS_REQUEST_TIMEOUT = 5.0
+DEFAULT_COORDINATOR_MGMT_PORT = 1026
 _DEPLOY_NOSTEP_SUPPORTED = None
 _DEPLOY_SKIP_CHECK_SUPPORTED = None
 
@@ -60,8 +61,8 @@ class CheckParams:
     coordinator_obs_port: str
     namespace: str
     coordinator_ip: str = ""
-    management_api_key: str = ""
     service_name: str = ""
+    coordinator_api_mgmt_port: str = str(DEFAULT_COORDINATOR_MGMT_PORT)
 
 
 def is_docker_only(params: CheckParams) -> bool:
@@ -298,24 +299,6 @@ def fetch_user_config(user_config_path: str) -> dict:
         return None
 
 
-def load_management_api_key(user_config: dict, user_config_path: str) -> str:
-    key_config = user_config.get("motor_coordinator_config", {}).get("mgmt_api_key_config", {})
-    if not key_config.get("enable_api_key", False):
-        return ""
-    key_file = key_config.get("api_key_file", "")
-    if not key_file:
-        logging.warning("Management API key authentication is enabled but api_key_file is empty")
-        return ""
-    if not os.path.isabs(key_file):
-        key_file = os.path.join(os.path.dirname(os.path.abspath(user_config_path)), key_file)
-    try:
-        with open(key_file, "r", encoding="utf-8") as file:
-            return file.read().strip()
-    except (OSError, UnicodeError) as e:
-        logging.warning("Failed to load management API key for Coordinator status query: %s", e)
-        return ""
-
-
 def check_service_status(http_pool_manager, params: CheckParams) -> bool:
     try:
         ip = resolve_coordinator_ip(params)
@@ -484,68 +467,56 @@ def get_metrics_values(http_pool_manager, params: CheckParams, *metric_names) ->
     return tuple(find_metric_value(metric_name) for metric_name in metric_names)
 
 
-def instances_are_all_unhealthy(payload) -> bool:
-    """Return True only for a non-empty, well-formed list whose healthy values are all false."""
-    if not isinstance(payload, dict):
-        return False
-    instances = payload.get("instances")
-    if not isinstance(instances, list) or not instances:
-        return False
-    for instance in instances:
-        if not isinstance(instance, dict) or not isinstance(instance.get("healthy"), bool):
-            return False
-        if instance["healthy"]:
-            return False
-    return True
-
-
-def query_all_instances_unhealthy(http_pool_manager, params: CheckParams) -> bool:
-    """Query the public Coordinator status endpoint once; failures never imply all-unhealthy."""
+def query_coordinator_ready(http_pool_manager: urllib3.PoolManager, params: CheckParams) -> bool | None:
+    """Return Coordinator's readiness decision, or None when the probe cannot determine it."""
     try:
         coordinator_ip = resolve_coordinator_ip(params)
         if not coordinator_ip:
-            return False
-        host_port = format_address(coordinator_ip, params.coordinator_obs_port)
+            logging.warning("Coordinator readiness query could not resolve a target IP")
+            return None
+        host_port = format_address(coordinator_ip, params.coordinator_api_mgmt_port)
         http_prefix = "https" if params.with_cert else "http"
-        headers = {}
-        if params.management_api_key:
-            headers[MGMT_API_KEY_HEADER] = params.management_api_key
         response = http_pool_manager.request(
             "GET",
-            f"{http_prefix}://{host_port}/instances",
-            headers=headers,
+            f"{http_prefix}://{host_port}/readiness",
+            timeout=READINESS_REQUEST_TIMEOUT,
+            redirect=False,
         )
-        if response.status >= 400:
-            logging.warning("Coordinator instance status query failed with HTTP %s", response.status)
-            return False
-        payload = json.loads(response.data.decode("utf-8"))
-    except Exception:
-        logging.warning("Failed to query or parse Coordinator instance status", exc_info=True)
-        return False
-    return instances_are_all_unhealthy(payload)
+        if response.status != 200:
+            logging.warning("Coordinator readiness query returned HTTP %s", response.status)
+            return None
+        payload = json.loads(response.data)
+    except (urllib3.exceptions.HTTPError, OSError, RuntimeError, ValueError) as exc:
+        logging.warning("Failed to query or parse Coordinator readiness: %s", exc)
+        return None
+
+    ready = payload.get("ready") if isinstance(payload, dict) else None
+    if not isinstance(ready, bool):
+        logging.warning("Coordinator readiness response is missing a boolean ready field")
+        return None
+    return ready
 
 
-def wait_for_all_instances_unhealthy(
-    http_pool_manager,
+def monitor_coordinator_readiness(
+    http_pool_manager: urllib3.PoolManager,
     params: CheckParams,
     duration_seconds: int,
-    poll_interval_seconds: int = INSTANCE_STATUS_POLL_INTERVAL,
-    required_consecutive_results: int = INSTANCE_STATUS_UNHEALTHY_THRESHOLD,
-) -> bool:
-    """Require consecutive all-unhealthy results before reporting an instance failure."""
+) -> None:
+    """Report readiness during the metrics sampling window."""
     deadline = time.monotonic() + duration_seconds
-    consecutive_unhealthy_results = 0
+    status_by_ready = {True: "available", False: "unavailable", None: "unknown"}
+    previous_status = None
     while True:
-        if query_all_instances_unhealthy(http_pool_manager, params):
-            consecutive_unhealthy_results += 1
-            if consecutive_unhealthy_results >= required_consecutive_results:
-                return True
-        else:
-            consecutive_unhealthy_results = 0
+        ready = query_coordinator_ready(http_pool_manager, params)
+        status = status_by_ready[ready]
+        if status != previous_status:
+            level = logging.INFO if ready is True else logging.WARNING
+            logging.log(level, "Coordinator readiness reports service status: %s", status)
+            previous_status = status
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return False
-        time.sleep(min(poll_interval_seconds, remaining))
+            return
+        time.sleep(min(READINESS_POLL_INTERVAL, remaining))
 
 
 def restart_service(namespace: str, boot_args, service_name: str = "") -> str:
@@ -649,15 +620,11 @@ def main():
     user_config = fetch_user_config(user_config_path)
     model_name = resolve_model_name(user_config)
 
-    try:
-        coordinator_api_config = user_config["motor_coordinator_config"]["api_config"]
-        obs_port = coordinator_api_config["coordinator_obs_port"]
-        infer_port = coordinator_api_config["coordinator_api_infer_port"]
-    except Exception:
-        obs_port = 1027
-        infer_port = 1025
-
-    management_api_key = load_management_api_key(user_config, user_config_path)
+    coordinator_config = user_config.get("motor_coordinator_config") or {}
+    coordinator_api_config = coordinator_config.get("api_config") or {}
+    obs_port = coordinator_api_config.get("coordinator_obs_port", 1027)
+    infer_port = coordinator_api_config.get("coordinator_api_infer_port", 1025)
+    mgmt_port = coordinator_api_config.get("coordinator_api_mgmt_port", DEFAULT_COORDINATOR_MGMT_PORT)
 
     params = CheckParams(
         with_cert=(cert_context is not None),
@@ -667,7 +634,7 @@ def main():
         coordinator_obs_port=str(obs_port),
         namespace=user_config["motor_deploy_config"]["job_id"],
         coordinator_ip=coordinator_ip,
-        management_api_key=management_api_key,
+        coordinator_api_mgmt_port=str(mgmt_port),
     )
     docker_only = is_docker_only(params)
 
@@ -712,7 +679,7 @@ def main():
         f"Starting monitoring service with {where}, "
         f"model_name: {params.model_name}, coordinator_port: "
         f"{params.coordinator_port}, coordinator_obs_port: "
-        f"{params.coordinator_obs_port}"
+        f"{params.coordinator_obs_port}, coordinator_api_mgmt_port: {params.coordinator_api_mgmt_port}"
     )
 
     restart_hint = "" if docker_only else ", restart service!"
@@ -733,10 +700,7 @@ def main():
                 http_pool_manager, params, "request_success_total", "request_failed_total", "num_requests_running"
             )
 
-            if wait_for_all_instances_unhealthy(http_pool_manager, params, probe_interval):
-                observation = "All Coordinator instances are unhealthy"
-                logging.error(f"{observation}{restart_hint}")
-                break
+            monitor_coordinator_readiness(http_pool_manager, params, probe_interval)
 
             logging.info("Start to examine service status...")
             # Check if metrics are available by trying to get one metric value

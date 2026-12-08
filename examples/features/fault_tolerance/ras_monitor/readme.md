@@ -2,7 +2,7 @@
 
 ## 概述
 
-出于PD实例可靠性增强的目的，**MindIE Motor** 提供一个参考脚本 **ras_monitor** 进行大EP服务的健康状态监控和快速重启，**ras_monitor** 启动后，当软件故障发生导致服务不可用时，该脚本20分钟左右可检测到并启动自动重拉。本文档提供快速部署 **ras_monitor** 的完整配置部署示例。
+**MindIE Motor** 提供参考脚本 **ras_monitor**，用于监控大 EP 服务的健康状态。脚本根据指标结果发起推理拨测，持续拨测失败达到重试上限后启动故障处理。本文档提供 **ras_monitor** 的部署示例。
 
 适用范围说明：
 
@@ -76,14 +76,17 @@ RBG 整组重新部署应先通过 TUI 删除，或执行
 
 3、首次拉起服务时如果出现 NodePort 端口冲突，ras_monitor 在后台静默运行，重拉时会直接卡死或挂掉，无法拉起服务。请手动修改 `user_config.json` 里 `motor_deploy_config` 的 `coordinator_infer_node_port`、`coordinator_obs_node_port`、`controller_observability_node_port`，改成集群中未被占用的端口（范围 `30000-32767`）后再部署。
 
-### 实例状态故障判定
+### 服务就绪状态监测
 
-ras_monitor 通过 Coordinator Observability 端口的 `GET /instances` 查询实例状态。容器内或
-Docker-only 部署使用 `coordinator_obs_port`（默认 `1027`）；Kubernetes 集群外的自研工具使用
-`mindie-motor-coordinator-obs` 的 NodePort（默认 `31017`）。启用 `mgmt_api_key_config` 时，
-ras_monitor 会从 `api_key_file` 读取密钥并携带 `X-Motor-Management-Key` 请求头。
+`ras_monitor` 在指标观测窗口（默认 300 秒）内调用 Coordinator 管理端口的 `GET /readiness`。
+HTTP 连接和读取超时为 5 秒，在窗口内每次探测结束后最多等待 10 秒。端口取自
+`motor_coordinator_config.api_config.coordinator_api_mgmt_port`，默认 `1026`。
+运行脚本的节点需能访问该端口。Kubernetes 部署通过集群内网络访问管理端口，Docker-only 部署通过可信管理网络访问。
+探测复用脚本现有的 HTTP 或 HTTPS 连接，`/readiness` 无需管理 API Key。
 
-查询结果包含至少一个实例，且所有实例的 `healthy` 均严格为 `false` 时，ras_monitor 会间隔一个
-轮询周期（默认 10 秒）再次确认。只有连续两次查询结果均为全部不健康，才进入既有故障处理流程：
-Kubernetes 部署执行服务重拉，Docker-only 部署记录故障后退出。任意一次查询出现健康实例、空实例
-列表、请求失败、响应格式错误或缺少 `healthy` 字段，都会中断连续计数，不会按“全部不健康”处理。
+脚本根据 HTTP 200 响应正文的布尔字段 `ready` 直接判定当次状态。`true` 表示服务可用，
+`false` 表示服务未就绪。请求失败、非 200 响应或字段格式异常时记录状态未知。
+
+就绪探测用于报告业务状态。观测窗口结束后，脚本按指标结果执行推理拨测和故障处理。如果成功和失败计数均无增量，
+且指标显示仍有运行中的请求，脚本继续观测。持续拨测失败达到重试上限时，Kubernetes 部署重拉服务，
+Docker-only 部署记录故障后退出。
