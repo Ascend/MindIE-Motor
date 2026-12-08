@@ -580,57 +580,70 @@ MindIE Motor依赖Kubernetes提供的容器编排能力，包括Pod部署、服�
    ```
     <!-- end id3 -->
 
-## Deployer依赖检测和安装
+## 部署脚本 Python 依赖检测和安装
 
-Deployer 的额外 Python 依赖仅需要在 Kubernetes 集群的 Master 节点安装，Worker 节点无需执行本章节操作。
+以下 Python 依赖仅需在 Kubernetes 集群的 Master 节点安装，Worker 节点无需执行本章节操作。
 
-### 检查 Python 和 pip
+1. 检查 Python 和 pip。
 
-依赖检测和安装必须使用后续运行 Deployer 的同一个 Python 环境。在 Master 节点执行：
+    检测依赖、安装依赖和执行部署命令必须在同一个 Python 环境中进行。请执行以下命令：
 
-```bash
-PYTHON_BIN=$(command -v python3)
-echo "$PYTHON_BIN"
-"$PYTHON_BIN" --version
-"$PYTHON_BIN" -m pip --version
-```
+    ```bash
+    PYTHON_BIN=$(command -v python3)
+    echo "$PYTHON_BIN"
+    "$PYTHON_BIN" --version
+    "$PYTHON_BIN" -m pip --version
+    ```
 
-如果 Deployer 在 venv 中运行，请先进入对应 venv 再执行上述命令，或显式设置 `PYTHON_BIN` 为该 venv 的 Python 路径。
+    如果在 venv 中执行部署命令，请先进入对应 venv 再执行上述命令，或显式设置 `PYTHON_BIN` 为该 venv 的 Python 路径。
 
-### 检测 PyYAML
+2. 准备依赖清单。
 
-```bash
-"$PYTHON_BIN" -c 'import yaml; from importlib.metadata import version; print(version("PyYAML"))'
-```
+    请打开 [requirements.txt](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/requirements.txt)，下载原始文件，或将原始内容复制到 `requirements.txt` 文件中。
 
-如果命令成功且输出版本不低于 `6.0.2`，无需继续安装。命令失败或版本低于 `6.0.2` 时执行下一步。
+3. 检测依赖。
 
-### 通过 pip 源安装 PyYAML
+    请在 `requirements.txt` 所在目录执行以下检测和安装命令。
 
-配置可用的 Python 包源。以下以 Huawei Cloud PyPI 镜像为例：
+    ```bash
+    "$PYTHON_BIN" -m pip install \
+      --dry-run \
+      --no-index \
+      -r requirements.txt
+    ```
 
-```bash
-PIP_INDEX_URL=${PIP_INDEX_URL:-https://repo.huaweicloud.com/repository/pypi/simple}
+    该命令不会安装或修改任何依赖。`requirements.txt` 中的依赖均已安装且满足版本约束时，命令执行成功；存在缺失或不满足约束的依赖时，命令失败，执行下一步安装。
 
-"$PYTHON_BIN" -m pip install \
-  --disable-pip-version-check \
-  --index-url "$PIP_INDEX_URL" \
-  "PyYAML>=6.0.2"
-```
+4. 通过 pip 源安装依赖。
 
-该命令不会在已满足 `>=6.0.2` 时升级 PyYAML；仅在缺失或版本不满足约束时安装。
+    配置可用的 Python 包源。以下以 Huawei Cloud PyPI 镜像为例：
 
-### 验证 PyYAML
+    ```bash
+    PIP_INDEX_URL=${PIP_INDEX_URL:-https://repo.huaweicloud.com/repository/pypi/simple}
 
-```bash
-"$PYTHON_BIN" - <<'PY'
-from importlib.metadata import version
-import yaml
+    "$PYTHON_BIN" -m pip install \
+      --disable-pip-version-check \
+      --index-url "$PIP_INDEX_URL" \
+      -r requirements.txt
+    ```
 
-data = yaml.safe_load("a: 1\n")
-assert yaml.safe_load(yaml.safe_dump(data)) == data
-print("PyYAML", version("PyYAML"), "ready")
-PY
-```
+    该命令仅补齐缺失或不满足约束的依赖，已满足约束的依赖保持不变。执行安装前，应确保上述包源可访问；如果部署环境无法直接访问公网，请使用可访问的内部 Python 包源。
 
-如果系统 Python 不允许直接安装软件包，请使用 venv，并确保后续 Deployer 命令也使用该 venv 的 Python。
+5. 验证依赖。
+
+    ```bash
+    "$PYTHON_BIN" - <<'PY'
+    from importlib.metadata import version
+    import httpx
+    import tqdm
+    import yaml
+
+    data = yaml.safe_load("a: 1\n")
+    assert yaml.safe_load(yaml.safe_dump(data)) == data
+    print("httpx", version("httpx"), "ready")
+    print("PyYAML", version("PyYAML"), "ready")
+    print("tqdm", version("tqdm"), "ready")
+    PY
+    ```
+
+    如果系统 Python 不允许直接安装软件包，请使用 venv，并确保后续的部署命令也使用该 venv 的 Python。
