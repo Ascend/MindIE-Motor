@@ -121,6 +121,28 @@ def test_conductor_service_and_startup_use_configured_port_and_identity(config, 
     assert conductor_env["KV_CONDUCTOR_IDENTITY_MODE"] == expected_mode
 
 
+@pytest.mark.parametrize("pool_config", [None, {}, {"backend": "mooncake", "master_server_address": "etcd://kv:2379"}])
+def test_conductor_without_central_kv_address_keeps_pool_disabled(config, facts, pool_config):
+    """HBM affinity must not require a central pool or create an unused KV Store Service."""
+    if pool_config is not None:
+        config[C.KV_CACHE_STORE_CONFIG] = pool_config
+    config[C.KV_CONDUCTOR_CONFIG] = {C.KV_CONDUCTOR_PORT: 14444}
+    bundle = render.generate_rbg_resources(config, {}, facts=facts)
+    roles = {role["name"]: role for role in bundle["rbg"]["spec"]["roles"]}
+    assert roles[C.ROLE_KV_STORE]["replicas"] == 0
+    assert roles[C.ROLE_KV_CONDUCTOR]["replicas"] == 1
+    service_roles = {s["metadata"]["labels"][C.RBG_ROLE_LABEL] for s in bundle["services"]}
+    assert C.ROLE_KV_STORE not in service_roles
+    assert C.ROLE_KV_CONDUCTOR in service_roles
+    env = {e["name"]: e.get("value") for e in pod_template(roles[C.ROLE_KV_CONDUCTOR])["spec"]["containers"][0]["env"]}
+    assert env[C.ENV_KVS_MASTER_SERVICE] == ""
+    assert env[C.ENV_KV_CONDUCTOR_PORT] == "14444"
+    coordinator_env = {
+        e["name"]: e.get("value") for e in pod_template(roles[C.COORDINATOR])["spec"]["containers"][0]["env"]
+    }
+    assert coordinator_env[C.ENV_KV_CONDUCTOR_SERVICE]
+
+
 def test_conductor_startup_rejects_invalid_or_overridden_identity_mode(config):
     config[C.KV_CONDUCTOR_CONFIG] = {C.KV_CONDUCTOR_PORT: 14444, "identity_mode": "invalid"}
     context = render.deployment_settings(config)
@@ -343,6 +365,7 @@ def test_plain_and_ha_external_kv_never_deploy_local_master(config, facts, tmp_p
 @pytest.mark.parametrize("backend", ["mooncake", "memcache"])
 @pytest.mark.parametrize("reusable", [False, True])
 def test_target_kv_lookup_controls_local_resources_and_engine_address(config, facts, backend, reusable):
+    config[C.KV_CONDUCTOR_CONFIG] = {C.KV_CONDUCTOR_PORT: 14444}
     config["kv_cache_store_config"] = {"backend": backend, "target_job_id": "other-motor"}
     if backend == "mooncake":
         config["kv_cache_store_config"].update(eviction_high_watermark_ratio=0.95, eviction_ratio=0.05)
@@ -360,7 +383,7 @@ def test_target_kv_lookup_controls_local_resources_and_engine_address(config, fa
     assert (roles["kv-store"]["replicas"] > 0) is not reusable
     assert len(services) == (0 if reusable else 1)
     address = external if reusable else (f"{services[0]['metadata']['name']}.test-motor.svc.cluster.local")
-    for name in ("prefill", "decode"):
+    for name in ("prefill", "decode", C.ROLE_KV_CONDUCTOR):
         env = {e["name"]: e.get("value") for e in pod_template(roles[name])["spec"]["containers"][0]["env"]}
         assert env[C.ENV_KVS_MASTER_SERVICE] == address
     assert (config, facts) == before
