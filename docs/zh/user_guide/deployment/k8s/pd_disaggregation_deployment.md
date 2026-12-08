@@ -225,10 +225,8 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
    启用推理 TLS 时，请按[HTTPS 验证方式](README.md#verify-inference-tls)使用 HTTPS 地址和 `curl --cacert`。以下 HTTP 示例适用于推理 TLS 关闭的隔离测试环境。
 
    ```bash
-   # 将 <coordinator_node_ip> 替换为 Coordinator 所在节点的 IP 地址，可在部署日志末尾的“节点 IP”字段中查看。
-   # 将 <served_model_name> 替换为 user_config.json 中 served_model_name 字段的值。
-   # 推理服务的默认 NodePort 为 31015。如果部署时在端口冲突提示后输入了 y，请将 31015 替换为部署日志末尾显示的 Coordinator 推理端口。
-   curl -X POST "http://<coordinator_node_ip>:31015/v1/chat/completions" \
+   # 替换占位符：<master_node_ip>为master节点IP，<served_model_name>为user_config.json中served_model_name字段值
+   curl -X POST http://<master_node_ip>:31015/v1/chat/completions \
      -H "Content-Type: application/json" \
      -d '{
        "model": "<served_model_name>",

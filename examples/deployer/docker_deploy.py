@@ -17,7 +17,6 @@ import re
 import shlex
 import stat
 import sys
-from itertools import chain
 from collections.abc import Callable
 from datetime import datetime, timezone
 
@@ -36,7 +35,6 @@ from lib.container_ipc import host_ipc_enabled
 from lib.log_mount import common_log_root, DEFAULT_LOG_ROOT
 from lib.docker_commands import emit as emit_commands
 from lib.port_conflict import offer_engine_port_remap
-from lib.inference_endpoint import confirm_inference_port
 
 
 # Set on containers created by the host deploy path. In-container --start manages
@@ -177,50 +175,14 @@ def _ports_to_check(
             ports.append(("kv-conductor", params.kv_conductor_port))
         if identity.role == D.ROLE_RENDER and params.render_enabled:
             ports.append(("render", params.render_port))
-    return ports
-
-
-def _select_infer_port(config: dict, configured: int, reserved: set[int], args) -> int | None:
-    if not 1 <= configured <= 65535:
-        logger.error("Coordinator 推理端口必须在 1 到 65535 之间：%s", configured)
-        return None
-    workers = (config.get(C.MOTOR_COORDINATOR_CONFIG) or {}).get("inference_workers_config") or {}
-    base = int(workers.get("worker_metaserver_base_port", 12000))
-    count = int(workers.get("num_workers", 4))
-    worker_ports = range(base, base + count) if base > 0 else ()
-
-    def available(port):
-        return port not in reserved and port not in worker_ports and not D.port_in_use(port)
-
-    # One-click startup runs preflight again inside the host-network container.
-    # A confirmed port must survive both checks, even if the original port becomes free.
-    inherited = os.environ.get("MOTOR_CONFIRMED_INFER_PORT") if getattr(args, "start", False) else None
-    if inherited is not None:
-        if not re.fullmatch(r"[0-9]{1,5}", inherited) or not 1 <= int(inherited) <= 65535:
-            logger.error("MOTOR_CONFIRMED_INFER_PORT 必须是 1 到 65535 之间的整数。")
-            return None
-        port = int(inherited)
-        if not available(port):
-            logger.error("已确认的 Coordinator 推理端口 %s 已被占用，请重新部署。", port)
-            return None
-        return port
-    if available(configured):
-        return configured
-
-    candidates = chain(range(configured + 1, 65536), range(1024, configured))
-    candidate = next((p for p in candidates if available(p)), None)
-    if candidate is None:
-        logger.error("Coordinator 推理端口 %s 已被占用，未找到可用端口。", configured)
-        return None
-    try:
-        confirm_inference_port(configured, candidate)
-    except RuntimeError as exc:
-        logger.error("%s", exc)
-        return None
-    if D.port_in_use(candidate):
-        logger.error("已确认的 Coordinator 推理端口 %s 已被占用，请重新部署。", candidate)
-        return None
-    return candidate
+    seen: set[int] = set()
+    unique = []
+    for label, port in ports:
+        if port in seen:
+            continue
+        seen.add(port)
+        unique.append((label, port))
+    return unique
 
 
 def preflight(
@@ -281,28 +243,10 @@ def preflight(
             D.apply_engine_port_overrides(config_for_ports, identity.role, engine_ports)
 
     if check_ports:
-        # The single-container planner can resolve conflicts for internal services.
+        # Single-container picks a free port in the container, before any child
+        # binds. Failing here would stop that pass from running.
         defer_conflicts = identity is None and params.deploy_mode == C.DEPLOY_MODE_SINGLE_CONTAINER
-        ports = _ports_to_check(config_for_ports, params, identity, in_place=in_place)
-        for label, port in ports:
-            if label == "infer":
-                reserved = {p for name, p in ports if name != "infer"}
-                if identity is not None:
-                    # Host one-click creates the sidecars locally. A manual
-                    # --start can instead point to sidecars on another node.
-                    local_ips = {"127.0.0.1", identity.pod_ip}
-                    on_host = not getattr(args, "start", False)
-                    if params.render_enabled and (on_host or getattr(args, "render_ip", None) in local_ips):
-                        reserved.add(params.render_port)
-                    if params.kv_conductor_enabled and (on_host or identity.kv_conductor_ip in local_ips):
-                        reserved.add(params.kv_conductor_port)
-                selected = _select_infer_port(config_for_ports, port, reserved, args)
-                if selected is None:
-                    return False
-                params.infer_container_port = selected
-                if selected != port and args is not None:
-                    args.confirmed_infer_port = selected
-                continue
+        for label, port in _ports_to_check(config_for_ports, params, identity, in_place=in_place):
             if not D.port_in_use(port):
                 continue
             holder = D.describe_port_holder(port)
@@ -412,7 +356,6 @@ def _prepare_and_render(args, deployer_dir: str):
             role=identity.role if identity else None,
             engine_ports=engine_ports,
             render_host=render_host,
-            infer_port=getattr(args, "confirmed_infer_port", None),
             container_name=_container_name_from_args_or_env(args),
             discovery_config=user_config[C.MOTOR_DEPLOY_CONFIG].get("service_discovery_config"),
         )
@@ -747,11 +690,6 @@ def _print_in_place_banner(
     workspace: str, identity: D.DockerRuntimeIdentity | None, params: D.DockerDeployParams
 ) -> None:
     print(f"工作目录：{workspace}", flush=True)
-    if identity is None or identity.role in ("coordinator", D.ROLE_COORDINATOR_CONTROLLER):
-        print(
-            f"Coordinator 推理端口默认为 {D.DEFAULT_COORD_INFER_PORT}，本次使用 {params.infer_container_port}。",
-            flush=True,
-        )
     if identity is None:
         print("正在本环境拉起服务", flush=True)
         return
@@ -1309,10 +1247,7 @@ def build_in_place_inner_command(args, deployer_dir: str) -> str:
         value = getattr(args, attr, None)
         if value is not None:
             argv += [flag, str(value)]
-    command = " ".join(shlex.quote(part) for part in argv)
-    if getattr(args, "confirmed_infer_port", None) is not None:
-        command = f"MOTOR_CONFIRMED_INFER_PORT={int(args.confirmed_infer_port)} " + command
-    return command
+    return " ".join(shlex.quote(part) for part in argv)
 
 
 _IMAGE_BASH = C.ENTER_DOCKER_RUN_IMAGE_BASH

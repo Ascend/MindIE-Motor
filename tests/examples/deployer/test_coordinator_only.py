@@ -10,15 +10,10 @@
 
 """Tests for coordinator-only.sh config rendering, endpoint expansion and PD registration retry."""
 
-import ast
-import errno
 import json
 import os
-import runpy
 import shutil
-import socket
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -36,112 +31,6 @@ def _script_function(name: str) -> str:
     start = next(i for i, line in enumerate(lines) if line.startswith(f"{name}()"))
     end = next(i for i in range(start + 1, len(lines)) if lines[i].rstrip() == "}")
     return "".join(lines[start : end + 1])
-
-
-def _embedded_python(assignment):
-    script = SCRIPT.read_text(encoding="utf-8")
-    return script.split(f"{assignment}=$(python3", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-
-
-@pytest.mark.parametrize("location", ["checkout", "wheel", "missing"])
-def test_find_infer_listener_for_copied_script(tmp_path, location):
-    checkout = tmp_path / "deployer"
-    installed = tmp_path / "venv" / "bin"
-    local_helper = checkout / "lib" / "motor_infer_listener.py"
-    wheel_helper = installed / local_helper.name
-    installed.mkdir(parents=True)
-    local_helper.parent.mkdir(parents=True)
-    if location != "missing":
-        wheel_helper.touch()
-    if location == "checkout":
-        local_helper.touch()
-    program = (
-        _script_function("find_infer_listener")
-        + """
-SCRIPT_DIR=$1
-scripts_dir_for_test=$2
-python3() { printf '%s\n' "$scripts_dir_for_test"; }
-PATH=
-find_infer_listener
-"""
-    )
-    result = subprocess.run(
-        ["bash", "-c", program, "_", checkout.as_posix(), installed.as_posix()],
-        cwd=tmp_path,
-        capture_output=True,
-        encoding="utf-8",
-        check=False,
-    )
-    if location == "missing":
-        assert result.returncode != 0
-        assert not result.stdout.strip()
-    else:
-        assert result.returncode == 0
-        assert result.stdout.strip() == (local_helper if location == "checkout" else wheel_helper).as_posix()
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux bind semantics")
-def test_conflict_probe_matches_coordinator_address_family(monkeypatch, tmp_path):
-    from motor.common.utils.net import detect_family
-
-    block = ast.parse(_embedded_python("CONFIG_VALUES"))
-    block.body = [node for node in block.body if isinstance(node, ast.FunctionDef) and node.name == "can_bind"]
-    namespace = {"hosts": {"localhost"}, "socket": socket, "errno": errno, "detect_family": detect_family}
-    probe = tmp_path / "can_bind.py"
-    probe.write_text(ast.unparse(block), encoding="utf-8")
-    can_bind = runpy.run_path(str(probe), init_globals=namespace)["can_bind"]
-    # A resolver may prefer IPv6, while Motor deliberately binds hostnames with AF_INET.
-    original_resolver = socket.getaddrinfo
-    monkeypatch.setattr(socket, "getaddrinfo", lambda name, port, **kwargs: original_resolver("::1", port, **kwargs))
-    with socket.socket(socket.AF_INET) as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        assert not can_bind(listener.getsockname()[1])
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux /proc and SO_REUSEPORT")
-@pytest.mark.parametrize("mapped", [False, True], ids=["ipv4", "mapped-ipv6"])
-@pytest.mark.parametrize("foreign", [False, True], ids=["retry-transient-refusal", "foreign-listener"])
-def test_discovered_endpoint_belongs_to_coordinator(mapped, foreign, monkeypatch):
-    from lib.motor_infer_listener import wait_for_listener
-
-    if mapped and not socket.has_dualstack_ipv6():
-        pytest.skip("IPv4-mapped IPv6 listener unavailable")
-    real_connect = socket.create_connection
-    attempts = []
-
-    def connect(address, **kwargs):
-        attempts.append(address)
-        if len(attempts) == 1:
-            raise ConnectionRefusedError
-        return real_connect(address, **kwargs)
-
-    monkeypatch.setattr(socket, "create_connection", connect)
-    with socket.socket(socket.AF_INET6 if mapped else socket.AF_INET) as owner, socket.socket() as other:
-        owner.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-        if mapped:
-            owner.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        owner.bind(("::ffff:127.0.0.1" if mapped else "127.0.0.1", 0))
-        port = owner.getsockname()[1]
-        owner.listen()
-        with subprocess.Popen(
-            [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE, pass_fds=(owner.fileno(),)
-        ) as child:
-            try:
-                owner.close()
-                if foreign:
-                    other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-                    other.bind(("127.0.0.1", port))
-                    other.listen()
-                result = wait_for_listener(child.pid, None, port, 0.1 if foreign else 3)
-            finally:
-                child.communicate(timeout=5)
-    if foreign:
-        assert result is None
-        assert not attempts
-    else:
-        assert result == "127.0.0.1"
-        assert attempts == [("127.0.0.1", port)] * 2
 
 
 def test_render_text_replaces_placeholders_and_keeps_json_numbers():
