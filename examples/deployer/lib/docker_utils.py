@@ -20,9 +20,11 @@ import logging
 import math
 import os
 import re
+import shlex
 import socket
 import subprocess
 import threading
+from pathlib import Path
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
@@ -1540,6 +1542,7 @@ def prepare_configmap(
     role: str | None = None,
     engine_ports: EnginePortOverrides | None = None,
     render_host: str | None = None,
+    infer_port: int | None = None,
     container_name: str = "",
     discovery_config: dict | None = None,
 ) -> None:
@@ -1557,6 +1560,11 @@ def prepare_configmap(
         if not isinstance(copied, dict):
             return
         changed = apply_docker_controller_port_defaults(copied)
+        if infer_port is not None:
+            copied.setdefault(C.MOTOR_COORDINATOR_CONFIG, {}).setdefault("api_config", {})[_COORD_INFER_PORT] = (
+                infer_port
+            )
+            changed = True
         if render_host:
             apply_render_endpoint_host(copied, render_host)
             changed = True
@@ -1748,6 +1756,10 @@ def render_start_motor_sh(
         f'export CONFIG_PATH="{config_path}"',
         f"export ROLE={role}",
     ]
+    if role in (C.ROLE_SINGLE_CONTAINER, "coordinator", ROLE_COORDINATOR_CONTROLLER):
+        lines.append(f"export MOTOR_DOCKER_INFER_PORT={params.infer_container_port}")
+        probe = Path(__file__).resolve().with_name("motor_infer_listener.py")
+        lines.append(f"export MOTOR_DOCKER_INFER_PROBE={shlex.quote(str(probe))}")
     if identity is not None:
         lines.extend(
             [

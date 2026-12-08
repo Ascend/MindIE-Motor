@@ -10,10 +10,9 @@
 
 """Deploy-time K8s NodePort conflict detection and yaml rewrite.
 
-Checks cluster-wide nodePort occupancy before kubectl apply. On conflict,
-prompts per port (y=auto-assign, <port>=use that port, N=keep conflicting
-port like deploy without remap). Rewrites only accepted remaps in generated
-yaml. Does not touch Pod-internal ports (1025/1027/...).
+Checks cluster-wide nodePort occupancy before kubectl apply. An inference
+port conflict requires confirmation of a specific replacement before submit.
+Only generated Service NodePorts are rewritten.
 """
 
 from __future__ import annotations
@@ -29,6 +28,7 @@ from dataclasses import dataclass
 import yaml
 
 import lib.constant as C
+from lib.inference_endpoint import confirm_inference_port
 from lib.utils import is_observability_service_name, load_yaml, logger, write_yaml
 
 _KUBECTL = "kubectl"
@@ -52,7 +52,7 @@ def set_conflict_prompt_reader(reader: Callable[[str], str | None] | None) -> No
     """Install (or clear with ``None``) the reader used for conflict answers.
 
     ``reader`` receives the prompt text and returns the raw answer, or ``None``
-    when the user cancels; cancelling keeps the conflicting port (same as ``N``).
+    when the user cancels (same as ``N``).
     Exceptions raised by the reader propagate, so a UI can abort the deploy the
     same way Ctrl-C aborts the CLI (the TUI does this).
     """
@@ -72,6 +72,7 @@ class PlannedNodePort:
     # differs from the name declared in yaml (see _is_self_owned).
     infer_set_name: str | None = None
     role_name: str | None = None
+    protocol: str = "TCP"
 
 
 @dataclass(frozen=True)
@@ -79,11 +80,13 @@ class ClusterNodePort:
     port: int
     namespace: str
     service_name: str
+    health_check: bool = False
+    service_ports: frozenset[tuple[int, str]] = frozenset()
 
 
-def _purpose_for(service_name: str, container_port: int | None) -> str:
+def _purpose_for(service_name: str, container_port: int | None, protocol: str = "TCP") -> str:
     name = str(service_name or "").lower()
-    if "infer" in name or container_port == _CONTAINER_PORT_COORD_INFER:
+    if protocol == "TCP" and container_port == _CONTAINER_PORT_COORD_INFER:
         return "Coordinator infer"
     obs_name = is_observability_service_name(name)
     if "controller" in name and obs_name:
@@ -150,10 +153,11 @@ def _planned_from_service_spec(
                 yaml_path=yaml_path,
                 service_name=svc_name,
                 service_namespace=svc_ns,
-                purpose=_purpose_for(svc_name, container_port_i),
+                purpose=_purpose_for(svc_name, container_port_i, port_entry.get("protocol", "TCP")),
                 container_port=container_port_i,
                 infer_set_name=infer_set_name,
                 role_name=role_name,
+                protocol=port_entry.get("protocol", "TCP"),
             )
         )
     return planned
@@ -213,6 +217,7 @@ def _collect_from_infer_service_set(doc: dict, yaml_path: str) -> list[PlannedNo
                             container_port=container_port_i,
                             infer_set_name=infer_set_name,
                             role_name=role_name,
+                            protocol=port_entry.get("protocol", "TCP"),
                         )
                     )
                 continue
@@ -320,7 +325,9 @@ def collect_cluster_nodeports() -> dict[int, ClusterNodePort]:
         meta = item.get("metadata") or {}
         ns = meta.get("namespace") or ""
         name = meta.get("name") or ""
-        for port_entry in (item.get("spec") or {}).get("ports") or []:
+        spec = item.get("spec") or {}
+        bindings = {}
+        for port_entry in spec.get("ports") or []:
             if not isinstance(port_entry, dict):
                 continue
             node_port = port_entry.get("nodePort")
@@ -330,7 +337,12 @@ def collect_cluster_nodeports() -> dict[int, ClusterNodePort]:
                 port = int(node_port)
             except (TypeError, ValueError):
                 continue
-            used[port] = ClusterNodePort(port=port, namespace=ns, service_name=name)
+            bindings.setdefault(port, set()).add((port_entry.get("port"), port_entry.get("protocol", "TCP")))
+        for port, service_ports in bindings.items():
+            used[port] = ClusterNodePort(port, ns, name, service_ports=frozenset(service_ports))
+        health_port = spec.get("healthCheckNodePort")
+        if health_port:
+            used[health_port] = ClusterNodePort(health_port, ns, name, health_check=True)
     return used
 
 
@@ -346,10 +358,31 @@ def _matches_crd_service_name(planned: PlannedNodePort, owner_name: str) -> bool
     return re.match(pattern, owner_name, re.IGNORECASE) is not None
 
 
+def rendered_inference_nodeport(yaml_path: str, service_name: str) -> int | None:
+    """Read the fixed NodePort from the submitted manifest, including accepted remaps."""
+    matches = [
+        item
+        for item in collect_planned_nodeports([yaml_path])
+        if item.service_name == service_name or _matches_crd_service_name(item, service_name)
+    ]
+    return next(
+        (
+            item.port
+            for item in matches
+            if item.container_port == C.COORDINATOR_INFER_SERVICE_PORT and item.protocol == "TCP"
+        ),
+        None,
+    )
+
+
 def _is_self_owned(planned: PlannedNodePort, owner: ClusterNodePort, job_id: str) -> bool:
-    """Treat same job namespace + same service as our own (re-deploy / scaling)."""
+    """Reuse an existing NodePort only for the matching Service port and protocol."""
     planned_ns = planned.service_namespace or job_id
-    if owner.namespace != planned_ns:
+    if (
+        owner.health_check
+        or owner.namespace != planned_ns
+        or (planned.container_port, planned.protocol) not in owner.service_ports
+    ):
         return False
     if owner.service_name == planned.service_name:
         return True
@@ -361,19 +394,25 @@ def find_conflicts(
     cluster: dict[int, ClusterNodePort],
     job_id: str,
 ) -> list[tuple[PlannedNodePort, ClusterNodePort]]:
-    conflicts: list[tuple[PlannedNodePort, ClusterNodePort]] = []
-    seen_ports: set[int] = set()
+    conflicts: dict[int, tuple[PlannedNodePort, ClusterNodePort]] = {}
     for item in planned:
         owner = cluster.get(item.port)
         if owner is None:
             continue
         if _is_self_owned(item, owner, job_id):
             continue
-        if item.port in seen_ports:
-            continue
-        seen_ports.add(item.port)
-        conflicts.append((item, owner))
-    return conflicts
+        # A single Service can share its NodePort across protocols. If TCP serves
+        # inference, moving that allocation always requires the inference prompt.
+        if item.port not in conflicts or item.purpose == "Coordinator infer":
+            conflicts[item.port] = (item, owner)
+    # Remapping also moves the inference listener when only a companion
+    # protocol conflicts. Always ask for explicit approval in that case.
+    for item in planned:
+        if item.port in conflicts and item.purpose == "Coordinator infer":
+            representative, owner = conflicts[item.port]
+            if representative.purpose != "Coordinator infer":
+                conflicts[item.port] = (item, owner)
+    return list(conflicts.values())
 
 
 def allocate_free_port(
@@ -386,10 +425,12 @@ def allocate_free_port(
     reserved = set(cluster.keys()) | {p.port for p in planned}
     if reserved_extra:
         reserved |= reserved_extra
+    return _next_free_nodeport(old_port, reserved)
+
+
+def _next_free_nodeport(old_port: int, reserved: set[int]) -> int:
     span = NODEPORT_MAX - NODEPORT_MIN + 1
-    candidate = old_port + 1
-    if candidate > NODEPORT_MAX:
-        candidate = NODEPORT_MIN
+    candidate = old_port + 1 if NODEPORT_MIN <= old_port < NODEPORT_MAX else NODEPORT_MIN
     for _ in range(span):
         if candidate not in reserved:
             return candidate
@@ -525,6 +566,10 @@ def _prompt_one_conflict(
     job_id: str,
 ) -> int | None:
     """Return new port, or None when user chooses N (keep conflicting port)."""
+    if item.purpose == "Coordinator infer":
+        candidate = allocate_free_port(item.port, cluster, planned, set(remapping.values()))
+        confirm_inference_port(item.port, candidate, _conflict_prompt_reader)
+        return candidate
     logger.info(
         "[NodePort] CONFLICT: %d (%s) already allocated by namespace=%s service=%s",
         item.port,
@@ -533,7 +578,8 @@ def _prompt_one_conflict(
         owner.service_name,
     )
     logger.info(
-        "[NodePort] Enter y=auto-assign, <port>=use that port, N=keep conflicting port (same as deploy without remap)."
+        "[NodePort] Enter y to select a free NodePort for this deployment, a port number to choose one, "
+        "or N to keep the conflicting port (deployment may fail)."
     )
     logger.info("[NodePort] Suggested NodePort range: %d-%d", NODEPORT_MIN, NODEPORT_MAX)
 
@@ -543,7 +589,7 @@ def _prompt_one_conflict(
         _log_conflict_guidance(item, owner)
         return None
 
-    prompt = f"[NodePort] {item.port} ({item.purpose}) -> y / <port> / N: "
+    prompt = f"{item.purpose} {item.port} in use. y=auto-select / <port> / N=keep: "
     while True:
         try:
             raw_answer = input(prompt) if reader is None else reader(prompt)
@@ -726,13 +772,22 @@ def resolve_and_rewrite_nodeports(
     return remapping
 
 
-def check_rbg_nodeports(services: list[dict], *, current: dict[str, dict]) -> None:
-    """Validate the RBG resource plan's NodePorts without allocating or changing them.
+def check_rbg_nodeports(
+    services: list[dict],
+    *,
+    current: dict[str, dict],
+    resolve_inference: bool = False,
+    dry_run: bool = False,
+    retained_bindings: set[tuple[str, str, int, int, str]] | None = None,
+) -> None:
+    """Validate NodePorts; on initial preflight optionally resolve a foreign inference port.
 
     Current objects must already have passed the caller's deployment/owner checks.
     Their UID is also checked against the cluster-wide occupancy response.
     """
     requested = {}
+    inference_ports = set()
+    entries_by_value = {}
     targets = set()
     for service in services:
         meta = service["metadata"]
@@ -753,6 +808,13 @@ def check_rbg_nodeports(services: list[dict], *, current: dict[str, dict]) -> No
             if any(v == value and owner != target for (v, _), owner in requested.items()):
                 raise ValueError(f"NodePort {value} is shared by different planned Services")
             requested[key] = target
+            entries_by_value.setdefault(value, []).append(port)
+            if (
+                meta.get("labels", {}).get(C.RBG_ROLE_LABEL) == C.COORDINATOR
+                and port.get("port") == C.COORDINATOR_INFER_SERVICE_PORT
+                and key[1] == "TCP"
+            ):
+                inference_ports.add(value)
     if not requested:
         return
     try:
@@ -771,28 +833,58 @@ def check_rbg_nodeports(services: list[dict], *, current: dict[str, dict]) -> No
         items = json.loads(result.stdout)["items"]
         if not isinstance(items, list):
             raise TypeError("items must be a list")
+        reserved = {value for value, _ in requested}
+        conflicts = set()
         for obj in items:
             meta = obj["metadata"]
             target = (meta["namespace"], meta["name"])
-            for port in obj["spec"].get("ports", []):
-                value = port.get("nodePort")
+            spec = obj["spec"]
+            health_port = spec.get("healthCheckNodePort")
+            used_ports = {}
+            for port in spec.get("ports", []):
+                used_ports.setdefault(port.get("nodePort"), set()).add((port.get("port"), port.get("protocol", "TCP")))
+            if health_port:
+                used_ports[health_port] = set()
+            for value, online_bindings in used_ports.items():
                 if value is None:
                     continue
                 if not isinstance(value, int) or isinstance(value, bool):
                     raise ValueError("Invalid online nodePort")
-                if not any(v == value for v, _ in requested):
+                reserved.add(value)
+                if value not in entries_by_value:
                     continue
                 same_service = all(
                     owner == target for (requested_port, _), owner in requested.items() if requested_port == value
                 )
-                own = current.get(meta["name"]) if same_service else None
-                if (
-                    not own
-                    or not meta.get("uid")
-                    or own["metadata"].get("uid") != meta["uid"]
-                    or own["metadata"].get("resourceVersion") != meta.get("resourceVersion")
-                    or own["metadata"].get("namespace") != meta["namespace"]
-                ):
-                    raise ValueError(f"NodePort {value} occupied by unverified Service/{target}")
+                if same_service:
+                    own = current.get(meta["name"])
+                    if (
+                        not own
+                        or not meta.get("uid")
+                        or own["metadata"].get("uid") != meta["uid"]
+                        or own["metadata"].get("resourceVersion") != meta.get("resourceVersion")
+                        or own["metadata"].get("namespace") != meta["namespace"]
+                    ):
+                        raise ValueError(f"NodePort {value} occupied by unverified Service/{target}")
+                    expected = {(entry["port"], entry.get("protocol", "TCP")) for entry in entries_by_value[value]}
+                    if value != health_port and all(
+                        binding in online_bindings
+                        or (retained_bindings and (*target, value, *binding) in retained_bindings)
+                        for binding in expected
+                    ):
+                        continue
+                if resolve_inference and value in inference_ports:
+                    conflicts.add(value)
+                    continue
+                raise ValueError(f"NodePort {value} occupied by Service/{target}")
     except (ValueError, KeyError, TypeError) as exc:
         raise RuntimeError(f"RBG NodePort check failed: {exc}") from exc
+    for old_port in sorted(conflicts):
+        candidate = _next_free_nodeport(old_port, reserved)
+        if dry_run:
+            logger.info("[NodePort] dry-run: Coordinator inference NodePort %d busy; proposed %d", old_port, candidate)
+        else:
+            confirm_inference_port(old_port, candidate, _conflict_prompt_reader)
+        reserved.add(candidate)
+        for port in entries_by_value[old_port]:
+            port["nodePort"] = candidate

@@ -584,6 +584,13 @@ motor_supervise_children() {
     local pid dead_status alive
     trap 'motor_kill_children; trap - EXIT INT TERM; exit 143' INT TERM
     trap 'motor_kill_children' EXIT
+    if [ -n "${1:-}" ] && [ -n "${MOTOR_DOCKER_INFER_PORT:-}" ]; then
+        if ! python3 "$MOTOR_DOCKER_INFER_PROBE" "$1" "$MOTOR_DOCKER_INFER_PORT" "$POD_IP" >/dev/null; then
+            printf '未检测到本次 Coordinator 监听 %s:%s，请查看 Coordinator 日志。\n' "$POD_IP" "$MOTOR_DOCKER_INFER_PORT" >&2
+            return 1
+        fi
+        printf 'Coordinator 推理端口：%s（节点 IP：%s）\n' "$MOTOR_DOCKER_INFER_PORT" "$POD_IP"
+    fi
     while true; do
         alive=0
         dead_status=""

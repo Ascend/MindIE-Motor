@@ -237,14 +237,33 @@ elif [[ -f /usr/local/Ascend/set_env.sh ]]; then
   source /usr/local/Ascend/set_env.sh || true
 fi
 
+find_infer_listener() {
+  local name=motor_infer_listener.py path="$SCRIPT_DIR/lib/motor_infer_listener.py"
+  if [[ ! -r "$path" ]]; then
+    local scripts_dir
+    scripts_dir=$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))') || return 1
+    path="$scripts_dir/$name"
+  fi
+  if [[ -f "$path" && -r "$path" ]]; then
+    printf '%s\n' "$path"
+  else
+    command -v "$name"
+  fi
+}
+
 python3 -c 'import motor' >/dev/null 2>&1 || die "motor is not installed; install it before running this script"
+INFER_LISTENER=$(find_infer_listener) \
+  || die "Cannot find motor_infer_listener.py. Copy lib/motor_infer_listener.py beside this script or install the matching Motor wheel."
 
 CONFIG_VALUES=$(python3 - "${USER_CONFIG_PATH:-}" <<'PY'
+import errno
+import socket
 import sys
 
 _stdout = sys.stdout
 sys.stdout = sys.stderr
 
+from motor.common.utils.net import detect_family
 from motor.config.coordinator import CoordinatorConfig
 
 path = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else None
@@ -276,30 +295,67 @@ def text_or_empty(value):
     return "" if value is None else str(value)
 
 
-local = service_host(service).lower() in {"127.0.0.1", "localhost", "::1"}
+kv_host = service_host(service)
+local = kv_host.lower() in {"127.0.0.1", "localhost", "::1"}
 endpoint = getattr(render, "endpoint", None)
 render_port = getattr(endpoint, "port", None) if endpoint is not None else None
-if isinstance(render_port, bool) or not isinstance(render_port, int):
-    render_port_text = "" if render_port is None else str(render_port)
-else:
-    render_port_text = str(render_port)
 render_host = str(getattr(endpoint, "host", "") or "").strip() if endpoint is not None else ""
+api = config.api_config
+infer_port = api.coordinator_api_infer_port
+allocator = config.port_allocator_config
+hosts = {api.coordinator_api_host}
+if allocator.enable:
+    hosts.add(allocator.bind_host or "0.0.0.0")
+
+def can_bind(port):
+    for host in hosts:
+        addr = (host or "127.0.0.1").strip("[]")
+        with socket.socket(detect_family(addr), socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind((addr, port))
+                probe.listen(1)
+            except OSError as exc:
+                if exc.errno == errno.EADDRINUSE:
+                    return False
+                raise
+    return True
+
+reserved = {api.coordinator_api_mgmt_port, api.coordinator_obs_port}
+if service and local:
+    reserved.add(kv_port)
+if render_on:
+    reserved.add(render_port)
+workers = config.inference_workers_config
+if workers.worker_metaserver_base_port:
+    base = workers.worker_metaserver_base_port
+    reserved.update(range(base, base + workers.num_workers))
+candidate = infer_port
+if infer_port in reserved or not can_bind(infer_port):
+    candidates = range(infer_port + 1, min(65536, infer_port + allocator.scan_range))
+    candidate = next((port for port in candidates if port not in reserved and can_bind(port)), None)
+    if candidate is None:
+        sys.exit(f"在配置的扫描范围内，端口 {infer_port} 之后没有空闲推理端口")
+
 record = "\x1f".join([
     text_or_empty(config.api_config.coordinator_api_mgmt_port),
     text_or_empty(kv_port),
     "true" if render_on else "false",
-    render_port_text,
+    text_or_empty(render_port),
     "true" if service and local else "false",
     service,
     str(config.api_config.coordinator_api_host or "").strip(),
     render_host,
-    service_host(service) if service else "",
+    kv_host,
+    str(infer_port),
+    str(candidate),
+    text_or_empty(config.config_path),
 ])
 sys.stdout = _stdout
 print(record, file=_stdout)
 PY
 ) || die "failed to load CoordinatorConfig from ${USER_CONFIG_PATH:-defaults}"
-IFS=$'\x1f' read -r CONFIG_MGMT_PORT CONFIG_KV_PORT CONFIG_RENDER_ENABLE CONFIG_RENDER_PORT START_KV CONDUCTOR_SERVICE CONFIG_API_HOST CONFIG_RENDER_HOST CONFIG_KV_BIND <<<"$CONFIG_VALUES"
+IFS=$'\x1f' read -r CONFIG_MGMT_PORT CONFIG_KV_PORT CONFIG_RENDER_ENABLE CONFIG_RENDER_PORT START_KV CONDUCTOR_SERVICE CONFIG_API_HOST CONFIG_RENDER_HOST CONFIG_KV_BIND CONFIG_INFER_PORT CANDIDATE_INFER_PORT CONFIG_SOURCE <<<"$CONFIG_VALUES"
 RENDER_BIND_HOST=127.0.0.1
 if [[ -n "$CONFIG_RENDER_HOST" ]]; then
   RENDER_BIND_HOST=${CONFIG_RENDER_HOST#[}
@@ -712,6 +768,7 @@ register_instances_with_retry() {
 }
 
 STARTED_PIDS=()
+runtime_config=
 
 record_started() {
   STARTED_PIDS+=("$1")
@@ -721,6 +778,9 @@ stop_started() {
   local rc=$? pid
   if [[ "$rc" -eq 0 ]]; then
     return 0
+  fi
+  if [[ -n "$runtime_config" ]]; then
+    rm -f -- "$runtime_config"
   fi
   for pid in ${STARTED_PIDS[@]+"${STARTED_PIDS[@]}"}; do
     pkill -P "$pid" 2>/dev/null || true
@@ -805,6 +865,34 @@ if get_binary_path() is None:
 PY
 fi
 
+probe_host=$(coordinator_probe_host "$COORDINATOR_HOST")
+if [[ "$CANDIDATE_INFER_PORT" != "$CONFIG_INFER_PORT" ]]; then
+  printf 'Coordinator 推理端口 %s 已被占用，是否使用新端口 %s？输入 y 确认，其他输入将取消部署 [y/n]：' \
+    "$CONFIG_INFER_PORT" "$CANDIDATE_INFER_PORT" >&2
+  if [[ ! -t 0 ]] || ! IFS= read -r answer || [[ "$answer" != [yY] ]]; then
+    die "未确认新的 Coordinator 推理端口，已取消部署。"
+  fi
+  CONFIG_INFER_PORT=$CANDIDATE_INFER_PORT
+  runtime_config=$(mktemp "$MOTOR_LOG_PATH/coordinator-config.XXXXXXXX.json")
+  python3 - "$CONFIG_SOURCE" "$runtime_config" "$CONFIG_INFER_PORT" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+source, destination, port = sys.argv[1:]
+raw = {}
+if source and Path(source).is_file():
+    raw = json.loads(Path(source).read_text(encoding="utf-8").strip() or "{}")
+section = raw.get("motor_coordinator_config", raw)
+section.setdefault("api_config", {})["coordinator_api_infer_port"] = int(port)
+Path(destination).write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+PY
+  export USER_CONFIG_PATH="$runtime_config"
+  log "本次部署使用推理端口 $CONFIG_INFER_PORT。运行时配置：$runtime_config"
+fi
+if listening "$probe_host" "$COORDINATOR_MGMT_PORT"; then
+  die "Management port $COORDINATOR_MGMT_PORT is already in use. Cannot start the Coordinator."
+fi
 if [[ "$CONFIG_RENDER_ENABLE" == "true" ]]; then
   start_render
 else
@@ -821,15 +909,13 @@ else
   log "conductor_service is empty; kv conductor is disabled"
 fi
 
-probe_host=$(coordinator_probe_host "$COORDINATOR_HOST")
-if listening "$probe_host" "$COORDINATOR_MGMT_PORT"; then
-  log "Coordinator already listens on ${COORDINATOR_HOST}:${COORDINATOR_MGMT_PORT}"
-else
-  log "starting Coordinator; log=$MOTOR_COORD_LOG"
-  nohup python3 -m motor.coordinator.main >>"$MOTOR_COORD_LOG" 2>&1 &
-  record_started "$!"
-  confirm_supervisor Coordinator "$!" "$MOTOR_COORD_LOG"
-fi
+log "starting Coordinator; log=$MOTOR_COORD_LOG"
+nohup python3 -m motor.coordinator.main >>"$MOTOR_COORD_LOG" 2>&1 &
+coordinator_pid=$!
+record_started "$coordinator_pid"
+
+node_ip=$(python3 "$INFER_LISTENER" "$coordinator_pid" "$CONFIG_INFER_PORT") \
+  || die "Could not verify that this Coordinator is listening on inference port $CONFIG_INFER_PORT. Check $MOTOR_COORD_LOG"
 
 log "processes started; health is left to Coordinator"
 
@@ -848,3 +934,4 @@ fi
 
 log "from CoordinatorConfig: render=$CONFIG_RENDER_ENABLE kv-conductor=$START_KV conductor_service=${CONDUCTOR_SERVICE:-<empty>}"
 log "logs: $MOTOR_START_LOG $MOTOR_COORD_LOG $MOTOR_KVC_LOG $MOTOR_RENDER_LOG $MOTOR_REGISTER_LOG"
+printf 'Coordinator 推理端口：%s（节点 IP：%s）\n' "$CONFIG_INFER_PORT" "$node_ip" | tee -a "$MOTOR_START_LOG"

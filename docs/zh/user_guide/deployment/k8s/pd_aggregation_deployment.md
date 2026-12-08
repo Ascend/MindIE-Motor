@@ -460,21 +460,19 @@ PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/qwen3_8b/A3/env.jso
 
 ## 发送推理请求
 
-服务就绪后，可通过/v1/chat/completions接口测试服务是否拉起正常。推理入口为Coordinator对外暴露的端口（默认为31015）。请将`<IP>`替换为实际访问地址，将`model`替换为user_config.json配置文件中motor_engine_union_config字段下`served_model_name`参数配置的模型名称。
+服务就绪后，使用以下命令发送推理请求。
 
 启用推理 TLS 时，请按[HTTPS 验证方式](README.md#verify-inference-tls)使用 HTTPS 地址和 `curl --cacert`。以下 HTTP 示例适用于推理 TLS 关闭的隔离测试环境。
 
 ```bash
-curl -X POST http://<IP>:31015/v1/chat/completions \
+# 将 <coordinator_node_ip> 替换为 Coordinator 所在节点的 IP 地址，可在部署日志末尾的“节点 IP”字段中查看。
+# 将 <served_model_name> 替换为 user_config.json 中 motor_engine_union_config 下 served_model_name 字段的值。
+# 推理服务的默认 NodePort 为 31015。如果部署时在端口冲突提示后输入了 y，请将 31015 替换为部署日志末尾显示的 Coordinator 推理端口。
+curl -X POST "http://<coordinator_node_ip>:31015/v1/chat/completions" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "qwen3-8B",
-    "messages": [
-      {
-        "role": "user",
-        "content": "who are you?"
-      }
-    ],
+    "model": "<served_model_name>",
+    "messages": [{"role": "user", "content": "who are you?"}],
     "max_tokens": 36,
     "stream": true
   }'
