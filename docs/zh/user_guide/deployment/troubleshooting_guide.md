@@ -89,8 +89,15 @@
       <td>删除错误配置，或改为实际 Controller Service 名后再部署</td>
     </tr>
     <tr>
-      <td rowspan="1">推理引擎阶段</td>
+      <td rowspan="2">推理引擎阶段</td>
       <td>1</td>
+      <td>A5 推理容器启动时 UB 库加载失败，可能提示 <code>GLIBC_x.y not found</code></td>
+      <td>A5 容器部署</td>
+      <td><strong><a href="#inference-engine-a5-ub-library">A5 容器内 UB 库加载失败</a></strong></td>
+      <td>调整宿主机环境，或关闭 UB 依赖自动挂载并在容器内安装配套依赖</td>
+    </tr>
+    <tr>
+      <td>2</td>
       <td>vLLM 日志报权重路径相关 <code>HFValidationError</code> / <code>OSError</code> 并启动失败；随后 NodeManager 连接引擎端口被拒绝并退出</td>
       <td>Kubernetes 推理引擎加载权重</td>
       <td><strong><a href="#inference-engine-invalid-model-path">user_config 类：错误权重路径</a></strong></td>
@@ -702,6 +709,40 @@ coordinator showlog 可以没有任何 ERROR。推理请求返回 503：
 删除错误的 `controller_api_dns`（或改回集群里实际的 Controller Service 名），重新部署。
 
 ## 推理引擎部署失败
+
+<a id="inference-engine-a5-ub-library"></a>
+
+### A5 容器内 UB 库加载失败
+
+**问题现象**
+
+A5 推理容器启动时 UB 库加载失败，日志提示 `GLIBC_x.y not found`。
+
+**定位思路/可能原因**
+
+在运行 A5 推理容器的宿主机上执行 `ldd --version`，查看输出首行的 glibc 版本，并与所用的 MindIE Motor A5 官方镜像基础系统版本比较：
+
+| 镜像类型 | glibc 版本 |
+| --- | --- |
+| `a5-ubuntu22.04` | 2.35 |
+| `a5-openeuler24.03` | 2.38 |
+
+如果宿主机 glibc 版本高于容器内版本，结合日志中的库路径和 `GLIBC_x.y not found`，确认是否是从宿主机挂载到容器内的 UB 用户态库依赖了容器不提供的 glibc 版本。
+
+**解决方案**
+**方案一：（推荐）调整宿主机环境。** 选用受支持的宿主机系统和配套 UB 驱动，使宿主机 glibc 版本不高于容器内版本，并确认挂载的 UB 库可由容器内的 glibc 加载。
+
+**方案二：在容器内安装 UB 依赖（仅 Docker-only）。**
+
+1. 参考[容器基础镜像集成 UMDK 安装指导](https://www.hiascend.com/document/detail/zh/mindcluster/latest/clustersched/dlug/docs/zh/scheduling/07_references/02_common_operations.md#%E5%AE%B9%E5%99%A8%E5%9F%BA%E7%A1%80%E9%95%9C%E5%83%8F%E9%9B%86%E6%88%90umdk%E5%AE%89%E8%A3%85%E6%8C%87%E5%AF%BC)在推理镜像内安装配套 UB 依赖。
+2. 在宿主机执行 `docker_deploy.py --start` 之前，编辑 `examples/deployer/lib/constant.py`，在推理容器使用的 [`ENTER_DOCKER_RUN_A5`](https://gitcode.com/Ascend/MindIE-Motor/blob/caa8cc613d61e5851a53c4cf0e814aa9f73fb7ed/examples/deployer/lib/constant.py#L576) 模板中添加 `-e ASCEND_UB_DRV_MOUNT=False`。如果使用 A5 Pod16，则修改 [`ENTER_DOCKER_RUN_A5_POD16`](https://gitcode.com/Ascend/MindIE-Motor/blob/caa8cc613d61e5851a53c4cf0e814aa9f73fb7ed/examples/deployer/lib/constant.py#L616)。以 A5 模板为例，在 `docker run` 首行下方新增一行：
+
+   ```python
+   ENTER_DOCKER_RUN_A5 = """docker run -it --name "$NAME" -u root \\
+       -e ASCEND_UB_DRV_MOUNT=False \\
+   ```
+
+3. 使用包含 UB 依赖的镜像，按原 Docker-only 部署命令启动服务，由脚本创建容器，Ascend Docker Runtime 会跳过 UB 依赖的自动挂载。
 
 <a id="inference-engine-invalid-model-path"></a>
 
