@@ -1,3 +1,13 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+# MindIE-Motor is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#         http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
+
 EXAMPLES_PATH="/mnt/obs/scripts/PyMotor/examples" # 主机examples部署脚本路径
 CONFIGMAP_PATH="/mnt/obs/scripts/PyMotor/configmap" # 服务启动脚本路径，需挂载到容器内
 USER_CONFIG_PATH="/mnt/obs/scripts/PyMotor/model_configs/vllm/models/GLM/5/user_config.json" # user_config.json路径

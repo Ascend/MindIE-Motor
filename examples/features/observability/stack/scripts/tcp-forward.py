@@ -1,5 +1,12 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
+# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+# MindIE-Motor is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#         http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 """Small stdlib TCP forwarder for Docker-to-PodIP bridge targets."""
 
@@ -10,7 +17,6 @@ import selectors
 import socket
 import sys
 import threading
-from typing import Tuple
 
 
 def _pipe(left: socket.socket, right: socket.socket) -> None:
@@ -32,7 +38,7 @@ def _pipe(left: socket.socket, right: socket.socket) -> None:
         right.close()
 
 
-def _handle(client: socket.socket, addr: Tuple[str, int], target_host: str, target_port: int) -> None:
+def _handle(client: socket.socket, addr: tuple[str, int], target_host: str, target_port: int) -> None:
     del addr
     try:
         upstream = socket.create_connection((target_host, target_port), timeout=5)

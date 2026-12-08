@@ -1,6 +1,8 @@
-# Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
-# MindIE is licensed under Mulan PSL v2.
+# Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All Rights Reserved.
+# MindIE-Motor is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#         http://license.coscl.org.cn/MulanPSL2
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
@@ -155,7 +157,7 @@ class SemanticAggregationEngine:
 
         bucket_order.sort(key=_le_val)
         new_labels = bucket_order + count_order + sum_order
-        new_values = [buckets.get(l, counts.get(l, sums.get(l, 0.0))) for l in new_labels]
+        new_values = [buckets.get(label, counts.get(label, sums.get(label, 0.0))) for label in new_labels]
 
         return Metric(
             name=first.name,
