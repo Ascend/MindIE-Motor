@@ -52,7 +52,7 @@ def _apply_a5_schedule_policy_annotation(template_metadata, hardware_type):
     )
 
 
-def _append_a5_host_path_volumes(pod_spec, container, *, host_nic_overlay=None):
+def _append_a5_host_path_volumes(pod_spec, container, *, host_nic_overlay=None, auto_gen_hccl_root_info=False):
     """Mount A5 base hostPaths; optionally append host-nic extras when overlay is on."""
     existing_volume_names = {volume[C.NAME] for volume in pod_spec.get(C.VOLUMES, []) if C.NAME in volume}
     existing_mount_names = {mount[C.NAME] for mount in container.get(C.VOLUME_MOUNTS, []) if C.NAME in mount}
@@ -66,6 +66,8 @@ def _append_a5_host_path_volumes(pod_spec, container, *, host_nic_overlay=None):
         volume_defs.extend(C.A5_HOST_PATH_VOLUMES_HOST_NIC)
     for volume_def in volume_defs:
         volume_name = volume_def[C.NAME]
+        if auto_gen_hccl_root_info and volume_name == "hccl-rootinfo":
+            continue
         if volume_name not in existing_volume_names:
             host_path_source = {C.PATH: volume_def[C.PATH]}
             host_path_type = volume_def.get("type")
@@ -133,7 +135,12 @@ def apply_a5_engine_pod_config(pod_spec, container, deploy_config, *, host_nic_o
             host_nic_overlay = k8s_utils.g_a5_host_nic_overlay
         if ubg_host_network is None:
             ubg_host_network = k8s_utils.g_a5_ubg_host_network
-        _append_a5_host_path_volumes(pod_spec, container, host_nic_overlay=host_nic_overlay)
+        auto_gen_hccl_root_info = deploy_config.get("auto_gen_hccl_root_info", False)
+        if not isinstance(auto_gen_hccl_root_info, bool):
+            raise ValueError("motor_deploy_config.auto_gen_hccl_root_info must be a boolean")
+        _append_a5_host_path_volumes(
+            pod_spec, container, host_nic_overlay=host_nic_overlay, auto_gen_hccl_root_info=auto_gen_hccl_root_info
+        )
         if host_nic_overlay:
             # Required for Ascend950 TsdOpen/set_device (same as verified Docker --privileged).
             sec = container.setdefault(C.SECURITY_CONTEXT, {})
