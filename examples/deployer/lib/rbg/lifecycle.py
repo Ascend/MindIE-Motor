@@ -351,7 +351,14 @@ def _patch_rbg_service(settings: dict, service: dict, *, validate_only: bool = F
         return
     effective = deepcopy(service)
     effective["spec"] = {**online_spec, **desired_spec}
-    check_rbg_nodeports([effective], current={name: live})
+    # The matched ServicePort may change its protocol or port while keeping its
+    # allocation. Only these exact members are eligible for in-place reuse.
+    retained = {
+        (metadata["namespace"], name, new["nodePort"], new["port"], new.get("protocol", "TCP"))
+        for old, new in zip(old_ports, desired_spec["ports"])
+        if new.get("nodePort") and new["nodePort"] == old.get("nodePort")
+    }
+    check_rbg_nodeports([effective], current={name: live}, retained_bindings=retained)
     if validate_only:
         return
     _patch_rbg_object("service", live, _rbg_patch_tests(live) + changes)
@@ -1426,7 +1433,7 @@ def _check_rbg_schema(version: dict, plural: str, roles: list[dict]) -> None:
                 _check_restart_schema(fields, restart, f"{plural}/{pattern}")
 
 
-def _preflight_rbg_plan(plan: dict, settings: dict) -> None:
+def _preflight_rbg_plan(plan: dict, settings: dict, dry_run: bool = False) -> None:
     namespace = settings["namespace"]
     namespaces = _deletion_query("namespace", None, name=namespace)
     if not namespaces or namespaces[0].get("kind") != "Namespace" or namespaces[0]["metadata"].get("deletionTimestamp"):
@@ -1453,6 +1460,7 @@ def _preflight_rbg_plan(plan: dict, settings: dict) -> None:
         version = next(v for v in crds[0]["spec"]["versions"] if v.get("name") == C.RBG_API_VERSION_NAME)
         _check_rbg_schema(version, plural, plan["rbg"]["spec"]["roles"])
     permissions = set()
+    existing_services = []
     objects = [*plan["prerequisites"], *plan["services"], plan["rbg"]]
     objects += ([plan["policy"]] if plan["policy"] is not None else []) + list((plan["hpas"] or {}).values())
     for obj in objects:
@@ -1476,7 +1484,7 @@ def _preflight_rbg_plan(plan: dict, settings: dict) -> None:
             elif live["kind"] == "ConfigMap" and persisted != plan["identity"]:
                 raise ValueError("Runtime ConfigMap identity changed")
             if obj["kind"] == "Service" and live["metadata"].get("ownerReferences"):
-                _patch_rbg_service(settings, obj, validate_only=True)
+                existing_services.append(obj)
             if obj["kind"] == "PersistentVolumeClaim" and not _rbg_contains(live.get("spec"), obj["spec"]):
                 raise ValueError("Existing data PVC does not match generated requirements")
             if obj["kind"] in {"ServiceAccount", "ClusterRole", "ClusterRoleBinding"}:
@@ -1545,7 +1553,14 @@ def _preflight_rbg_plan(plan: dict, settings: dict) -> None:
             if not groups:
                 raise ValueError("Related HPA exists without its RBG")
             _verify_managed_hpa(hpa, groups[0])
-    check_rbg_nodeports(plan["services"], current={s["metadata"]["name"]: s for s in services})
+    check_rbg_nodeports(
+        plan["services"],
+        current={s["metadata"]["name"]: s for s in services},
+        resolve_inference=True,
+        dry_run=dry_run,
+    )
+    for service in existing_services:
+        _patch_rbg_service(settings, service, validate_only=True)
 
 
 def _preflight_runtime_permission(desired: dict, live: dict, settings: dict, prerequisites: list[dict]) -> None:
@@ -1585,7 +1600,7 @@ def _execute_rbg_plan(user_config: dict, plan: dict, *, dry_run: bool = False) -
 
     settings = deployment_settings(user_config)
     namespace, name, identity = settings["namespace"], settings["rbg_name"], plan["identity"]
-    _preflight_rbg_plan(plan, settings)
+    _preflight_rbg_plan(plan, settings, dry_run)
     output = Path("output_yamls") / namespace / name
     output.mkdir(parents=True, exist_ok=True)
     for filename, objects in {
@@ -1665,8 +1680,10 @@ def _execute_rbg_plan(user_config: dict, plan: dict, *, dry_run: bool = False) -
     logger.info("RBG/%s resources submitted; workload readiness and business inference are not verified", name)
 
 
-def deploy_services_rbg(user_config: dict, env_config_path: str, *, dry_run: bool = False) -> None:
-    """Read cluster state, render deployment and scaling resources, then validate and submit them."""
+def deploy_services_rbg(
+    user_config: dict, env_config_path: str, *, dry_run: bool = False
+) -> tuple[str, int | None] | None:
+    """Submit the rendered resources and return the inference Service name and requested NodePort."""
     from lib.generator.k8s_utils import get_rbg_scaling_current
 
     # Deliberate dependency failure before any writes; never substitute a Policy generator.
@@ -1683,6 +1700,12 @@ def deploy_services_rbg(user_config: dict, env_config_path: str, *, dry_run: boo
     scaling = generate_scaling_resources(user_config, resources["rbg"], is_update=live is not None, current=current)
     plan = _prepare_rbg_plan(resources, scaling, live)
     _execute_rbg_plan(user_config, plan, dry_run=dry_run)
+    for service in plan["services"]:
+        if service["metadata"]["labels"].get(C.RBG_ROLE_LABEL) == C.COORDINATOR:
+            for port in service["spec"]["ports"]:
+                if port["port"] == C.COORDINATOR_INFER_SERVICE_PORT and port.get("protocol", "TCP") == "TCP":
+                    return service["metadata"]["name"], port.get("nodePort")
+    return None
 
 
 def _hpa_targets_role(hpa: dict, rbg_name: str, role_name: str) -> bool:

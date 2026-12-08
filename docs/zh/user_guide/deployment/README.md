@@ -176,8 +176,10 @@ vim ./config/env.json
     启用推理 TLS 时，请按[HTTPS 验证方式](k8s/README.md#verify-inference-tls)使用 HTTPS 地址和 `curl --cacert`。以下 HTTP 示例适用于推理 TLS 关闭的隔离测试环境。
 
     ```bash
-    # 替换占位符：<master_node_ip>为master节点IP，<served_model_name>为user_config.json中served_model_name字段值
-    curl -X POST http://<master_node_ip>:31015/v1/chat/completions \
+    # 将 <coordinator_node_ip> 替换为 Coordinator 所在节点的 IP 地址，可在部署日志末尾的“节点 IP”字段中查看。
+    # 将 <served_model_name> 替换为 user_config.json 中 served_model_name 字段的值。
+    # 推理服务的默认 NodePort 为 31015。如果部署时在端口冲突提示后输入了 y，请将 31015 替换为部署日志末尾显示的 Coordinator 推理端口。
+    curl -X POST "http://<coordinator_node_ip>:31015/v1/chat/completions" \
       -H "Content-Type: application/json" \
       -d '{
         "model": "<served_model_name>",
@@ -374,13 +376,18 @@ vim ./config/env.json
 
 ### 推理验证
 
-在**部署管理服务的服务器上**发送如下推理请求，即可进行推理验证：
+服务就绪后，使用以下命令发送推理请求。
+
+以下 HTTP 示例适用于推理 TLS 关闭的隔离测试环境。启用推理 TLS 时，请使用与服务证书匹配的 HTTPS 地址，并在 `curl` 命令中使用 `--cacert` 指定 CA 证书。
 
 ```bash
-curl -X POST http://<coordinator管理服务所在服务器的IP地址>:1025/v1/chat/completions \
+# 将 <coordinator_node_ip> 替换为 Coordinator 所在节点的 IP 地址，可在部署日志末尾的“节点 IP”字段中查看。
+# 将 <served_model_name> 替换为 user_config.json 中 served_model_name 字段的值。
+# Coordinator 的默认推理端口为 1025。如果部署时在端口冲突提示后输入了 y，请将 1025 替换为部署日志末尾显示的 Coordinator 推理端口。
+curl -X POST "http://<coordinator_node_ip>:1025/v1/chat/completions" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<模型名称，必须和user_config.json文件中的配置一致>",
+    "model": "<served_model_name>",
     "messages": [{"role": "user", "content": "who are you?"}],
     "max_tokens": 36,
     "stream": true
@@ -514,17 +521,17 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
     启用推理 TLS 时，请按[HTTPS 验证方式](k8s/README.md#verify-inference-tls)使用 HTTPS 地址和 `curl --cacert`。以下 HTTP 示例适用于推理 TLS 关闭的隔离测试环境。
 
     ```bash
-    # <node_ip>：暴露 Coordinator Infer NodePort 的节点 IP
-    # <infer_port>：user_config.json 中的 coordinator_infer_node_port
-    # <model>：engine_config 中的 served-model-name
-    curl -s http://<node_ip>:<infer_port>/v1/models
+    # 将 <coordinator_node_ip> 替换为 Coordinator 所在节点的 IP 地址，可在部署日志末尾的“节点 IP”字段中查看。
+    # 将 <served_model_name> 替换为 engine_config 中 served-model-name 字段的值。
+    # 推理服务的默认 NodePort 为 31015。如果部署时在端口冲突提示后输入了 y，请将 31015 替换为部署日志末尾显示的 Coordinator 推理端口。
+    curl -s "http://<coordinator_node_ip>:31015/v1/models"
 
-    curl -X POST http://<node_ip>:<infer_port>/v1/chat/completions \
+    curl -X POST "http://<coordinator_node_ip>:31015/v1/chat/completions" \
       -H "Content-Type: application/json" \
       -d '{
-        "model": "<model>",
-        "messages": [{"role": "user", "content": "你是谁？"}],
-        "max_tokens": 360,
+        "model": "<served_model_name>",
+        "messages": [{"role": "user", "content": "who are you?"}],
+        "max_tokens": 36,
         "stream": true
       }'
     ```

@@ -19,10 +19,11 @@ import subprocess
 import sys
 
 import lib.constant as C
+from lib.inference_endpoint import inference_port_summary
 from lib.service_identity import output_root, validate_namespace_for_deploy
 from lib.service_identity import validate as validate_service_identity
 from lib.tui.step import start_monitor
-from lib.utils import logger, read_json, set_env_to_shell, get_deploy_paths
+from lib.utils import get_coordinator_service_name, logger, read_json, set_env_to_shell, get_deploy_paths
 from lib.log_mount import common_log_root, apply_document_log_mounts
 from lib.update_config_whitelist import apply_whitelist_update
 from lib.scaling_policy_updater import update_scaling_policy
@@ -322,10 +323,26 @@ def resolve_deploy_mode_for_services(deploy_config):
     return get_deploy_mode_from_config(deploy_config)
 
 
-def _kubectl_output(*args):
+def _kubectl_output(*args, timeout=30):
     from lib.generator.k8s_utils import run_cmd_get_output  # pylint: disable=import-outside-toplevel
 
-    return run_cmd_get_output(["kubectl", *args], timeout=30)
+    return run_cmd_get_output(["kubectl", *args], timeout=timeout)
+
+
+def _inference_port_summary(namespace, name, *, yaml_path=None, requested_port=None, wait_for_service=False):
+    if yaml_path:
+        from functools import partial
+        from lib.nodeport_allocator import rendered_inference_nodeport
+
+        requested_port = partial(rendered_inference_nodeport, yaml_path, name)
+    return inference_port_summary(
+        namespace,
+        name,
+        _kubectl_output,
+        service_port=C.COORDINATOR_INFER_SERVICE_PORT,
+        fallback_port=requested_port,
+        wait_for_service=wait_for_service,
+    )
 
 
 def ensure_namespace(namespace):
@@ -337,7 +354,7 @@ def ensure_namespace(namespace):
         _kubectl_output("create", "namespace", namespace)
 
 
-def deploy_services(user_config, env_config_path, dry_run=False, auto_log_collect=False):
+def deploy_services(user_config, env_config_path, dry_run=False, auto_log_collect=False, monitor=False):
     log_root = common_log_root(read_json(env_config_path)) if env_config_path else common_log_root({})
     sync_decode_first_token_timeout_from_env(user_config, env_config_path)
     # Also validate here: TUI / programmatic callers bypass main()'s pre-flight checks.
@@ -371,14 +388,22 @@ def deploy_services(user_config, env_config_path, dry_run=False, auto_log_collec
     k8s_utils.g_generate_yaml_list = []
     paths = get_deploy_paths()
 
+    infer_service = get_coordinator_service_name(deploy_config)
+    requested_port = None
+    yaml_path = paths.get("coordinator_output_yaml")
     if deploy_mode_arg == C.DEPLOY_MODE_SINGLE_CONTAINER:
         deploy_services_single_container(paths, user_config, dry_run=dry_run, log_root=log_root)
+        yaml_path = paths.get("single_container_output_yaml")
     elif deploy_mode_arg == C.DEPLOY_MODE_INFER_SERVICE_SET:
         deploy_services_infer_service_set(paths, user_config, dry_run=dry_run, log_root=log_root)
+        infer_service = (k8s_utils.g_coordinator_infer_service or "").partition(".")[0]
+        yaml_path = paths.get("infer_service_output_yaml")
     elif deploy_mode_arg == C.DEPLOY_MODE_RBG:
         from lib.rbg.lifecycle import deploy_services_rbg  # pylint: disable=no-name-in-module
 
-        deploy_services_rbg(user_config, env_config_path, dry_run=dry_run)
+        endpoint = deploy_services_rbg(user_config, env_config_path, dry_run=dry_run)
+        infer_service, requested_port = endpoint or (None, None)
+        yaml_path = None
     else:
         deploy_services_multi_yaml(paths, user_config, dry_run=dry_run, log_root=log_root)
 
@@ -402,6 +427,19 @@ def deploy_services(user_config, env_config_path, dry_run=False, auto_log_collec
         if auto_log_collect:
             _start_log_collection(deploy_config)
         logger.info("all deploy end.")
+        logger.info("Deploy complete.")
+        if monitor and deploy_mode_arg != C.DEPLOY_MODE_SINGLE_CONTAINER:
+            start_monitoring(user_config)
+        summary = _inference_port_summary(
+            namespace,
+            infer_service,
+            yaml_path=yaml_path,
+            requested_port=requested_port,
+            wait_for_service=deploy_mode_arg == C.DEPLOY_MODE_INFER_SERVICE_SET,
+        )
+        logger.info("%s", summary)
+        return summary
+    return None
 
 
 def _start_log_collection(deploy_config):
@@ -664,13 +702,13 @@ def main():
         handle_update_instance_num(user_config, env_config_path)
         return
 
-    deploy_services(user_config, env_config_path, dry_run=args.dry_run, auto_log_collect=args.auto_log_collect)
-    logger.info("Deploy complete.")
-
-    deploy_config = user_config.get(C.MOTOR_DEPLOY_CONFIG, {})
-    deploy_mode_arg = resolve_deploy_mode_for_services(deploy_config)
-    if not args.dry_run and not args.nostep and deploy_mode_arg != C.DEPLOY_MODE_SINGLE_CONTAINER:
-        start_monitoring(user_config)
+    deploy_services(
+        user_config,
+        env_config_path,
+        dry_run=args.dry_run,
+        auto_log_collect=args.auto_log_collect,
+        monitor=not args.nostep,
+    )
 
 
 if __name__ == "__main__":

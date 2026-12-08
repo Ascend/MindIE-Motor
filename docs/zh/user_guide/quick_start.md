@@ -241,28 +241,22 @@ chmod -R 755 /mnt/weight
 
 ## 推理验证
 
-新建一个命令行窗口，在 K8s 集群的管理节点（master 节点）发送验证请求。
+在能访问 Coordinator 节点的终端中执行以下命令。
 
 启用推理 TLS 时，请按[HTTPS 验证方式](deployment/k8s/README.md#verify-inference-tls)使用 HTTPS 地址和 `curl --cacert`。以下 HTTP 示例适用于推理 TLS 关闭的隔离测试环境。
 
 ```bash
-curl -X POST http://127.0.0.1:31015/v1/chat/completions \
-    -H "Content-Type: application/json" \
-    -d '{
-        "model": "qwen3-8B",
-        "messages": [
-            {
-                "role": "system",
-                "content": "You are a helpful assistant."
-            },
-            {
-                "role": "user",
-                "content": "who are you?"
-            }
-        ],
-        "max_tokens": 36,
-        "stream": true
-    }'
+# 将 <coordinator_node_ip> 替换为 Coordinator 所在节点的 IP 地址，可在部署日志末尾的“节点 IP”字段中查看。
+# 将 <served_model_name> 替换为 user_config.json 中 served_model_name 字段的值。
+# 推理服务的默认 NodePort 为 31015。如果部署时在端口冲突提示后输入了 y，请将 31015 替换为部署日志末尾显示的 Coordinator 推理端口。
+curl -X POST "http://<coordinator_node_ip>:31015/v1/chat/completions" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "<served_model_name>",
+    "messages": [{"role": "user", "content": "who are you?"}],
+    "max_tokens": 36,
+    "stream": true
+  }'
 ```
 
 如果返回如下结果，则说明尚未就绪：

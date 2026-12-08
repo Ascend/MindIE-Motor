@@ -664,7 +664,9 @@ class _DeployActionsMixin:  # pylint: disable=no-member,attribute-defined-outsid
             # input() cannot receive Enter while the terminal is in raw mode.
             nodeport_allocator.set_conflict_prompt_reader(self._prompt_nodeport_conflict)
             try:
-                deploy_mod.deploy_services(user_config, env_config_path, dry_run=False, auto_log_collect=False)
+                port_summary = deploy_mod.deploy_services(
+                    user_config, env_config_path, dry_run=False, auto_log_collect=False
+                )
             finally:
                 nodeport_allocator.set_conflict_prompt_reader(None)
         except DeployAborted:
@@ -707,7 +709,7 @@ class _DeployActionsMixin:  # pylint: disable=no-member,attribute-defined-outsid
 
         self._set_status(
             f"{C.Style.BOLD}{C.Style.GREEN}✓{C.Style.RESET}  "
-            f"{C.Style.GREEN}Deployment done — namespace {C.Style.BOLD}{self.namespace}{C.Style.RESET}",
+            f"{C.Style.GREEN}{port_summary or ('Deployment submitted — namespace ' + self.namespace)}{C.Style.RESET}",
             10.0,
         )
 
@@ -717,9 +719,8 @@ class _DeployActionsMixin:  # pylint: disable=no-member,attribute-defined-outsid
         ``deploy_services`` would ask with builtin ``input()``, which is unusable
         while the TUI holds the terminal in raw mode: Enter arrives as CR (input()
         waits for LF) and nothing is echoed. Reading through ``_read_line`` keeps
-        the prompt visible and responsive. ``None`` (Esc / empty Enter) keeps the
-        conflicting port, matching the empty answer in the CLI path; Ctrl-C raises
-        :class:`DeployAborted` so the deploy can be stopped like in the CLI.
+        the prompt visible and responsive. The allocator handles empty answers
+        according to the port's purpose. Ctrl-C raises :class:`DeployAborted`.
 
         Keys pressed while the deploy was running are dropped first: lingering
         bytes would otherwise answer the prompt before the user sees it.

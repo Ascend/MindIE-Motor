@@ -90,7 +90,9 @@ pip install -r requirements.txt
 
 ## 拉起 Coordinator
 
-在已安装 Motor 的环境中执行。脚本后台拉起 Coordinator 后立即返回，不安装依赖，也不注册 P/D，也不等待 `/liveness`。起来之后自行执行 `curl http://127.0.0.1:1026/liveness` 确认。此时 `/readiness` 仍为 false 是正常的。
+在已安装 Motor 的环境中执行。脚本优先使用同目录下的 `lib/motor_infer_listener.py` 检查推理端口。单独复制启动脚本时，请使用同版本的 Motor wheel，或将该辅助文件一并复制到脚本旁的 `lib/` 目录。
+
+若配置的推理端口已被占用，脚本会显示候选端口。输入 `y` 确认后继续启动。脚本确认 Coordinator 已监听推理端口后，在末尾打印实际端口和节点 IP，供客户端拼接推理地址。可按下一节单独注册 P/D 实例。注册前 `/readiness` 可能仍为 false。使用默认管理端口时，可执行 `curl http://127.0.0.1:1026/liveness` 查看进程存活状态。
 
 ```bash
 source /opt/motor-coord/venv/bin/activate
@@ -280,13 +282,23 @@ External Deployer 必须重放完整 `set`。
 
 ## 端到端验证
 
+以下 HTTP 示例适用于推理 TLS 关闭的隔离测试环境。启用推理 TLS 时，请使用与服务证书匹配的 HTTPS 地址，并在 `curl` 命令中使用 `--cacert` 指定 CA 证书。
+
 ```bash
-curl http://127.0.0.1:1025/v1/completions \
-     -H 'Content-Type: application/json' \
-     -d '{"model":"Qwen3-8B","prompt":"Hello, how are you?","max_tokens":16}'
+# 将 <coordinator_node_ip> 替换为 Coordinator 所在节点的 IP 地址，可在部署日志末尾的“节点 IP”字段中查看。
+# 将 <served_model_name> 替换为 Coordinator 对外提供的模型名称。
+# Coordinator 的默认推理端口为 1025。如果部署时在端口冲突提示后输入了 y，请将 1025 替换为部署日志末尾显示的 Coordinator 推理端口。
+curl -X POST "http://<coordinator_node_ip>:1025/v1/chat/completions" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "<served_model_name>",
+    "messages": [{"role": "user", "content": "who are you?"}],
+    "max_tokens": 36,
+    "stream": true
+  }'
 ```
 
-期望 HTTP 200。`model` 填引擎实际对外的模型名。
+请求成功时返回 HTTP 200 和流式模型回复。
 
 ## 常见问题
 

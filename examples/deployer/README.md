@@ -575,21 +575,37 @@ Node selector 字段均为 JSON 对象。自定义标签会与 deployer 根据 `
 
 这些组件级字段适用于 `multi_deployment` 和 `infer_service_set` 等组件分别运行在不同 Pod 的部署模式。`single_container` 模式下所有组件共享一个 Pod，因此不应用独立的组件级 node selector。
 
-#### NodePort 冲突检测
+#### 确认本次部署的推理端口
 
-`deploy.py` 在 `kubectl apply` 前会检查生成 YAML 中的 NodePort 是否已被集群占用。若冲突，交互提示（每个冲突端口一次）：
+| 部署方式 | 客户端使用的端口 | 默认值 |
+| --- | --- | --- |
+| Kubernetes（NodePort，含 RBG） | Coordinator 推理 Service 的 NodePort | `31015` |
+| Docker-only（host 网络，单容器或分角色） | Coordinator 所在宿主机的推理监听端口 | `1025` |
+| Coordinator-only | Coordinator 所在服务器的推理监听端口 | `1025` |
 
-- `y`：自动分配空闲 NodePort，并回写本次 `output_yamls`
-- `<port>`：使用你输入的端口号（需在建议范围内且未被占用）
-- `N`：保持冲突端口（与无此检测特性时相同），并打印修复指引；同时写入 coordinator/controller showlog 告警文件
+如果默认端口或配置中指定的推理端口已被占用，部署终端会显示冲突端口、建议的新端口和 `[y/n]`。输入 `y` 并按回车，使用提示的新端口继续本次部署。直接回车、拒绝或无法交互确认时，本次部署停止。端口空闲时，脚本直接使用该端口。Kubernetes 若配置 `coordinator_infer_node_port` 为 `"-"`，则由集群分配 NodePort。
 
-非 TTY（脚本/CI）场景按 `N` 处理。建议 NodePort 范围：`30000-32767`。
+在运行部署命令的终端查看本次推理入口。Docker-only 分角色部署时，请查看启动 Coordinator 的终端。输出格式如下：
 
-在交互式 TUI（不带参数运行 `deploy.py`）里部署时，同样的提示显示在 TUI 状态行，由 TUI 直接读取按键，无需离开界面；`Esc` 或直接回车与 `N` 等价，`Ctrl-C` 中止本次部署并回到 TUI 菜单。
+```text
+Coordinator 推理端口：<实际端口>（节点 IP：<实际节点 IP>）
+```
 
-同一 namespace 下由本服务自己占用的端口不算冲突，因此重复部署与 `--update_instance_num` 扩缩容不会被误判。InferServiceSet 模式下 CRD 会把 Service 重命名为 `{service_name}-{InferServiceSet 名}-{索引}-{role}`，该命名同样识别为本服务自有端口。
+待模型就绪后，将提示的节点 IP 和端口填入请求地址，模型名称填写 `user_config.json` 中的 `served_model_name`。下面以启用推理 TLS 的服务为例：
 
-说明：交互 remap 只修改本次部署使用的 `output_yamls`，**不会**自动回写 `user_config.json`。若需要把新端口持久化到配置里，请手动同步修改 `motor_deploy_config` 中对应的 `*_node_port` 字段。
+```bash
+curl --cacert '<CA证书路径>' 'https://<节点IP>:<推理端口>/v1/chat/completions' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"<served_model_name>","messages":[{"role":"user","content":"你好"}],"max_tokens":36}'
+```
+
+若部署使用 HTTP，将地址前缀改为 `http://` 并去掉 `--cacert` 参数。使用 IPv6 节点地址时，保留输出中 IP 两侧的方括号。若启用了客户端证书或推理鉴权，请沿用部署配置对应的凭据。
+
+#### 其他 Kubernetes NodePort 冲突
+
+标准 Kubernetes 部署会在应用资源前检查生成 YAML 中的 NodePort。对于可观测性等其他端口，可按提示输入 `y` 自动分配、输入指定端口，或选择 `n` 保留原配置。建议 NodePort 范围为 `30000-32767`。
+
+同一 namespace 下由本服务自己占用的端口可以继续使用。若希望以后部署时继续使用本次选定的 NodePort，请将端口写入 `motor_deploy_config` 中对应的 `*_node_port` 字段。
 
 ### vLLM Render Sidecar 配置
 
