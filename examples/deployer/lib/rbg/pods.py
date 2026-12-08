@@ -317,13 +317,11 @@ def render_role(
     elif plan['name'] == C.ROLE_KV_STORE:
         merge_env(container, kv_environment(config, addresses, master=True))
     elif plan['name'] == C.ROLE_KV_CONDUCTOR:
-        if "kv_store" not in addresses:
-            raise ValueError("KV Conductor requires a resolved kv_store address")
         merge_env(
             container,
             value_env(
                 {
-                    C.ENV_KVS_MASTER_SERVICE: addresses["kv_store"],
+                    C.ENV_KVS_MASTER_SERVICE: addresses.get("kv_store", ""),
                     C.ENV_KV_CONDUCTOR_PORT: integer(
                         config[C.KV_CONDUCTOR_CONFIG][C.KV_CONDUCTOR_PORT], "kv_conductor port", 1
                     ),
