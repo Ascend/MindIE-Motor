@@ -11,6 +11,7 @@
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -41,9 +42,7 @@ def test_build_manage_request_body_messages_requires_block_coords():
     with pytest.raises(ValueError):
         build_manage_request_body("s-1", "evict", model="m", target="messages")
 
-    body = build_manage_request_body(
-        "s-1", "evict", model="m", target="messages", block_start=0, block_end=6
-    )
+    body = build_manage_request_body("s-1", "evict", model="m", target="messages", block_start=0, block_end=6)
     assert body["agent_hint"]["context_management"]["edits"][0]["block_end"] == 6
 
 
@@ -99,9 +98,7 @@ async def test_missing_sender_degrades_to_warning():
 
 
 def test_summarize_edit_results_counts_status_and_ignores_garbage():
-    assert summarize_edit_results(
-        [{"op_status": True}, {"op_status": False}, "ignored", {}]
-    ) == (1, 1)
+    assert summarize_edit_results([{"op_status": True}, {"op_status": False}, "ignored", {}]) == (1, 1)
     assert summarize_edit_results(None) == (0, 0)
 
 
@@ -169,15 +166,18 @@ async def test_running_before_idle_timer_cancels_offload():
 @pytest.mark.asyncio
 async def test_idle_evict_runs_after_offload():
     calls: list[str] = []
+    evict_observed = asyncio.Event()
 
-    async def sender(_session_id: str, edit_type: str):
+    async def sender(_session_id: str, edit_type: str) -> list[dict[str, Any]]:
         calls.append(edit_type)
+        if edit_type == "evict":
+            evict_observed.set()
         return [{"op_status": True}]
 
     manager = AgentHintLifecycleManager(sender=sender, idle_offload_s=0.01, idle_evict_s=0.03)
     try:
         await manager.on_status("s-1", "pause")
-        await asyncio.sleep(0.06)
+        await asyncio.wait_for(evict_observed.wait(), timeout=2.0)
 
         assert calls == ["offload", "evict"]
         assert manager.stats()["offload_total"] == 1
