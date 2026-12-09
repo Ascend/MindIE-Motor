@@ -553,6 +553,8 @@ model_configs/
 | `kv_pool_node_selector` | KV Pool Pod 的自定义 `nodeSelector`。 |
 | `kv_conductor_node_selector` | KV Conductor Pod 的自定义 `nodeSelector`。 |
 
+在 `multi_deployment` 和 `infer_service_set` 模式下，Encode、Prefill 或 Decode 配置 `npu_chip_name` 后，对应自定义 selector 中的 `huawei.com/npu.chip.name` 如有填写，必须与该芯片名相同。预检和 YAML 生成都会拒绝冲突值。
+
 Node selector 字段均为 JSON 对象。自定义标签会与 deployer 根据 `hardware_type` 生成的硬件标签合并，例如：
 
 ```json

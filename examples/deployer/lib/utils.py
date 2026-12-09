@@ -193,7 +193,7 @@ def resolve_model_name(engine_section, default="Unknown"):
     return model_config.get("model_name", default)
 
 
-def obtain_engine_instance_total(deploy_config):
+def obtain_engine_instance_total(deploy_config, *, default_pd_instances: int | None = None):
     if C.HYBRID_INSTANCES_NUM in deploy_config:
         try:
             hybrid_instances = int(deploy_config[C.HYBRID_INSTANCES_NUM])
@@ -201,13 +201,13 @@ def obtain_engine_instance_total(deploy_config):
             raise ValueError(f"{C.HYBRID_INSTANCES_NUM} must be an integer") from e
         return hybrid_instances, 0
 
-    if C.P_INSTANCES_NUM not in deploy_config:
+    if default_pd_instances is None and C.P_INSTANCES_NUM not in deploy_config:
         raise KeyError(f"{C.P_INSTANCES_NUM} is required in motor_deploy_config")
-    if C.D_INSTANCES_NUM not in deploy_config:
+    if default_pd_instances is None and C.D_INSTANCES_NUM not in deploy_config:
         raise KeyError(f"{C.D_INSTANCES_NUM} is required in motor_deploy_config")
     try:
-        p_instances = int(deploy_config[C.P_INSTANCES_NUM])
-        d_instances = int(deploy_config[C.D_INSTANCES_NUM])
+        p_instances = int(deploy_config.get(C.P_INSTANCES_NUM, default_pd_instances))
+        d_instances = int(deploy_config.get(C.D_INSTANCES_NUM, default_pd_instances))
     except (TypeError, ValueError) as e:
         raise ValueError(f"{C.P_INSTANCES_NUM} and {C.D_INSTANCES_NUM} must be integers") from e
     return p_instances, d_instances
@@ -404,7 +404,9 @@ def apply_template_spec(workload_data, role_config):
 
 
 def get_pd_heterogeneous_chip_name(user_config, node_type):
+    """Read the role chip constraint (legacy helper name retained for callers)."""
     field_map = {
+        C.NODE_TYPE_E: (C.MOTOR_ENGINE_ENCODE_CONFIG, C.NPU_CHIP_NAME_KEY),
         C.NODE_TYPE_P: (C.MOTOR_ENGINE_PREFILL_CONFIG, C.NPU_CHIP_NAME_KEY),
         C.NODE_TYPE_D: (C.MOTOR_ENGINE_DECODE_CONFIG, C.NPU_CHIP_NAME_KEY),
     }

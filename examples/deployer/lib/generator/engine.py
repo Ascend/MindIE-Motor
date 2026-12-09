@@ -378,13 +378,26 @@ def apply_node_selector_by_hardware(pod_spec, hardware_type):
         node_selector[C.ACCELERATOR] = C.ACCELERATOR_A5
 
 
+_ENGINE_NODE_SELECTOR_KEYS = {
+    C.NODE_TYPE_E: C.ENCODE_NODE_SELECTOR,
+    C.NODE_TYPE_P: C.PREFILL_NODE_SELECTOR,
+    C.NODE_TYPE_D: C.DECODE_NODE_SELECTOR,
+    C.NODE_TYPE_U: C.HYBRID_NODE_SELECTOR,
+    C.HYBRID_ENGINE_PREFIX: C.HYBRID_NODE_SELECTOR,
+}
+
+
 def apply_pd_heterogeneous_node_selector(pod_spec, user_config, node_type):
     chip_name = get_pd_heterogeneous_chip_name(user_config, node_type)
     if not chip_name:
         return
+    selector_key = _ENGINE_NODE_SELECTOR_KEYS[node_type]
+    overrides = user_config[C.MOTOR_DEPLOY_CONFIG].get(selector_key)
+    if isinstance(overrides, dict) and overrides.get(C.NPU_CHIP_NAME_LABEL, chip_name) != chip_name:
+        raise ValueError(f"{selector_key}.{C.NPU_CHIP_NAME_LABEL} conflicts with engine chip {chip_name!r}")
     pod_spec.setdefault(C.NODE_SELECTOR, {})[C.NPU_CHIP_NAME_LABEL] = chip_name
     logger.info(
-        "Applied PD heterogeneous node selector: node_type=%s, %s=%s",
+        "Applied engine chip node selector: node_type=%s, %s=%s",
         node_type,
         C.NPU_CHIP_NAME_LABEL,
         chip_name,
@@ -403,27 +416,28 @@ def apply_engine_node_selector_overrides(pod_spec, deploy_config, node_type):
     # Callers pass either a node_type ("e"/"p"/"d"/"u", from engine generation) or an
     # engine prefix ("p"/"d"/"e"/"hybrid", from infer_service_set and RBG rendering),
     # so both spellings of the PD hybrid key must be accepted.
-    selector_key = {
-        C.NODE_TYPE_E: C.ENCODE_NODE_SELECTOR,
-        C.NODE_TYPE_P: C.PREFILL_NODE_SELECTOR,
-        C.NODE_TYPE_D: C.DECODE_NODE_SELECTOR,
-        C.NODE_TYPE_U: C.HYBRID_NODE_SELECTOR,
-        C.HYBRID_ENGINE_PREFIX: C.HYBRID_NODE_SELECTOR,
-    }.get(node_type)
+    selector_key = _ENGINE_NODE_SELECTOR_KEYS.get(node_type)
     if not selector_key:
         return
     apply_node_selector_override(pod_spec, deploy_config, selector_key)
 
 
-def set_engine_node_selector(deployment_data, user_config, node_type):
+def build_engine_node_selector(user_config, node_type, template_selector=None):
+    """Apply the configured constraints on top of an optional template selector."""
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
-    modify_sp_block_num(deployment_data, node_type, deploy_config)
-    hardware_type = deploy_config[C.HARDWARE_TYPE]
-    pod_spec = deployment_data[C.SPEC][C.TEMPLATE][C.SPEC]
-    pod_spec[C.NODE_SELECTOR] = pod_spec.get(C.NODE_SELECTOR, {})
+    pod_spec = {C.NODE_SELECTOR: dict(template_selector or {})}
+    hardware_type = deploy_config.get(C.HARDWARE_TYPE, C.HARDWARE_TYPE_800I_A2)
     apply_node_selector_by_hardware(pod_spec, hardware_type)
     apply_pd_heterogeneous_node_selector(pod_spec, user_config, node_type)
     apply_engine_node_selector_overrides(pod_spec, deploy_config, node_type)
+    return pod_spec[C.NODE_SELECTOR]
+
+
+def set_engine_node_selector(deployment_data, user_config, node_type):
+    deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
+    modify_sp_block_num(deployment_data, node_type, deploy_config)
+    pod_spec = deployment_data[C.SPEC][C.TEMPLATE][C.SPEC]
+    pod_spec[C.NODE_SELECTOR] = build_engine_node_selector(user_config, node_type, pod_spec.get(C.NODE_SELECTOR))
 
 
 def set_weight_mount(pod_spec, container, weight_mount_path, read_only=False):

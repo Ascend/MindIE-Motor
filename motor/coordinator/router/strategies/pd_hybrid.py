@@ -334,7 +334,7 @@ class PDHybridRouter(BaseRouter):
                 yield client
 
     async def handle_request(self, *, manage_request_context: bool = True) -> Response:
-        req_data = self.req_info.req_data.copy()
+        req_data = self._copy_request_body(self.req_info.req_data)
 
         if self.req_info.req_data.get("stream", False):
             self._stream_commit_controller = StreamCommitController.requiring({"engine"})
@@ -345,6 +345,13 @@ class PDHybridRouter(BaseRouter):
                 timeout=self._stream_overall_timeout(),
             )
         return await self._generate_post(req_data, manage_request_context=manage_request_context)
+
+    def _copy_request_body(self, req_data: dict[str, Any]) -> dict[str, Any]:
+        """Keep original media and remove EPD handles from hybrid requests."""
+        body = req_data.copy()
+        if self._active_epd_config() is not None:
+            body.pop("ec_transfer_params", None)
+        return body
 
     def _mark_stream_body_sent(self) -> None:
         self._stream_body_sent = True
@@ -701,7 +708,7 @@ class PDHybridRouter(BaseRouter):
         if self._render_execution_mode() is RenderExecutionMode.RENDER_PREFILL_NATIVE_DECODE:
             requests = []
             for index, tokenized in enumerate(tokenized_inputs):
-                body = (request_data or self.req_info.req_data).copy()
+                body = self._copy_request_body(request_data or self.req_info.req_data)
                 body["stream"] = allow_streaming
                 adapter.inject_request_id(
                     body,
@@ -1009,7 +1016,7 @@ class PDHybridRouter(BaseRouter):
             self._streaming_render_session = render_session
             self.logger.warning("Running stream fallback to hybrid mode in existing request context")
             stream_adapter_state: dict[str, Any] = {}
-            request_data = req_data.copy()
+            request_data = self._copy_request_body(req_data)
             if self.config.exception_config.reschedule_enabled:
                 request_data["return_token_ids"] = True
             if is_resume:
