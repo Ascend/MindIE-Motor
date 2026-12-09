@@ -13,6 +13,7 @@
 import asyncio
 import json
 from contextlib import nullcontext
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 from urllib.error import HTTPError
 
@@ -20,7 +21,6 @@ import pytest
 
 from motor.coord import __main__ as cli
 from motor.coord import bootstrap
-from motor.coordinator import main as coordinator
 from motor.coordinator import register
 
 
@@ -56,6 +56,18 @@ def test_invalid_groups_fail_before_start(group, capsys):
     assert "--decode group 1" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("use_template", [False, True])
+def test_packaged_features_require_explicit_config(use_template):
+    flags = ["--prefill", "127.0.0.1:7100", "--decode", "127.0.0.1:7200"]
+    if use_template:
+        template = Path(__file__).resolve().parents[2] / "packaging/coordinator/coordinator.json"
+        flags.extend(["--config", str(template)])
+    cfg = cli.load_config(cli.parse_args(flags))
+    assert cfg.render_config.enable is use_template
+    assert cfg.scheduler_config.uses_kv_cache_affinity() is use_template
+    assert cfg.scheduler_config.kv_conductor_config.conductor_service == ("127.0.0.1" if use_template else "")
+
+
 def test_both_roles_required():
     with pytest.raises(SystemExit):
         cli.parse_args(["--prefill", "127.0.0.1:8000"])
@@ -75,12 +87,16 @@ def test_registration_uses_one_complete_set_and_waits_for_readiness(monkeypatch,
     readiness = iter([False, True])
     membership_reads = []
     decode_attempts = iter([False, True])
+    decode_replies = iter(["<html>", '{"data":{}}', '{"data":[null]}'])
 
     def http(method, url, body=None, timeout=10, headers=None):
         if url.endswith("/v1/models"):
-            if ":7200/" in url and not next(decode_attempts):
+            if ":7200/" in url and not next(decode_attempts, True):
                 assert not payloads
                 raise ConnectionRefusedError
+            if ":7200/" in url and (invalid := next(decode_replies, None)) is not None:
+                assert not payloads
+                return 200, invalid
             models = ["local", "model", "alias"] if ":7100/" in url else ["alias", "model"]
             if bad_model and ":7101/" in url:
                 models = ["other"]
@@ -106,12 +122,27 @@ def test_registration_uses_one_complete_set_and_waits_for_readiness(monkeypatch,
     monkeypatch.setattr(bootstrap.time, "sleep", lambda _: None)
     argv = ["--prefill", "127.0.0.1:7100,127.0.0.1:7101", "--decode", "127.0.0.1:7200"]
     mode = cli.parse_args(["--prefill", "127.0.0.1:7100", "--decode", "127.0.0.1:7200", *flags]).dispatch_mode
+    settings = dict(
+        prefill=[argv[1]],
+        decode=[argv[3]],
+        mgmt_port=1026,
+        host="127.0.0.1",
+        port=8000,
+        timeout=5,
+        dispatch_mode=mode,
+        api_key_file="",
+        infer_tls={},
+        callbacks=[],
+        render_names=[],
+        render_address=None,
+        conductor_address=None,
+    )
     if bad_model:
-        with pytest.raises(SystemExit, match="check --served-model-name"):
-            bootstrap.main(argv, "http", 8000, mode)
+        with pytest.raises(ValueError, match="check --served-model-name"):
+            bootstrap.main(settings)
         assert not payloads
         return
-    bootstrap.main(argv, "http", 8000, mode)
+    bootstrap.main(settings)
     assert len(payloads) == 1
     assert payloads[0]["event"] == "set"
     assert all(item["dispatch_capabilities"] == [capability] for item in payloads[0]["instances"])
@@ -131,14 +162,11 @@ def test_membership_probe_rejects_invalid_credentials(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_registration_failure_stops_daemon_and_uses_allocated_port(monkeypatch):
+async def test_registration_failure_stops_daemon_and_uses_allocated_port(monkeypatch, tmp_path):
     args = cli.parse_args(["--prefill", "127.0.0.1:7100", "--decode", "127.0.0.1:7101"])
-    config = Mock()
-    config.mgmt_tls_config.enable_tls = False
-    config.infer_tls_config.enable_tls = False
-    config.mgmt_api_key_config.enable_api_key = False
+    config = cli.load_config(args)
     config.api_config.coordinator_api_mgmt_port = 11000
-    monkeypatch.setattr(coordinator, "prepare_config", Mock(return_value=config))
+    monkeypatch.setattr("motor.coord.components.preflight", lambda _: None)
     released = asyncio.Event()
 
     async def run():
@@ -147,23 +175,23 @@ async def test_registration_failure_stops_daemon_and_uses_allocated_port(monkeyp
         finally:
             released.set()
 
-    monkeypatch.setattr(coordinator, "CoordinatorDaemon", Mock(return_value=Mock(run=run)))
+    monkeypatch.setattr(
+        "motor.coordinator.daemon.coordinator_daemon.CoordinatorDaemon", Mock(return_value=Mock(run=run))
+    )
     listener = Mock(return_value=nullcontext(Mock()))
     monkeypatch.setattr(cli.socket, "create_server", listener)
     registration = AsyncMock(side_effect=RuntimeError("registration failed"))
     monkeypatch.setattr(cli, "register_topology", registration)
     with pytest.raises(RuntimeError, match="registration failed"):
-        await cli.serve(args)
+        await cli.run_services(args, config, tmp_path)
     assert released.is_set()
     assert config.scheduler_config.enable_pd_separation_fallback_to_hybrid is False
     listener.assert_called_once_with(("127.0.0.1", 11000))
-    registration.assert_awaited_once_with(args, "127.0.0.1", 11000, "", False, ())
+    assert registration.await_args.args[0]["mgmt_port"] == 11000
 
 
 @pytest.mark.asyncio
-async def test_registration_timeout_warns_and_keeps_worker(monkeypatch, capsys):
-    args = cli.parse_args(["--prefill", "127.0.0.1:7100", "--decode", "127.0.0.1:7101"])
-    args.startup_timeout = 0.02
+async def test_registration_keeps_waiting_for_engines(monkeypatch):
     worker = Mock(returncode=None)
     stopped = asyncio.Event()
 
@@ -176,8 +204,8 @@ async def test_registration_timeout_warns_and_keeps_worker(monkeypatch, capsys):
     worker.kill.side_effect = stopped.set
     monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=worker))
     asyncio.get_running_loop().call_later(0.06, stopped.set)
-    await cli.register_topology(args, "127.0.0.1", 11000, "")
-    assert "WARNING" in capsys.readouterr().err
+    worker.stdin.drain = AsyncMock()
+    await cli.register_topology({"timeout": 0.02})
     worker.kill.assert_not_called()
 
 
@@ -186,22 +214,56 @@ async def test_registration_timeout_warns_and_keeps_worker(monkeypatch, capsys):
     "host, base, message",
     [("0.0.0.0", 12000, "POD_IP"), ("127.0.0.1", 0, "base_port"), ("127.0.0.1", 65535, "base_port")],
 )
-async def test_invalid_cdp_callback_rejected_before_binding(monkeypatch, host, base, message):
+async def test_invalid_cdp_callback_rejected_before_binding(monkeypatch, tmp_path, host, base, message):
     args = cli.parse_args(["--prefill", "127.0.0.1:7100", "--decode", "127.0.0.1:7200", "--dispatch-mode", "cdp"])
     config = Mock()
     config.mgmt_tls_config.enable_tls = False
     config.inference_workers_config.num_workers = 2
     config.inference_workers_config.worker_metaserver_base_port = base
-    monkeypatch.setattr(coordinator, "prepare_config", lambda *_: config)
     monkeypatch.setattr("motor.coordinator.process.inference_manager.metaserver_bind_host", lambda _: host)
     with pytest.raises(ValueError, match=message):
-        await cli.serve(args)
+        await cli.run_services(args, config, tmp_path)
 
 
-def test_cdp_requires_callback_on_every_worker(monkeypatch):
-    def http(method, url, timeout):
-        paths = {"/v1/metaserver": {"post": {}}} if ":12000/" in url else {}
-        return 200, json.dumps({"paths": paths})
+def test_conductor_requires_each_prefill_rank(monkeypatch):
+    workers = {"workers": [{"instance_id": "P", "endpoints": {"0": {}}}]}
+    monkeypatch.setattr(register, "http_json", Mock(return_value=(200, json.dumps(workers))))
+    required = {("P", 0): "10.0.0.1:8000", ("P", 1): "10.0.0.1:8001"}
+    assert bootstrap.missing_registrations("localhost:13333", required, 1) == ["10.0.0.1:8001"]
 
-    monkeypatch.setattr(register, "http_json", http)
-    assert not bootstrap.callbacks_ready(("127.0.0.1:12000", "127.0.0.1:12001"))
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_config_merge_and_environment_isolation(tmp_path, monkeypatch, wrapped):
+    monkeypatch.setenv("USER_CONFIG_PATH", str(tmp_path / "unused.json"))
+    path = tmp_path / "chosen.json"
+    config = {"api_config": {"coordinator_api_infer_port": 8000}}
+    path.write_text(json.dumps({"motor_coordinator_config": config} if wrapped else config))
+    flags = ["--prefill", "127.0.0.1:7100", "--decode", "127.0.0.1:7200", "--host", "127.0.0.3", "--port", "9000"]
+    effective = cli.load_config(cli.parse_args([*flags, "--config", str(path)]))
+    assert effective.api_config.coordinator_api_host == "127.0.0.3"
+    assert effective.api_config.coordinator_api_infer_port == 8000
+    assert not effective.scheduler_config.enable_pd_separation_fallback_to_hybrid
+    assert cli.load_config(cli.parse_args(flags)).api_config.coordinator_api_infer_port == 9000
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        None,
+        "",
+        "{",
+        '{"render_confg": {}}',
+        '{"render_config":{"endpoint":{"port":0}}}',
+        '{"render_config":{"endpoint":{"port":65536}}}',
+        '{"render_config": {"enable": "true"}}',
+        '{"motor_coordinator_config": {}, "api_config": {}}',
+        '{"scheduler_config": {"enable_pd_separation_fallback_to_hybrid": true}}',
+    ],
+)
+def test_invalid_config_identifies_the_file(tmp_path, document):
+    path = tmp_path / "invalid.json"
+    if document is not None:
+        path.write_text(document)
+    args = cli.parse_args(["--prefill", "127.0.0.1:7100", "--decode", "127.0.0.1:7200", "--config", str(path)])
+    with pytest.raises(ValueError, match="invalid.json"):
+        cli.load_config(args)

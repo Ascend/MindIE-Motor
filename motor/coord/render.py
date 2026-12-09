@@ -1,0 +1,1 @@
+../../examples/deployer/lib/generator/render.py

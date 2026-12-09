@@ -38,6 +38,13 @@ class BaseCoordinatorServer:
         self._config_lock = threading.RLock()
         self.coordinator_config: CoordinatorConfig | None = None
         self._initialize_config(config)
+        if self.coordinator_config.discover_registered_model is True:
+            from motor.coordinator.api_client.conductor_api_client import ConductorApiClient
+            from motor.coordinator.api_client.controller_api_client import ControllerApiClient
+
+            # Management and each inference worker own one server per process; these clients share its config.
+            ConductorApiClient.coordinator_config = self.coordinator_config
+            ControllerApiClient.coordinator_config = self.coordinator_config
         self._service_start_timestamp = int(datetime.now(timezone.utc).timestamp())
 
     @staticmethod

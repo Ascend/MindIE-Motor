@@ -22,7 +22,7 @@ python -m pip install 'grpcio-tools==1.82.1' 'protobuf>=7.35.1,<8' 'setuptools>=
 mkdir -p "$stage/scripts"
 python packaging/coordinator/stage_package.py "$stage"
 cp scripts/generate_proto.sh "$stage/scripts/"
-cp packaging/coordinator/pyproject.toml LICENSE.md "$stage/"
+cp packaging/coordinator/pyproject.toml packaging/coordinator/coordinator.json LICENSE.md "$stage/"
 bash "$stage/scripts/generate_proto.sh"
 
 crate=motor/coordinator/workload_shm_rs
@@ -41,6 +41,8 @@ else
     install -Dm755 "$native_target/release/$lib" "$native"
 fi
 install -Dm755 "$native" "$stage/coord/coordinator/workload_shm_rs/lib/$lib"
+motor_prepare_kv_conductor "$root/motor/kv_conductor"
+install -Dm755 motor/kv_conductor/bin/kv-conductor "$stage/coord/kv_conductor/bin/kv-conductor"
 arch=$(uname -m)
 printf '[bdist_wheel]\nplat_name = linux_%s\n' "$arch" > "$stage/setup.cfg"
 python3 -m pip wheel --no-deps --no-build-isolation --wheel-dir "$stage/wheels" "$stage"
@@ -54,7 +56,11 @@ from zipfile import ZipFile
 path, arch = sys.argv[1:]
 with ZipFile(path) as wheel:
     roots = {name.split("/", 1)[0] for name in wheel.namelist()}
-    if roots != {"coord", Path(path).name.split("-py3-")[0] + ".dist-info"}:
+    stem = Path(path).name.split("-py3-")[0]
+    data = [n for n in wheel.namelist() if n.startswith(stem + ".data/")]
+    if data != [stem + ".data/data/share/mindie-motor-coord/coordinator.json"]:
+        sys.exit(f"Unexpected wheel data files: {data}")
+    if roots != {"coord", stem + ".dist-info", stem + ".data"}:
         sys.exit(f"Unexpected wheel contents: {sorted(roots)}")
     for member in ("coord/__init__.py", "coord/__main__.py", "coord/bootstrap.py"):
         wheel.getinfo(member)
@@ -62,11 +68,14 @@ with ZipFile(path) as wheel:
         for suffix in ("_pb2.py", "_pb2_grpc.py"):
             if not wheel.getinfo(f"coord/common/etcd/proto/{proto}{suffix}").file_size:
                 sys.exit(f"Empty generated module: {proto}{suffix}")
-    elf = wheel.read("coord/coordinator/workload_shm_rs/lib/libmindie_workload_shm.so")
     machine = {"aarch64": 183, "x86_64": 62}.get(arch)
-    if (machine is None or elf[:6] != b"\x7fELF\x02\x01"
-            or int.from_bytes(elf[18:20], "little") != machine):
-        sys.exit(f"Native library does not match Linux {arch}")
+    for name in ("coord/coordinator/workload_shm_rs/lib/libmindie_workload_shm.so", "coord/kv_conductor/bin/kv-conductor"):
+        with wheel.open(name) as member:
+            header = member.read(20)
+        if len(header) != 20 or header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != machine:
+            sys.exit(f"{name} does not match Linux {arch}")
+    if not (wheel.getinfo("coord/kv_conductor/bin/kv-conductor").external_attr >> 16 & 0o111):
+        sys.exit("kv-conductor is not executable")
     metadata = next(name for name in wheel.namelist() if name.endswith(".dist-info/WHEEL"))
     tag = f"py3-none-linux_{arch}"
     if tag not in message_from_bytes(wheel.read(metadata)).get_all("Tag", []) or not path.endswith(f"-{tag}.whl"):

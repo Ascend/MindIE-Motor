@@ -2,7 +2,18 @@
 
 在物理机/虚拟机（无K8s）上单独部署MindIE Motor Coordinator，对接已存在的原生vLLM Prefill/Decode 引擎，支持多P D。Coordinator是纯CPU服务，不依赖NPU、Controller和Node Manager。
 
-## 部署总流程
+## Python 入口
+
+独立包使用 `python3 -m coord`，加装 Motor 后也可使用 `python3 -m motor.coord`。两者均通过 `--prefill` 和 `--decode` 注册实例。省略 `--config` 时使用基础负载均衡。
+
+需要文本分词和 Prefill KV 亲和时，从 `python3 -m coord --help` 查看随包 JSON 的路径，复制为 `./coordinator.json`。模板已开启 Rust Render、本地 Conductor 和亲和调度。将 `launch_args.model` 和 `kv_conductor_config.model_path` 设为容器内模型目录，`served_model_name` 设为引擎对外服务名。确认 Prefill 开启前缀缓存与 KV 事件发布，且 `block_size`、`npu_endpoint` 与引擎一致。
+
+```bash
+python3 -m coord --config ./coordinator.json --host 10.0.0.5 \
+  --prefill '10.0.0.1:7100,7101' --decode 10.0.0.2:7200
+```
+
+## Shell 部署总流程
 
 1. 获取代码并安装依赖和MindIE Motor。
 2. （可选）编写`coordinator.json`。
