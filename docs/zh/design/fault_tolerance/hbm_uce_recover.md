@@ -6,9 +6,9 @@ HBM UCE 快恢用于 HBM 多 bit 不可纠正错误（`0x80E01801`）场景：�
 
 三种快恢（HBM UCE、Token 重推、无故障码）的统一决策与分支选择见[引擎快恢执行策略](fast_recovery_strategy.md)，本文只描述 HBM 分支。
 
-## 模块职责
+## 模块说明
 
-| 模块 | 职责 |
+| 模块 | 说明 |
 |------|------|
 | Motor / Controller | 识别 1801 与软件 UNHEALTHY，暂停调度、下发恢复命令，确认引擎恢复与清码结果，失败时转引擎重拉起或实例重配置 |
 | Motor / NodeManager | 汇总各 DP 的引擎状态并上报，向本地引擎广播恢复命令，透传状态与错误 |
@@ -20,19 +20,9 @@ HBM UCE 快恢用于 HBM 多 bit 不可纠正错误（`0x80E01801`）场景：�
 
 ## 故障恢复流程
 
-```mermaid
-flowchart LR
-    H[驱动与固件告警] --> D[DevicePlugin / ConfigMap]
-    D --> C[Controller / FaultManager]
-    C -->|恢复命令| N[NodeManager]
-    N -->|状态上报| C
-    N -->|恢复命令| E[EngineCore]
-    E -->|引擎状态| N
-    E -->|恢复协调与 KV 清理计划| W[Ascend Worker]
-    W -->|恢复结果| E
-    W --> R[底层设备与内存恢复]
-    E --> K[Scheduler / Connector 状态清理]
-```
+<p align="center" markdown="1">
+  <img alt="快恢框架图" src="../../imgs/hbm_uce_recover_framework.png" width="70%" />
+</p>
 
 <p align="center"><b>图1 快恢框架图</b></p>
 
