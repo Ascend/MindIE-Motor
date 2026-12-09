@@ -10,9 +10,11 @@
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 import lib.constant as C
+from lib.config_validator import validate_node_selectors
 from lib.generator import k8s_utils
 from lib.generator.controller import generate_yaml_controller
 from lib.generator.coordinator import generate_yaml_coordinator
@@ -66,13 +68,18 @@ def _engine_node_selector(tmp_path, user_config, node_type):
     return data[C.SPEC][C.TEMPLATE][C.SPEC][C.NODE_SELECTOR], data
 
 
-def test_a2_engine_node_selector_keeps_accelerator_type(tmp_path):
+@pytest.mark.parametrize(("explicit_hardware", "override"), [(True, None), (False, None), (True, "module-910b-8")])
+def test_a2_engine_node_selector_keeps_accelerator_type(tmp_path, explicit_hardware, override):
     """A2/A3 share "accelerator", so accelerator-type must stay to tell them apart."""
     user_config = _pd_user_config(C.HARDWARE_TYPE_800I_A2)
+    if not explicit_hardware:
+        del user_config[C.MOTOR_DEPLOY_CONFIG][C.HARDWARE_TYPE]
+    if override:
+        user_config[C.MOTOR_DEPLOY_CONFIG][C.PREFILL_NODE_SELECTOR] = {C.ACCELERATOR_TYPE: override}
     node_selector, _ = _engine_node_selector(tmp_path, user_config, C.NODE_TYPE_P)
     assert node_selector == {
         C.ACCELERATOR: C.ACCELERATOR_910,
-        C.ACCELERATOR_TYPE: C.ACCELERATOR_TYPE_A3,  # stub value from conftest
+        C.ACCELERATOR_TYPE: override or C.ACCELERATOR_TYPE_A3,  # stub default from conftest
     }
 
 
@@ -220,3 +227,76 @@ def test_infer_service_set_kv_conductor_image_override(tmp_path, monkeypatch):
     role = get_infer_role(infer_doc, C.ROLE_KV_CONDUCTOR)
     assert role is not None
     assert role[C.SPEC][C.TEMPLATE][C.SPEC][C.CONTAINERS][0][C.IMAGE] == "mindie:kv-conductor"
+
+
+@pytest.mark.parametrize("chip", ["Ascend950DT", "Ascend950PR"])
+def test_encode_selector_matches_both_manifests_and_preflight(tmp_path, monkeypatch, chip):
+    config = _pd_user_config(
+        C.HARDWARE_TYPE_ASCEND950,
+        extra_deploy={
+            C.E_INSTANCES_NUM: 1,
+            C.SINGER_E_INSTANCES_NUM: 1,
+            C.E_POD_NPU_NUM: 1,
+            C.ENCODE_NODE_SELECTOR: {"kubernetes.io/hostname": "work-11"},
+        },
+    )
+    config[C.MOTOR_ENGINE_ENCODE_CONFIG] = {C.NPU_CHIP_NAME_KEY: chip}
+    expected = {C.ACCELERATOR: C.ACCELERATOR_A5, C.NPU_CHIP_NAME_LABEL: chip, "kubernetes.io/hostname": "work-11"}
+    selector, _ = _engine_node_selector(tmp_path, config, C.NODE_TYPE_E)
+    assert selector == expected
+    output = tmp_path / "infer-epd.yaml"
+    generate_yaml_infer_service_set(
+        str(DEPLOYER_ROOT / "yaml_template/infer_service_template.yaml"), str(output), config
+    )
+    infer = _find_infer_service_set_doc(load_yaml(str(output), False))
+    encode = get_infer_role(infer, C.ROLE_ENCODE)
+    assert encode[C.SPEC][C.TEMPLATE][C.SPEC][C.NODE_SELECTOR] == expected
+    assert encode[C.REPLICAS] == 1
+    observed = []
+    monkeypatch.setattr(
+        "lib.config_validator._validate_node_labels_exist", lambda labels, role: observed.append((labels, role))
+    )
+    validate_node_selectors(config)
+    assert observed[0] == (expected, "encode(E)")
+
+
+@pytest.mark.parametrize(
+    ("engine_key", "selector_key"),
+    [
+        (C.MOTOR_ENGINE_ENCODE_CONFIG, C.ENCODE_NODE_SELECTOR),
+        (C.MOTOR_ENGINE_PREFILL_CONFIG, C.PREFILL_NODE_SELECTOR),
+        (C.MOTOR_ENGINE_DECODE_CONFIG, C.DECODE_NODE_SELECTOR),
+    ],
+)
+def test_conflicting_engine_chip_is_rejected_before_cluster_query(monkeypatch, engine_key, selector_key):
+    config = _pd_user_config(
+        C.HARDWARE_TYPE_ASCEND950,
+        extra_deploy={C.E_INSTANCES_NUM: 1, selector_key: {C.NPU_CHIP_NAME_LABEL: "Ascend950PR"}},
+    )
+    config[engine_key] = {C.NPU_CHIP_NAME_KEY: "Ascend950DT"}
+    monkeypatch.setattr("lib.config_validator._validate_node_labels_exist", lambda *_: pytest.fail("must fail locally"))
+    with pytest.raises(ValueError, match=rf"{selector_key}\.{C.NPU_CHIP_NAME_LABEL} conflicts"):
+        validate_node_selectors(config)
+
+
+@pytest.mark.parametrize("field", [C.E_INSTANCES_NUM, C.P_INSTANCES_NUM, C.HYBRID_INSTANCES_NUM])
+def test_preflight_reports_invalid_instance_count_before_cluster_query(monkeypatch, field):
+    config = _pd_user_config(C.HARDWARE_TYPE_ASCEND950, extra_deploy={field: None})
+    monkeypatch.setattr("lib.config_validator._validate_node_labels_exist", lambda *_: pytest.fail("must fail locally"))
+    with pytest.raises(ValueError, match=field):
+        validate_node_selectors(config)
+
+
+@pytest.mark.parametrize("pd_replicas,roles", [(1, ["prefill(P)", "decode(D)"]), (0, ["engine"])])
+def test_preflight_checks_base_hardware_when_all_roles_are_disabled(monkeypatch, pd_replicas, roles):
+    config = _pd_user_config(
+        C.HARDWARE_TYPE_ASCEND950,
+        extra_deploy={C.E_INSTANCES_NUM: 0, C.P_INSTANCES_NUM: pd_replicas, C.D_INSTANCES_NUM: pd_replicas},
+    )
+    config[C.MOTOR_ENGINE_ENCODE_CONFIG] = {C.NPU_CHIP_NAME_KEY: "missing-chip"}
+    observed = []
+    monkeypatch.setattr(
+        "lib.config_validator._validate_node_labels_exist", lambda labels, role: observed.append((labels, role))
+    )
+    validate_node_selectors(config)
+    assert observed == [({C.ACCELERATOR: C.ACCELERATOR_A5}, role) for role in roles]

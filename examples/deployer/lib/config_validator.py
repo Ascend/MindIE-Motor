@@ -16,7 +16,8 @@ import shutil
 import subprocess
 
 import lib.constant as C
-from lib.utils import logger, load_yaml, get_pd_heterogeneous_chip_name
+from lib.utils import load_yaml, logger, obtain_engine_e_instance_total, obtain_engine_instance_total
+from lib.generator.engine import build_engine_node_selector
 from lib.generator.infer_service import get_infer_role, _find_infer_service_set_doc
 from lib.generator.k8s_utils import get_accelerator_type_from_cluster, get_deploy_mode_from_config
 from lib.update_config_whitelist import collect_changed_paths
@@ -267,33 +268,27 @@ def _validate_node_labels_exist(labels, node_desc):
 
 
 def validate_node_selectors(user_config):
-    """Validate that cluster nodes exist for every nodeSelector combination to be used.
-
-    Always validates base hardware labels (accelerator).
-    When Prefill/Decode chip names are set, additionally validates those labels.
-    """
+    """Check the configured selectors of enabled engine roles, including Encode."""
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
-    hardware_type = deploy_config.get(C.HARDWARE_TYPE)
+    hardware_type = deploy_config.get(C.HARDWARE_TYPE, C.HARDWARE_TYPE_800I_A2)
     base_labels = _get_hardware_node_labels(hardware_type)
-    prefill_chip = get_pd_heterogeneous_chip_name(user_config, C.NODE_TYPE_P)
-    decode_chip = get_pd_heterogeneous_chip_name(user_config, C.NODE_TYPE_D)
-
-    if prefill_chip or decode_chip:
-        prefill_labels = {**base_labels}
-        if prefill_chip:
-            prefill_labels[C.NPU_CHIP_NAME_LABEL] = prefill_chip
-        decode_labels = {**base_labels}
-        if decode_chip:
-            decode_labels[C.NPU_CHIP_NAME_LABEL] = decode_chip
-        _validate_node_labels_exist(prefill_labels, "prefill(P)")
-        _validate_node_labels_exist(decode_labels, "decode(D)")
-        logger.info(
-            "PD heterogeneous node selectors validated: prefill -> %s, decode -> %s",
-            prefill_labels,
-            decode_labels,
-        )
-        return
-    _validate_node_labels_exist(base_labels, "engine")
+    encode_total = obtain_engine_e_instance_total(deploy_config)
+    prefill_or_union_total, decode_total = obtain_engine_instance_total(deploy_config, default_pd_instances=1)
+    roles = [(C.NODE_TYPE_E, "encode(E)", encode_total)]
+    if C.HYBRID_INSTANCES_NUM in deploy_config:
+        roles.append((C.NODE_TYPE_U, "union(U)", prefill_or_union_total))
+    else:
+        roles += [
+            (C.NODE_TYPE_P, "prefill(P)", prefill_or_union_total),
+            (C.NODE_TYPE_D, "decode(D)", decode_total),
+        ]
+    selectors = [
+        (build_engine_node_selector(user_config, node_type), description)
+        for node_type, description, count in roles
+        if count > 0
+    ]
+    for labels, description in selectors or [(base_labels, "engine")]:
+        _validate_node_labels_exist(labels, description)
 
 
 _ALLOWED_HA_SCHEMES = ("etcd://", "redis://")

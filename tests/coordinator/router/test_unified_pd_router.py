@@ -32,7 +32,7 @@ from motor.common.resources.endpoint import (
 )
 from motor.common.resources.instance import Instance, InsStatus, ParallelConfig, PDRole
 from motor.config.coordinator import CoordinatorConfig, ExceptionConfig, SchedulerType
-from motor.coordinator.domain import ScheduledResource
+from motor.coordinator.domain import InstanceReadiness, ScheduledResource
 from motor.coordinator.domain.request_manager import RequestManager
 from motor.coordinator.models.request import RequestInfo, ReqState
 from motor.coordinator.render.models import DerenderedStreamChunk, TokenizerSource
@@ -306,6 +306,112 @@ async def _run_vllm_handoff(
 
     monkeypatch.setattr(router, "_client_for", _client_for)
     return await router.handle_request(), d_client
+
+
+def _strict_epd_router(
+    monkeypatch: pytest.MonkeyPatch, request_id: str, *, stream: bool = False
+) -> tuple[UnifiedPDRouter, _Scheduler]:
+    req_info = _render_info(request_id, stream=stream)
+    req_info.req_data["messages"][0]["content"] = [{"type": "image_url", "image_url": {"url": "media"}}]
+    config = _config()
+    config.epd_config.enabled = config.epd_config.strict = True
+    config.epd_config.consumer_ec_ip = "prefill"
+    config.epd_config.p_dp_size = 4
+    config.epd_config.p_tp_size = 1
+    scheduler = _Scheduler(prefill_engine_type="vllm", decode_engine_type="vllm")
+    monkeypatch.setattr(
+        scheduler, "has_required_instances", AsyncMock(return_value=InstanceReadiness.REQUIRED_MET_EPD), raising=False
+    )
+    scheduler.p.parallel_config = ParallelConfig(dp_size=4)
+    return UnifiedPDRouter(req_info, config, scheduler=scheduler, request_manager=RequestManager(config)), scheduler
+
+
+@pytest.mark.parametrize(
+    ("multi_endpoint", "prefill_ranks", "ec_ranks"),
+    [(True, (2,), (2,)), (False, (0,), (1,)), (True, (2, 3), (2, 3))],
+)
+async def test_epd_prefill_endpoint_and_ec_consumer_share_a_rank(
+    monkeypatch: pytest.MonkeyPatch, multi_endpoint: bool, prefill_ranks: tuple[int, ...], ec_ranks: tuple[int, ...]
+) -> None:
+    router, scheduler = _strict_epd_router(monkeypatch, "epd-rankcheck-6c87f0862d-af34204e")
+    router.config.exception_config.transport_max_retry = len(prefill_ranks)
+    scheduler.p.enable_multi_endpoints = multi_endpoint
+    endpoints = {rank: Endpoint(id=rank, ip="127.0.0.1", business_port=str(10000 + 2 * rank)) for rank in prefill_ranks}
+    scheduler.p.endpoints = {"127.0.0.1": endpoints}
+    allocate = scheduler.select_and_allocate
+    prefill_endpoints = iter(endpoints.values())
+
+    async def select_and_allocate(
+        role: PDRole, request: RequestInfo, **kwargs: object
+    ) -> tuple[Instance, Endpoint, Workload] | None:
+        if role == PDRole.ROLE_P:
+            return scheduler.p, next(prefill_endpoints), Workload(active_tokens=1)
+        return await allocate(role, request, **kwargs)
+
+    monkeypatch.setattr(scheduler, "select_and_allocate", select_and_allocate)
+    p_clients = {prefill_ranks[-1]: _NativeHandoffPrefillClient("prefill")}
+    if len(prefill_ranks) > 1:
+        p_clients[prefill_ranks[0]] = _HTTPErrorClient("prefill", 503, {"error": "retry Prefill"})
+    d_client = _Client("decode")
+
+    @asynccontextmanager
+    async def client_for(resource: ScheduledResource):
+        if resource.instance.role == PDRole.ROLE_P:
+            yield p_clients[resource.endpoint.id]
+        else:
+            yield d_client
+
+    async def forward_encode(body: dict, _timeout: int) -> httpx.Response:
+        item = body["ec_transfer_params"]["ec_items"][0]
+        return httpx.Response(
+            200, json={"ec_transfer_params": {"image-hash": {**item, "metadata": {"llm_grid": [[2, 3]]}}}}
+        )
+
+    monkeypatch.setattr(router, "_client_for", client_for)
+    encoder = AsyncMock(side_effect=forward_encode)
+    monkeypatch.setattr(router, "_forward_encode", encoder)
+
+    response = await router.handle_request()
+
+    assert response.status_code == 200
+    encoded = [call.args[0]["ec_transfer_params"]["consumer_zmq"] for call in encoder.await_args_list]
+    assert encoded == [f"tcp://prefill:{19019 + rank}" for rank in ec_ranks]
+    for prefill_rank, ec_rank in zip(prefill_ranks, ec_ranks, strict=True):
+        # A dedicated listener serves one local engine and needs no global rank hint.
+        headers = httpx.Headers(p_clients[prefill_rank].headers[0])
+        assert headers.get("X-data-parallel-rank") == (None if multi_endpoint else str(ec_rank))
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("explicit_zmq", [False, True])
+async def test_epd_strict_rejection_releases_prefill_before_hybrid_fallback(
+    monkeypatch: pytest.MonkeyPatch, stream: bool, explicit_zmq: bool
+) -> None:
+    router, scheduler = _strict_epd_router(monkeypatch, "epd-strict-encode-failure", stream=stream)
+    if explicit_zmq:
+        router.config.epd_config.consumer_zmq = "tcp://prefill:19019"
+    forward = AsyncMock(return_value=httpx.Response(200, json={}))
+    hybrid = AsyncMock(return_value=True)
+    monkeypatch.setattr(router, "_forward_encode", forward)
+    monkeypatch.setattr(router, "_hybrid_fallback_feasible", hybrid)
+
+    if stream:
+        response = await router.handle_request()
+        messages = await _invoke_asgi_response(response)
+        assert messages[0]["status"] == 503
+        detail = json.loads(messages[1]["body"])["detail"]
+    else:
+        with pytest.raises(HTTPException) as error:
+            await router.handle_request()
+        assert error.value.status_code == 503
+        detail = error.value.detail
+
+    expected = "consumer_zmq requires a single Prefill DP rank" if explicit_zmq else "encoder output incomplete"
+    assert expected in detail
+    assert forward.await_count == (not explicit_zmq)
+    hybrid.assert_not_awaited()
+    scheduler.update_workload.assert_awaited_once()
+    assert scheduler.update_workload.await_args.args[0].role == PDRole.ROLE_P
 
 
 def _render_info(request_id, *, api="v1/chat/completions", stream=False, prompts=None):

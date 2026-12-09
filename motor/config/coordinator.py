@@ -1126,6 +1126,24 @@ class TokenObfuscationConfig:
 
 
 @dataclass
+class EpdConfig:
+    """Opt-in EC metadata routing. Strict mode rejects failed encodes."""
+
+    enabled: bool = False
+    strict: bool = False
+    # Explicit EC address for one consumer, or derive it from the selected DP rank.
+    consumer_zmq: str = ""
+    consumer_ec_ip: str = ""
+    consumer_ec_port: int = 19019
+    # EC port for DP rank r is consumer_ec_port + r * p_tp_size.
+    p_dp_size: int = 0
+    p_tp_size: int = 0
+    max_images: int = 8
+    encode_timeout_s: int = 30
+    meta_codec: str = "json"
+
+
+@dataclass
 class CoordinatorConfig:
     """Coordinator configuration class with validation, reload and error handling support"""
 
@@ -1163,6 +1181,7 @@ class CoordinatorConfig:
     precision_detection_config: PrecisionDetectionConfig = field(default_factory=PrecisionDetectionConfig)
     circuit_config: CircuitConfig = field(default_factory=CircuitConfig)
     port_allocator_config: PortAllocatorConfig = field(default_factory=PortAllocatorConfig)
+    epd_config: EpdConfig = field(default_factory=EpdConfig)
 
     # internal fields
     config_path: str | None = field(default=None, init=False)
@@ -1319,6 +1338,7 @@ class CoordinatorConfig:
                 ("precision_detection_config", config.precision_detection_config, None),
                 ("circuit_config", config.circuit_config, None),
                 ("port_allocator_config", config.port_allocator_config, None),
+                ("epd_config", config.epd_config, None),
             ]
 
             if "scheduler_config" in cfg and isinstance(cfg["scheduler_config"], dict):

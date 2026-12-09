@@ -133,6 +133,37 @@ selects a CPU image; otherwise the service image and read-only Ascend driver lib
 NPU resources. Optional `render_config.launch_args` entries are converted from snake_case JSON keys to
 `vllm launch render` CLI arguments; Motor keeps ownership of model identity, endpoint and access-log arguments.
 
+### EPD metadata routing
+
+`epd_config.enabled` opts in to EC metadata routing for fixed vLLM Handoff.
+The encoder publishes embeddings through the engine connector. Native Prefill
+receives metadata-only media and EC handles. Native P/D legs strip client EC
+handles when sending original media, including on fallback and token replay.
+Render token-only paths are bypassed for metadata requests, and
+layerwise/Trigger is rejected before E. With metadata routing enabled, hybrid
+routes skip E and strip client EC handles before forwarding original media.
+With metadata routing disabled, hybrid routes keep the legacy policy.
+Unified PD allocates Prefill before encoding metadata. When Prefill exposes one
+HTTP endpoint per rank, the allocated endpoint's rank determines the EC port
+and Prefill uses that HTTP endpoint without a rank header. With a shared HTTP
+endpoint, the request ID determines the rank. Native metadata requests to that
+shared endpoint send the same rank in `X-data-parallel-rank` when DP > 1.
+A fresh attempt regenerates EC metadata for its Prefill allocation. Streaming
+retry plans use original media without the EC rank header. The fixed
+configuration names one P instance and its EC address. Set explicit DP/TP
+sizes for a multi-rank P. An explicit `consumer_zmq` URL requires one P DP rank.
+Derived TCP addresses enclose IPv6 literals in brackets. Media cache keys use
+the URL when it is a non-empty string or canonical JSON for other media forms.
+
+Text bypasses E. Strict mode returns HTTP 503 for unavailable or failed E;
+non-strict mode can send original media to P. Encoder transport retries keep
+the request cancel scopes active during backoff. Multimodal responses with more
+than one requested item require transfer IDs to match each item. Response
+items also require an object for `metadata`. The `PD_Encode` span records
+preparation duration even when preparation fails, plus round trip and rewrite
+durations for completed stages.
+Run `bash tests/run_tests.sh tests/coordinator/router/epd/` for routing regressions.
+
 ### HA: Master/Standby
 
 - `StandbyManager` controls which node is master via external coordination (e.g., etcd lease)
