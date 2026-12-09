@@ -1,0 +1,210 @@
+{
+  "version": "v2.0",
+  "motor_deploy_config": {
+    "deploy_mode": "infer_service_set",
+    "enable_multi_service": false,
+    "job_id": "epd-pr-dt-pod",
+    "hardware_type": "Ascend950",
+    "e_instances_num": 1,
+    "p_instances_num": 1,
+    "d_instances_num": 1,
+    "single_e_instance_pod_num": 1,
+    "single_p_instance_pod_num": 1,
+    "single_d_instance_pod_num": 1,
+    "e_pod_npu_num": 1,
+    "p_pod_npu_num": 4,
+    "d_pod_npu_num": 8,
+    "image_name": "<MOTOR_IMAGE>",
+    "weight_mount_path": "<WEIGHT_MOUNT_PATH>",
+    "dshm_size": "512Gi",
+    "encode_node_selector": {
+      "huawei.com/npu.chip.name": "Ascend950PR"
+    }
+  },
+  "motor_controller_config": {
+    "fault_tolerance_config": {
+      "enable_scale_p2d": false
+    }
+  },
+  "motor_coordinator_config": {
+    "scheduler_config": {
+      "enable_pd_separation_fallback_to_hybrid": false
+    },
+    "epd_config": {
+      "enabled": true,
+      "strict": true,
+      "consumer_ec_ip": "epd-prefill-ec-vllm-0-prefill.epd-pr-dt-pod.svc.cluster.local",
+      "consumer_ec_port": 19019,
+      "p_dp_size": 4,
+      "p_tp_size": 1,
+      "max_images": 1,
+      "meta_codec": "base64-tensor"
+    }
+  },
+  "motor_engine_encode_config": {
+    "engine_type": "vllm",
+    "engine_config": {
+      "model": "<MODEL_PATH>",
+      "served_model_name": "dsv41",
+      "tensor_parallel_size": 1,
+      "data_parallel_size": 1,
+      "pipeline_parallel_size": 1,
+      "gpu_memory_utilization": 0.25,
+      "max_model_len": 8192,
+      "max-num-batched-tokens": 8192,
+      "max-num-seqs": 8,
+      "limit-mm-per-prompt": {
+        "image": 1,
+        "video": 0
+      },
+      "enable-request-id-headers": true,
+      "enforce-eager": true,
+      "trust-remote-code": true,
+      "ec-transfer-config": {
+        "ec_connector": "ECMooncakeConnector",
+        "ec_role": "ec_producer",
+        "ec_buffer_device": "npu",
+        "ec_buffer_size": 805306368,
+        "ec_connector_extra_config": {
+          "mooncake_protocol": "ascend"
+        }
+      },
+      "mm-encoder-only": true,
+      "quantization": "deepseek_v4_fp8",
+      "mm_processor_cache_gb": 0
+    },
+    "image_name": "<ENCODE_IMAGE>"
+  },
+  "motor_engine_prefill_config": {
+    "engine_type": "vllm",
+    "engine_config": {
+      "data_parallel_size": 4,
+      "tensor_parallel_size": 1,
+      "pipeline_parallel_size": 1,
+      "data_parallel_rpc_port": 9000,
+      "served_model_name": "dsv41",
+      "model": "<MODEL_PATH>",
+      "enable_expert_parallel": true,
+      "max-num-batched-tokens": 3072,
+      "max-num-seqs": 4,
+      "block-size": 32,
+      "enforce-eager": true,
+      "async-scheduling": true,
+      "no_disable_hybrid_kv_cache_manager": true,
+      "enable-prefix-caching": true,
+      "trust-remote-code": true,
+      "gpu_memory_utilization": 0.95,
+      "kv_transfer_config": {
+        "kv_connector": "MooncakeHybridConnector",
+        "kv_role": "kv_producer",
+        "kv_port": "36010",
+        "kv_connector_extra_config": {
+          "use_layerwise": false
+        }
+      },
+      "max_model_len": 8192,
+      "api_server_count": 1,
+      "additional_config": {
+        "enable_cpu_binding": true,
+        "multistream_overlap_shared_expert": true
+      },
+      "limit-mm-per-prompt": {
+        "image": 1,
+        "video": 0
+      },
+      "enable-request-id-headers": true,
+      "enable-mm-embeds": true,
+      "ec-transfer-config": {
+        "ec_connector": "ECMooncakeConnector",
+        "ec_role": "ec_consumer",
+        "ec_ip": "epd-prefill-ec-vllm-0-prefill.epd-pr-dt-pod.svc.cluster.local",
+        "ec_port": 19019,
+        "ec_buffer_device": "npu",
+        "ec_buffer_size": 2147483648,
+        "ec_connector_extra_config": {
+          "mooncake_protocol": "ascend"
+        }
+      },
+      "quantization": "deepseek_v4_fp8",
+      "tokenizer-mode": "deepseek_v41",
+      "engram-config": {
+        "cpu_offload": true,
+        "dp_shared_memory": true
+      }
+    },
+    "npu_chip_name": "Ascend950PR",
+    "additional_labels": {
+      "epd.motor/profile": "epd-pr-dt-pod"
+    },
+    "template_spec": {
+      "services": [
+        {
+          "name": "epd-prefill-ec",
+          "spec": {
+            "clusterIP": "None",
+            "publishNotReadyAddresses": true,
+            "selector": {
+              "epd.motor/profile": "epd-pr-dt-pod"
+            },
+            "ports": [
+              {"name": "ec-0", "port": 19019, "targetPort": 19019},
+              {"name": "ec-1", "port": 19020, "targetPort": 19020},
+              {"name": "ec-2", "port": 19021, "targetPort": 19021},
+              {"name": "ec-3", "port": 19022, "targetPort": 19022}
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "motor_engine_decode_config": {
+    "engine_type": "vllm",
+    "engine_config": {
+      "data_parallel_size": 8,
+      "tensor_parallel_size": 1,
+      "pipeline_parallel_size": 1,
+      "data_parallel_rpc_port": 9000,
+      "served_model_name": "dsv41",
+      "model": "<MODEL_PATH>",
+      "enable_expert_parallel": true,
+      "max-num-batched-tokens": 256,
+      "max-num-seqs": 4,
+      "async-scheduling": true,
+      "block-size": 32,
+      "no-enable-prefix-caching": true,
+      "no_disable_hybrid_kv_cache_manager": true,
+      "trust-remote-code": true,
+      "gpu_memory_utilization": 0.85,
+      "kv_transfer_config": {
+        "kv_connector": "MooncakeHybridConnector",
+        "kv_role": "kv_consumer",
+        "kv_port": "36020",
+        "kv_connector_extra_config": {
+          "use_layerwise": false
+        }
+      },
+      "max_model_len": 8192,
+      "api_server_count": 1,
+      "additional_config": {
+        "enable_cpu_binding": true,
+        "multistream_overlap_shared_expert": true,
+        "scheduler_config": {
+          "recompute_scheduler_enable": false
+        }
+      },
+      "limit-mm-per-prompt": {
+        "image": 1,
+        "video": 0
+      },
+      "enable-request-id-headers": true,
+      "enforce-eager": true,
+      "quantization": "deepseek_v4_fp8",
+      "tokenizer-mode": "deepseek_v41",
+      "engram-config": {
+        "cpu_offload": true,
+        "dp_shared_memory": true
+      }
+    },
+    "npu_chip_name": "Ascend950DT"
+  }
+}
