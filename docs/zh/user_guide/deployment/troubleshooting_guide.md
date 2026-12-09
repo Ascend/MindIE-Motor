@@ -732,17 +732,29 @@ A5 推理容器启动时 UB 库加载失败，日志提示 `GLIBC_x.y not found`
 **解决方案**
 **方案一：（推荐）调整宿主机环境。** 选用受支持的宿主机系统和配套 UB 驱动，使宿主机 glibc 版本不高于容器内版本，并确认挂载的 UB 库可由容器内的 glibc 加载。
 
-**方案二：在容器内安装 UB 依赖（仅 Docker-only）。**
+**方案二：在容器内安装 UB 依赖。**
 
-1. 参考[容器基础镜像集成 UMDK 安装指导](https://www.hiascend.com/document/detail/zh/mindcluster/latest/clustersched/dlug/docs/zh/scheduling/07_references/02_common_operations.md#%E5%AE%B9%E5%99%A8%E5%9F%BA%E7%A1%80%E9%95%9C%E5%83%8F%E9%9B%86%E6%88%90umdk%E5%AE%89%E8%A3%85%E6%8C%87%E5%AF%BC)在推理镜像内安装配套 UB 依赖。
-2. 在宿主机执行 `docker_deploy.py --start` 之前，编辑 `examples/deployer/lib/constant.py`，在推理容器使用的 [`ENTER_DOCKER_RUN_A5`](https://gitcode.com/Ascend/MindIE-Motor/blob/caa8cc613d61e5851a53c4cf0e814aa9f73fb7ed/examples/deployer/lib/constant.py#L576) 模板中添加 `-e ASCEND_UB_DRV_MOUNT=False`。如果使用 A5 Pod16，则修改 [`ENTER_DOCKER_RUN_A5_POD16`](https://gitcode.com/Ascend/MindIE-Motor/blob/caa8cc613d61e5851a53c4cf0e814aa9f73fb7ed/examples/deployer/lib/constant.py#L616)。以 A5 模板为例，在 `docker run` 首行下方新增一行：
+先准备推理镜像。镜像内的 UB 用户态组件应与宿主机的 UB 内核驱动兼容。如果镜像尚未集成 UB 依赖，请参考[容器基础镜像集成 UMDK 安装指导](https://www.hiascend.com/document/detail/zh/mindcluster/latest/clustersched/dlug/docs/zh/scheduling/07_references/02_common_operations.md#%E5%AE%B9%E5%99%A8%E5%9F%BA%E7%A1%80%E9%95%9C%E5%83%8F%E9%9B%86%E6%88%90umdk%E5%AE%89%E8%A3%85%E6%8C%87%E5%AF%BC)将配套组件集成到镜像中。
 
-   ```python
-   ENTER_DOCKER_RUN_A5 = """docker run -it --name "$NAME" -u root \\
-       -e ASCEND_UB_DRV_MOUNT=False \\
-   ```
+- **Kubernetes 部署**
+  1. 在 YAML 模板中，为各推理角色的 `spec.template.spec.containers[name=mindie-server].env` 列表追加以下环境变量：
 
-3. 使用包含 UB 依赖的镜像，按原 Docker-only 部署命令启动服务，由脚本创建容器，Ascend Docker Runtime 会跳过 UB 依赖的自动挂载。
+     ```yaml
+     - name: ASCEND_UB_DRV_MOUNT
+       value: "False"
+     ```
+
+  2. 将部署配置中的推理镜像切换到已集成 UB 依赖的镜像，再执行原 Kubernetes 部署命令，使修改后的模板和镜像一起生效。
+
+- **Docker-only 部署**
+  1. 在宿主机执行 `docker_deploy.py --start` 之前，编辑 `examples/deployer/lib/constant.py`，在推理容器使用的 [`ENTER_DOCKER_RUN_A5`](https://gitcode.com/Ascend/MindIE-Motor/blob/caa8cc613d61e5851a53c4cf0e814aa9f73fb7ed/examples/deployer/lib/constant.py#L576) 模板中添加 `-e ASCEND_UB_DRV_MOUNT=False`。如果使用 A5 Pod16，则修改 [`ENTER_DOCKER_RUN_A5_POD16`](https://gitcode.com/Ascend/MindIE-Motor/blob/caa8cc613d61e5851a53c4cf0e814aa9f73fb7ed/examples/deployer/lib/constant.py#L616)。以 A5 模板为例，在 `docker run` 首行下方新增一行：
+
+     ```python
+     ENTER_DOCKER_RUN_A5 = """docker run -it --name "$NAME" -u root \\
+         -e ASCEND_UB_DRV_MOUNT=False \\
+     ```
+
+  2. 将 `motor_deploy_config.image_name` 改为已集成 UB 依赖的镜像，再在宿主机执行原 `docker_deploy.py --start` 命令，由部署脚本按修改后的模板启动推理容器。
 
 <a id="inference-engine-invalid-model-path"></a>
 
