@@ -282,12 +282,14 @@ def test_one_command_registration_and_shutdown(tmp_path, monkeypatch, kill_mgmt)
             }
         )
     )
-    env = dict(os.environ, USER_CONFIG_PATH=str(config_path), MOTOR_LOG_PATH=str(tmp_path), TMPDIR=str(tmp_path))
+    env = dict(os.environ, USER_CONFIG_PATH="/invalid/ignored.json", MOTOR_LOG_PATH=str(tmp_path), TMPDIR=str(tmp_path))
     with ExitStack() as stack:
         command = [
             sys.executable,
             "-m",
             "motor.coord",
+            "--config",
+            str(config_path),
             "--host",
             "127.0.0.2",
             "--port",
@@ -341,6 +343,8 @@ def test_one_command_registration_and_shutdown(tmp_path, monkeypatch, kill_mgmt)
                     assert proc.wait(timeout=30) != 0
                 else:
                     proc.terminate()
+                    time.sleep(0.1)
+                    proc.send_signal(signal.SIGINT)
                     assert proc.wait(timeout=30) == 0
             finally:
                 _stop_coordinator(proc)
@@ -351,7 +355,7 @@ def test_one_command_registration_and_shutdown(tmp_path, monkeypatch, kill_mgmt)
 
 @pytest.mark.skipif(os.getenv("MOTOR_RUN_COORD_CLI_SMOKE") != "1", reason="requires a local listener")
 def test_https_models_probe_rejects_plain_http(tmp_path, monkeypatch):
-    from motor.coord.bootstrap import serving_models
+    from motor.coord.bootstrap import model_ids
 
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     cert = tmp_path / "cert.pem"
@@ -397,10 +401,10 @@ def test_https_models_probe_rejects_plain_http(tmp_path, monkeypatch):
             thread.start()
             try:
                 if use_tls:
-                    assert serving_models("127.0.0.1", server.server_port, client)
+                    assert model_ids(f"127.0.0.1:{server.server_port}", client)
                 else:
                     with pytest.raises(OSError):
-                        serving_models("127.0.0.1", server.server_port, client)
+                        model_ids(f"127.0.0.1:{server.server_port}", client)
             finally:
                 server.shutdown()
                 thread.join()

@@ -306,6 +306,25 @@ motor_try_kv_conductor_cargo_build() {
     return 0
 }
 
+# Both wheel layouts stage the same executable. A release cannot silently omit it.
+motor_prepare_kv_conductor() {
+    local crate_dir="${1:?}"
+    local dest="${crate_dir}/bin/kv-conductor"
+    if [[ -n "${KV_CONDUCTOR_PREBUILT:-}" ]]; then
+        if [[ ! "$KV_CONDUCTOR_PREBUILT" -ef "$dest" ]]; then
+            install -Dm755 "$KV_CONDUCTOR_PREBUILT" "$dest" || return 1
+        fi
+    elif [[ -x "$dest" ]] && ! motor_var_is_explicit_zero SKIP_KV_CONDUCTOR_BUILD; then
+        echo "Using existing kv-conductor: $dest"
+    elif [[ "${SKIP_KV_CONDUCTOR_BUILD:-}" == 1 ]] || ! motor_zmq_available; then
+        echo "Required kv-conductor missing. Provide KV_CONDUCTOR_PREBUILT or build with libzmq headers." >&2
+        return 1
+    else
+        motor_ensure_cargo && motor_try_kv_conductor_cargo_build "$crate_dir" "$dest" || return 1
+    fi
+    [[ -x "$dest" ]]
+}
+
 # True only when NAME is set to 0 in the environment (not unset). build.sh reuses
 # existing lib/*.so and bin/kv-conductor by default; SKIP_*=0 forces cargo rebuild.
 motor_var_is_explicit_zero() {

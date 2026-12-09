@@ -24,6 +24,11 @@ def stage_package(stage: Path) -> None:
     for name in ("common", "config", "coordinator"):
         shutil.copytree(source / name, package / name, ignore=ignored)
 
+    conductor = package / "kv_conductor"
+    conductor.mkdir()
+    for name in ("__init__.py", "__main__.py"):
+        shutil.copy2(source / "kv_conductor" / name, conductor / name)
+
     # Imports also occur in the command passed to the scheduler plugin subprocess.
     # Fold motor.coord into the root; keep the layout of the other components.
     imports = re.compile(r"\b(from|import) motor(?:\.coord\b)?\b")

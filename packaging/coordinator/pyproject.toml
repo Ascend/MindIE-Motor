@@ -24,3 +24,7 @@ namespaces = false
 [tool.setuptools.package-data]
 "coord.coordinator.workload_shm_rs" = ["lib/libmindie_workload_shm.so"]
 "coord.common.etcd.proto" = ["*.proto"]
+"coord.kv_conductor" = ["bin/kv-conductor"]
+
+[tool.setuptools.data-files]
+"share/mindie-motor-coord" = ["coordinator.json"]

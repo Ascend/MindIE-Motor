@@ -10,14 +10,16 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
+import shutil
+import sys
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any
 
-import lib.constant as C
-from lib.bind_mount import bind_mount_is_new
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +148,8 @@ def _normalize_served_model_names(value: Any, field: str = "vLLM engine_config.s
 
 
 def _resolve_model_config(engine_section: dict[str, Any], section_name: str) -> tuple[str, list[str]]:
+    from .. import constant as C
+
     if engine_section.get(C.ENGINE_TYPE, C.ENGINE_TYPE_VLLM) != C.ENGINE_TYPE_VLLM:
         raise ValueError(f"Render sidecar requires engine_type='vllm' in {section_name}")
 
@@ -163,6 +167,8 @@ def _resolve_model_config(engine_section: dict[str, Any], section_name: str) -> 
 
 def _resolve_render_engine_sections(user_config: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     from lib.generator.engine import is_hybrid_deploy
+
+    from .. import constant as C
 
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
     if is_hybrid_deploy(deploy_config):
@@ -195,6 +201,8 @@ def resolve_render_model(user_config: dict[str, Any]) -> tuple[str, list[str]]:
 def _ensure_readonly_host_mount(
     pod_spec: dict[str, Any], container: dict[str, Any], volume_name: str, path: str
 ) -> None:
+    from .. import constant as C
+
     volumes = pod_spec.setdefault(C.VOLUMES, [])
     if not any(volume.get(C.NAME) == volume_name for volume in volumes):
         volumes.append(
@@ -268,6 +276,8 @@ def _derive_render_launch_args(
     overridden_names: set[str],
     supported: set[str],
 ) -> dict[str, Any]:
+    from .. import constant as C
+
     derived: dict[str, Any] = {}
     sources: dict[str, str] = {}
     for section_index, (section_name, section) in enumerate(engine_sections):
@@ -329,7 +339,7 @@ def _resolve_launch_args(
             f"render_config.launch_args unsupported for backend='{backend}': {', '.join(sorted(unsupported))}; "
             "see the Render deployment parameter table"
         )
-    inherited = _derive_render_launch_args(engine_sections, set(user_launch_args), supported)
+    inherited = _derive_render_launch_args(engine_sections, set(user_launch_args), supported) if engine_sections else {}
     if backend == "rust":
         return {**inherited, **user_launch_args}
     launch_args = {
@@ -357,7 +367,7 @@ def _resolve_backend(render_config: dict[str, Any]) -> str:
 
 
 def _build_render_command(
-    use_cpu_image: bool,
+    direct_python_cli: bool,
     model: str,
     served_model_names: list[str] | tuple[str, ...],
     port: int,
@@ -386,7 +396,7 @@ def _build_render_command(
         "/health,/v1/chat/completions/derender,/v1/completions/derender",
         *serialized_args,
     ]
-    if use_cpu_image:
+    if direct_python_cli:
         return ["vllm"], render_args[1:]
 
     startup_script = """\
@@ -418,6 +428,8 @@ def _build_render_container(
     bind_host: str,
     backend: str,
 ) -> dict[str, Any]:
+    from .. import constant as C
+
     command, args = _build_render_command(
         use_cpu_image, model, served_model_names, port, launch_args, bind_host, backend
     )
@@ -462,12 +474,16 @@ def _build_render_container(
 
 
 def _render_config_section(user_config: dict[str, Any]) -> dict[str, Any]:
+    from .. import constant as C
+
     section = user_config.get(C.MOTOR_COORDINATOR_CONFIG, {}).get(C.RENDER_CONFIG, {})
     return section if isinstance(section, dict) else {}
 
 
 def is_render_enabled(user_config: dict[str, Any]) -> bool:
     """Resolve Render intent, with an explicit switch overriding the KV-affinity default."""
+    from .. import constant as C
+
     render_config = _render_config_section(user_config)
     if "enable" in render_config:
         return render_config.get("enable") is True
@@ -541,6 +557,8 @@ def docker_render_container_name(main_container_name: str) -> str:
 
 def resolve_render_image(user_config: dict[str, Any]) -> tuple[str, bool]:
     """Return ``(image, use_cpu_image)`` using the same rules as K8s sidecar."""
+    from .. import constant as C
+
     render_config = _render_config_section(user_config)
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
     image_name = render_config.get(C.IMAGE_NAME, "")
@@ -614,6 +632,59 @@ def render_runtime_env(use_cpu_image: bool, backend: str = "rust") -> dict[str, 
     return env
 
 
+def resolve_model(launch_args):
+    model = launch_args.pop("model", None)
+    served = launch_args.pop("served_model_name", None)
+    if not isinstance(model, str) or not Path(model).is_dir() or not os.access(model, os.R_OK | os.X_OK):
+        raise ValueError("render_config.launch_args.model must be an accessible local directory")
+    if isinstance(served, str) and served.strip():
+        served = [served]
+    if not (isinstance(served, list) and served and all(isinstance(item, str) and item.strip() for item in served)):
+        raise ValueError("render_config.launch_args.served_model_name must be a non-empty string or list of strings")
+    return model, served
+
+
+def render_command(render, host: str, directory: Path) -> tuple[list[str], dict[str, str], list[str]]:
+    """Resolve the local executable and prepare its private CPU bootstrap before starting services."""
+    options = _resolve_launch_args(vars(render), [])
+    model, names = resolve_model(options)
+    backend = render.backend
+    # A local Python child needs the CLI arguments without the container shell wrapper.
+    _, args = _build_render_command(
+        direct_python_cli=True,
+        model=model,
+        served_model_names=names,
+        port=render.endpoint.port,
+        launch_args=options,
+        bind_host=host,
+        backend=backend,
+    )
+    env = render_runtime_env(use_cpu_image=False, backend=backend)
+    spec = importlib.util.find_spec("vllm")
+    if backend == "rust":
+        binary = shutil.which("vllm-rs")
+        if spec and spec.origin:
+            bundled = Path(spec.origin).parent / "vllm-rs"
+            if bundled.is_file() and os.access(bundled, os.X_OK):
+                binary = str(bundled)
+        if not binary:
+            raise ValueError("Rust Render requires the vllm-rs executable in the image")
+        return [binary, *args[1:]], {**os.environ, **env}, names
+
+    if spec is None:
+        raise ValueError("Python Render requires the vllm package in the image")
+    bootstrap = directory / "bootstrap"
+    bootstrap.mkdir(mode=0o700)
+    (bootstrap / "sitecustomize.py").write_text(CPU_RENDER_SITECUSTOMIZE, encoding="utf-8")
+    env.update(
+        VLLM_CACHE_ROOT=str(directory),
+        TRITON_CACHE_DIR=str(directory / "triton"),
+        PYTHONPATH=os.pathsep.join(filter(None, (str(bootstrap), os.environ.get("PYTHONPATH")))),
+        LD_LIBRARY_PATH=os.pathsep.join(filter(None, (env.get("LD_LIBRARY_PATH"), os.environ.get("LD_LIBRARY_PATH")))),
+    )
+    return [sys.executable, "-c", CPU_RENDER_LAUNCHER, *args], {**os.environ, **env}, names
+
+
 def build_render_exec_argv(user_config: dict[str, Any]) -> list[str]:
     """Argv to exec the selected Render backend inside an existing container."""
     spec = resolve_render_launch_spec(user_config)
@@ -653,6 +724,9 @@ def build_docker_render_run_argv(container_name: str, user_config: dict[str, Any
     ``configure_render_sidecar`` so Docker-only matches the K8s sidecar path,
     including ``render_config.launch_args`` serialization.
     """
+    from .. import constant as C
+    from ..bind_mount import bind_mount_is_new
+
     if not is_render_enabled(user_config):
         return None
 
@@ -705,6 +779,8 @@ def build_docker_render_run_argv(container_name: str, user_config: dict[str, Any
 
 def configure_render_sidecar(pod_spec: dict[str, Any], user_config: dict[str, Any]) -> None:
     """Reconcile the Render sidecar in a Coordinator-bearing PodSpec."""
+    from .. import constant as C
+
     containers = pod_spec.setdefault(C.CONTAINERS, [])
     containers[:] = [container for container in containers if container.get(C.NAME) != RENDER_CONTAINER_NAME]
     pod_spec[C.VOLUMES] = [

@@ -417,7 +417,7 @@ def _append_pd_engine_ports(
             _emit(ml_extra.get("listen_port") or ml_extra.get("LISTEN_PORT"), "D2D listen")
 
 
-def apply_coordinator_ports(config: CoordinatorConfig) -> None:
+def apply_coordinator_ports(config: CoordinatorConfig, *, allocate_conductor_callback: bool = True) -> None:
     pac = config.port_allocator_config
     host, scan_range, probe_timeout, remote_timeout = _allocator(pac)
     rows: list[PortRow] = []
@@ -465,7 +465,8 @@ def apply_coordinator_ports(config: CoordinatorConfig) -> None:
     kv_cfg = config.scheduler_config.kv_conductor_config
     if kv_cfg.conductor_service:
         cond_host, cond_port = _parse_host_port(kv_cfg.conductor_service, kv_cfg.http_server_port)
-        if cond_host and _conductor_listens_locally(cond_host, host):
+        local_conductor = cond_host and _conductor_listens_locally(cond_host, host)
+        if local_conductor:
             # The listen port is shared with the conductor process. Shifting it here
             # would make Coordinator call a port the process never binds.
             already_up = False
@@ -510,6 +511,7 @@ def apply_coordinator_ports(config: CoordinatorConfig) -> None:
                         format_address(cond_host, cond_port),
                     )
 
+        if not local_conductor and allocate_conductor_callback:
             kv_cfg.http_server_port = _planned_or_auto(
                 pac,
                 host,

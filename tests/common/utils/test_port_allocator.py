@@ -169,13 +169,14 @@ class TestLocalKvConductorPort:
     @patch("motor.common.utils.port_allocator.PortAllocator.allocate_auto", side_effect=_keep_port)
     @patch("motor.common.utils.port_allocator.PortAllocator.allocate_strict", side_effect=_keep_port)
     @patch("motor.common.utils.port_allocator.PortAllocator.check_remote_reachable", return_value=False)
-    def test_remote_conductor_stays_remote(self, _reachable, strict, auto, printed, monkeypatch):
+    @pytest.mark.parametrize("allocate_callback", [True, False])
+    def test_remote_conductor_stays_remote(self, _reachable, strict, auto, printed, monkeypatch, allocate_callback):
         monkeypatch.setenv("POD_IP", "10.0.0.8")
         config = _coordinator("10.1.1.1")
-        apply_coordinator_ports(config)
+        apply_coordinator_ports(config, allocate_conductor_callback=allocate_callback)
 
         assert "kv_conductor_http_port" not in [call.args[2] for call in strict.call_args_list]
-        assert "http_server_port" in [call.args[2] for call in auto.call_args_list]
+        assert ("http_server_port" in [call.args[2] for call in auto.call_args_list]) == allocate_callback
         conductor = [row for row in printed.call_args[0][0] if row.component == "Conductor"]
         assert conductor[0].strategy == "remote"
         assert "reachable=False" in conductor[0].purpose

@@ -1,0 +1,21 @@
+{
+  "render_config": {
+    "enable": true,
+    "backend": "rust",
+    "endpoint": { "host": "127.0.0.1", "port": 8100 },
+    "launch_args": { "model": "/models/Qwen", "served_model_name": "qwen" }
+  },
+  "scheduler_config": {
+    "prefill_scheduler_type": "kv_cache_affinity",
+    "decode_scheduler_type": "load_balance",
+    "kv_conductor_config": {
+      "conductor_service": "127.0.0.1",
+      "http_server_port": 13333,
+      "store_backend": "Mooncake",
+      "engine_type": "vLLM",
+      "model_path": "/models/Qwen",
+      "block_size": 128,
+      "npu_endpoint": "tcp://*:28557"
+    }
+  }
+}

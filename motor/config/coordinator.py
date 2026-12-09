@@ -14,10 +14,12 @@ import math
 import os
 import re
 import tempfile
-from dataclasses import asdict, dataclass, field, is_dataclass
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from types import UnionType
+from typing import Any, Union, get_args, get_origin, get_type_hints
 
 from motor.common.http.key_encryption import set_default_key_encryption_by_name
 from motor.common.logger import get_logger
@@ -1217,45 +1219,102 @@ class CoordinatorConfig:
                             cfg = raw.get("motor_coordinator_config", {})
                         else:
                             cfg = raw
-                        tls_configs = [
-                            MGMT_TLS_CONFIG,
-                            INFER_TLS_CONFIG,
-                            ETCD_TLS_CONFIG,
-                        ]
-                        _update_tls_config(tls_configs, cfg, raw)
-                        _update_instances_num(cfg, raw)
-                        _redirect_prefill_kv_event_config(cfg, raw)
-                        _update_prefill_kv_event_config(cfg, raw)
-                        _merge_kv_store_metrics_config(cfg, raw)
-                        # Data obfuscation reads model-side parameters (image geometry) from the
-                        # served weights directory when the user leaves them unconfigured.
-                        cfg["engine_model_paths"] = resolve_engine_model_paths(raw)
+                        cls._normalize_document(cfg, raw)
         except Exception as e:
             log_json_config_load_error(json_path, e)
 
+        return cls._from_document(cfg, raw, user_config_data, config_path)
+
+    @staticmethod
+    def _normalize_document(cfg: dict, raw: dict) -> None:
+        _update_tls_config([MGMT_TLS_CONFIG, INFER_TLS_CONFIG, ETCD_TLS_CONFIG], cfg, raw)
+        _update_instances_num(cfg, raw)
+        _redirect_prefill_kv_event_config(cfg, raw)
+        _update_prefill_kv_event_config(cfg, raw)
+        _merge_kv_store_metrics_config(cfg, raw)
+        cfg["engine_model_paths"] = resolve_engine_model_paths(raw)
+
+    @classmethod
+    def from_standalone_document(cls, raw: dict, host: str, port: int) -> "CoordinatorConfig":
+        """Build one startup snapshot without consulting cluster configuration files."""
+        if not isinstance(raw, dict):
+            raise ValueError("configuration root must be a JSON object")
+        raw = deepcopy(raw)
+        wrapped = "motor_coordinator_config" in raw
+        cfg = raw["motor_coordinator_config"] if wrapped else raw
+        if not isinstance(cfg, dict):
+            raise ValueError("motor_coordinator_config must be a JSON object")
+        known = {f.name for f in fields(cls) if f.init} | {"aigw"}
+        if wrapped and (conflicts := known.intersection(raw)):
+            raise ValueError(f"Coordinator fields outside motor_coordinator_config: {sorted(conflicts)}")
+        if unknown := cfg.keys() - known:
+            raise ValueError(f"unknown Coordinator fields: {sorted(unknown)}")
+        for name in ("api_config", "scheduler_config", "render_config"):
+            if not isinstance(cfg.setdefault(name, {}), dict):
+                raise ValueError(f"{name} must be a JSON object")
+        api = cfg["api_config"]
+        api.setdefault("coordinator_api_host", host)
+        api.setdefault("coordinator_api_infer_port", port)
+        scheduler = cfg["scheduler_config"]
+        scheduler.setdefault("enable_pd_separation_fallback_to_hybrid", False)
+        kv = scheduler.setdefault("kv_conductor_config", {})
+        if not isinstance(kv, dict):
+            raise ValueError("scheduler_config.kv_conductor_config must be a JSON object")
+        kv.setdefault("conductor_service", "")
+        if scheduler["enable_pd_separation_fallback_to_hybrid"]:
+            for role in ("prefill", "decode"):
+                key = f"motor_engine_{role}_config"
+                section = raw.get(key)
+                if not wrapped or not isinstance(section, dict) or not isinstance(section.get("engine_config"), dict):
+                    raise ValueError(f"hybrid fallback requires {key}.engine_config in a wrapped configuration")
+        cls._normalize_document(cfg, raw)
+        return cls._from_document(cfg, raw, raw if wrapped else None, None, standalone=True)
+
+    @classmethod
+    def _from_document(
+        cls, cfg: dict, raw: dict, user_config_data: dict | None, config_path: Path | None, *, standalone: bool = False
+    ) -> "CoordinatorConfig":
         try:
             if isinstance(raw, dict):
                 merge_identity_config(cfg, raw)
             config = cls()
+            config.discover_registered_model = standalone
             if isinstance(user_config_data, dict):
                 config.runtime_guard_enabled = _decode_runtime_guard_enabled(user_config_data)
 
-            def update_config_from_dict(config_obj, config_dict, special_handlers=None):
+            def update_config_from_dict(config_obj, config_dict, special_handlers=None, prefix=""):
                 """Update configuration object fields from dictionary, only for existing keys.
                 Nested dicts are merged into existing dataclass attributes (e.g. inference_workers_config).
                 """
+                if standalone and not isinstance(config_dict, dict):
+                    raise ValueError(f"{prefix} must be a JSON object")
+                hints = get_type_hints(type(config_obj)) if standalone else {}
                 for key, value in config_dict.items():
+                    path = f"{prefix}.{key}"
                     if special_handlers and key in special_handlers:
                         special_handlers[key](config_obj, key, value)
                     elif hasattr(config_obj, key):
                         existing = getattr(config_obj, key)
                         if is_dataclass(existing) and isinstance(value, dict):
-                            update_config_from_dict(existing, value, special_handlers)
+                            update_config_from_dict(existing, value, special_handlers, path)
                         else:
+                            if standalone:
+                                hint = hints.get(key, type(existing))
+                                variants = get_args(hint) if get_origin(hint) in (Union, UnionType) else (hint,)
+                                accepted = {get_origin(t) or t for t in variants}
+                                if float in accepted:
+                                    accepted.add(int)
+                                if is_dataclass(existing) or (
+                                    accepted <= {str, int, float, bool, dict, list, type(None)}
+                                    and type(value) not in accepted
+                                ):
+                                    raise ValueError(f"{path} must have type {hint}")
                             setattr(config_obj, key, value)
 
             def set_enum_field(obj, key, value, enum_class):
                 """Set enum field value from string"""
+                if standalone and (not isinstance(value, str) or enum_class.from_string(value) is None):
+                    raise ValueError(f"scheduler_config.{key}: unknown scheduler {value!r}")
                 if isinstance(value, str):
                     enum_value = enum_class.from_string(value)
                     if enum_value is not None:
@@ -1348,7 +1407,7 @@ class CoordinatorConfig:
 
             for section_name, config_obj, special_handlers in config_mappings:
                 if section_name in cfg:
-                    update_config_from_dict(config_obj, cfg[section_name], special_handlers)
+                    update_config_from_dict(config_obj, cfg[section_name], special_handlers, section_name)
 
             config._apply_pd_fallback_guard(raw)
 
@@ -1370,6 +1429,8 @@ class CoordinatorConfig:
                 update_config_from_dict(config.precision_detection_config, cfg["token_sampling_config"])
 
             if "aigw" in cfg:
+                if standalone and not isinstance(cfg["aigw"], dict):
+                    raise ValueError("aigw must be a JSON object")
                 config.aigw_model = dict(cfg["aigw"])
 
             config.engine_model_paths = list(cfg.get("engine_model_paths", []))
@@ -1384,6 +1445,8 @@ class CoordinatorConfig:
             # Re-validate configuration after applying values from JSON
             config.validate_config()
 
+            if standalone:
+                return config
             finalize_json_config_load(
                 config_path,
                 no_path_message="No configuration file specified, using default configuration",
@@ -1539,6 +1602,8 @@ class CoordinatorConfig:
         # Validate HTTP configuration
         self._validate_port_range(self.api_config.coordinator_api_infer_port, "coordinator_api_infer_port")
         self._validate_port_range(self.api_config.coordinator_api_mgmt_port, "coordinator_api_mgmt_port")
+        if self.discover_registered_model:
+            self._validate_port_range(self.api_config.coordinator_obs_port, "coordinator_obs_port")
         self._validate_positive_number(
             self.inference_workers_config.num_workers,
             "num_workers",
