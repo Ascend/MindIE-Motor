@@ -79,6 +79,19 @@ The following are all images of MindIE-Motor 3.3.0b1 published on AscendHub, rel
 | `3.3.0b1-vllm_ascend0.32.0rc1-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.3.0b1 / vllm-ascend 0.32.0rc1 |
 | `3.3.0b1-vllm_ascend0.32.0rc1-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.3.0b1 / vllm-ascend 0.32.0rc1 |
 
+### MindIE-Motor 3.2.1
+
+The following are all images of MindIE-Motor 3.2.1 published on AscendHub, released to pair with the vLLM-Ascend v0.30.0.post2 images. For historical tags, see [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md)
+
+| Tag | Dockerfile | Architecture | Image Contents |
+|---|---|---|---|
+| `3.2.1-vllm_ascend0.30.0.post2-a2-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.2.1 / vllm-ascend 0.30.0.post2 |
+| `3.2.1-vllm_ascend0.30.0.post2-a2-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.2.1 / vllm-ascend 0.30.0.post2 |
+| `3.2.1-vllm_ascend0.30.0.post2-a3-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.2.1 / vllm-ascend 0.30.0.post2 |
+| `3.2.1-vllm_ascend0.30.0.post2-a3-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.2.1 / vllm-ascend 0.30.0.post2 |
+| `3.2.1-vllm_ascend0.30.0.post2-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.2.1 / vllm-ascend 0.30.0.post2 |
+| `3.2.1-vllm_ascend0.30.0.post2-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.2.1 / vllm-ascend 0.30.0.post2 |
+
 ### MindIE-Motor 3.2.0
 
 The following tables list vLLM-Ascend and SGLang images for the MindIE-Motor 3.2.0 release on AscendHub (2026/10/30). For historical tags, see [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md).
