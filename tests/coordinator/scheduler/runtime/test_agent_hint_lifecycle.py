@@ -124,6 +124,17 @@ async def test_scheduler_client_manage_request_disabled_returns_empty():
     assert await client.send_session_manage_request("s-1", "evict") == []
 
 
+def _offload_notifying_sender() -> tuple[AsyncMock, asyncio.Queue[str]]:
+    offloads: asyncio.Queue[str] = asyncio.Queue()
+
+    def observe(session_id: str, edit_type: str) -> list[dict[str, bool]]:
+        if edit_type == "offload":
+            offloads.put_nowait(session_id)
+        return [{"op_status": True}]
+
+    return AsyncMock(side_effect=observe), offloads
+
+
 @pytest.mark.asyncio
 async def test_pause_offloads_once_then_resume_prefetches_and_pause_rearms():
     sender = AsyncMock(return_value=[{"op_status": True}])
@@ -188,19 +199,14 @@ async def test_idle_evict_runs_after_offload():
 
 @pytest.mark.asyncio
 async def test_resume_after_offload_prefetches():
-    calls: list[str] = []
-
-    async def sender(_session_id: str, edit_type: str):
-        calls.append(edit_type)
-        return [{"op_status": True}]
-
+    sender, offloads = _offload_notifying_sender()
     manager = AgentHintLifecycleManager(sender=sender, idle_offload_s=0.01)
     try:
         await manager.on_status("s-1", "pause")
-        await asyncio.sleep(0.03)
+        assert await asyncio.wait_for(offloads.get(), timeout=2.0) == "s-1"
         await manager.on_status("s-1", "resume")
 
-        assert calls == ["offload", "prefetch"]
+        assert [call.args[1] for call in sender.await_args_list] == ["offload", "prefetch"]
         assert manager.stats()["prefetch_total"] == 1
     finally:
         await manager.aclose()
@@ -208,19 +214,14 @@ async def test_resume_after_offload_prefetches():
 
 @pytest.mark.asyncio
 async def test_running_after_offload_does_not_prefetch_without_resume():
-    calls: list[str] = []
-
-    async def sender(_session_id: str, edit_type: str):
-        calls.append(edit_type)
-        return [{"op_status": True}]
-
+    sender, offloads = _offload_notifying_sender()
     manager = AgentHintLifecycleManager(sender=sender, idle_offload_s=0.01)
     try:
         await manager.on_status("s-1", "pause")
-        await asyncio.sleep(0.03)
+        assert await asyncio.wait_for(offloads.get(), timeout=2.0) == "s-1"
         await manager.on_status("s-1", "running")
 
-        assert calls == ["offload"]
+        assert [call.args[1] for call in sender.await_args_list] == ["offload"]
         assert manager.stats()["prefetch_total"] == 0
     finally:
         await manager.aclose()
@@ -261,20 +262,15 @@ async def test_repeated_pause_does_not_restart_idle_timer():
 
 @pytest.mark.asyncio
 async def test_finalize_then_new_epoch_running_revives_and_allows_offload_again():
-    calls: list[str] = []
-
-    async def sender(_session_id: str, edit_type: str):
-        calls.append(edit_type)
-        return [{"op_status": True}]
-
+    sender, offloads = _offload_notifying_sender()
     manager = AgentHintLifecycleManager(sender=sender, idle_offload_s=0.01)
     try:
         await manager.on_status("s-1", "finalize", epoch=0)
         await manager.on_status("s-1", "running", epoch=1)
         await manager.on_status("s-1", "pause", epoch=1)
-        await asyncio.sleep(0.03)
+        assert await asyncio.wait_for(offloads.get(), timeout=2.0) == "s-1"
 
-        assert calls == ["evict", "offload"]
+        assert [call.args[1] for call in sender.await_args_list] == ["evict", "offload"]
         assert manager.stats()["epoch_revive"] == 1
     finally:
         await manager.aclose()
@@ -282,23 +278,29 @@ async def test_finalize_then_new_epoch_running_revives_and_allows_offload_again(
 
 @pytest.mark.asyncio
 async def test_capacity_gate_skips_actions_without_pressure():
-    sender = AsyncMock(return_value=[{"op_status": True}])
-    pressure = {"value": False}
+    sender, offloads = _offload_notifying_sender()
+    pressure_checked = asyncio.Event()
+    has_pressure = False
+
+    def pressure_provider() -> bool:
+        pressure_checked.set()
+        return has_pressure
+
     manager = AgentHintLifecycleManager(
         sender=sender,
         idle_offload_s=0.01,
-        pressure_provider=lambda: pressure["value"],
+        pressure_provider=pressure_provider,
     )
     try:
         await manager.on_status("s-1", "tool")
-        await asyncio.sleep(0.03)
+        await asyncio.wait_for(pressure_checked.wait(), timeout=2.0)
         sender.assert_not_awaited()
         assert manager.stats()["gate_skip"] == 1
 
-        pressure["value"] = True
+        has_pressure = True
         await manager.on_status("s-1", "resume")
         await manager.on_status("s-1", "pause")
-        await asyncio.sleep(0.03)
+        assert await asyncio.wait_for(offloads.get(), timeout=2.0) == "s-1"
         sender.assert_awaited_once_with("s-1", "offload")
     finally:
         await manager.aclose()
