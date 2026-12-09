@@ -1,6 +1,6 @@
 # 业务接口
 
-本文档介绍业务接口，涵盖OpenAI Chat Completion、OpenAI Responses、OpenAI Completion、Anthropic Messages、Anthropic Count Tokens与模型列表查询接口的请求参数、使用样例与响应说明，适用于需要调用业务接口完成对话生成、文本补全与Token计数的用户。
+本文档介绍业务接口，涵盖 OpenAI Chat Completion、OpenAI Responses、OpenAI Completion、Anthropic Messages、Anthropic Count Tokens 与模型列表查询接口的请求参数、使用样例与响应说明，适用于需要调用业务接口完成对话生成、文本补全与 Token 计数的用户。
 
 ## OpenAI Chat Completion 接口
 
@@ -172,13 +172,16 @@ IP与端口请参见[业务接口的IP/端口与配置](./README.md#业务接口
 | instructions | string | 可选；模型需要遵循的系统指令。 |
 | max_output_tokens | integer | 可选；最多生成的输出 token 数。 |
 
-请求由 Coordinator 原样转发给原生支持 Responses API 的后端引擎。当前 Coordinator 额外支持从纯文本`input`、文本消息数组和`instructions`中提取调度信息，用于现有的 PD、负载均衡及 KV 亲和性调度，不会把原始请求改写成 Chat Completions。非 message 类型的 input item 由后端引擎按其原生 Responses schema 校验。
+请求由 Coordinator 原样转发给原生支持 Responses API 的后端引擎。当前 Coordinator 额外支持从纯文本 `input`、文本消息数组和 `instructions` 中提取调度信息，用于现有的 PD、负载均衡及 KV 亲和性调度，不会把原始请求改写成 Chat Completions。非 message 类型的 input item 由后端引擎按其原生 Responses schema 校验。
 
-> **响应格式说明**：Coordinator 作为透明代理，响应内容由后端推理引擎直接返回，不做二次包装。
-> 实际返回格式和可选字段取决于部署环境中的推理引擎版本；上线前必须确认该引擎原生提供`POST /v1/responses`。
-> 本接口当前只新增“创建并推理”能力，不包含`GET /v1/responses/{id}`、`POST /v1/responses/{id}/cancel`和后台任务状态存储。
-> 纯文本请求可参与 KV 亲和性调度；图片、工具调用等非文本输入仍会原样转发，但不会使用本接口新增的 KV 前缀提取逻辑。
-> 下方响应样例为 OpenAI 标准格式，供参考。
+> [!NOTE] 说明
+>响应格式说明如下：
+>
+>- Coordinator 作为透明代理，响应内容由后端推理引擎直接返回，不做二次包装。
+>- 实际返回格式和可选字段取决于部署环境中的推理引擎版本；上线前必须确认该引擎原生提供 `POST /v1/responses`。
+>- 本接口当前只新增“创建并推理”能力，不包含 `GET /v1/responses/{id}`、`POST /v1/responses/{id}/cancel` 和后台任务状态存储。
+>- 纯文本请求可参与 KV 亲和性调度；图片、工具调用等非文本输入仍会原样转发，但不会使用本接口新增的 KV 前缀提取逻辑。
+>- 下方响应样例为 OpenAI 标准格式，供参考。
 
 **使用样例**
 
@@ -240,7 +243,7 @@ IP与端口请参见[业务接口的IP/端口与配置](./README.md#业务接口
   | id | string | 本次请求ID。 |
   | object | string | 返回对象类型：`response`。 |
   | created_at | integer | 创建时间戳（秒）。 |
-  | status | string | Response状态，如`completed`。 |
+  | status | string | 响应状态，如`completed`。 |
   | model | string | 模型名称。 |
   | output | array | 输出内容列表。 |
   | output[].type | string | 输出类型，如`message`。 |
@@ -537,7 +540,7 @@ IP与端口请参见[业务接口的IP/端口与配置](./README.md#业务接口
 
 **接口功能**
 
-提供与 Anthropic `messages/count_tokens` 兼容的 Token 计数入口，用于预估输入消息的 Token 消耗。Coordinator 将原始请求直接发给提供该模型的 vLLM 原生计数接口。PD 分离部署只需健康的 P，Union 部署使用 U。计数不创建推理负载，也不依赖混部回退开关。无合适端点返回 503，启用数据混淆时返回 501。上游成功响应须未压缩且不超过 64 KiB，否则返回 502。部署镜像须支持该原生接口。详见[Count Tokens 实现与验收](../../design/anthropic_count_tokens.md)。
+提供与 Anthropic `messages/count_tokens` 兼容的 Token 数入口，用于预估输入消息的 Token 消耗。Coordinator 将原始请求直接发给提供该模型的 vLLM 原生计数接口。PD 分离部署只需健康的 P，Union 部署使用 U。计数不创建推理负载，也不依赖混部回退开关。无合适端点返回 503，启用数据混淆时返回 501。上游成功响应须未压缩且不超过 64 KiB，否则返回 502。部署镜像须支持该原生接口。详见[Count Tokens 实现与验收](../../design/anthropic_count_tokens.md)。
 
 **接口格式**
 

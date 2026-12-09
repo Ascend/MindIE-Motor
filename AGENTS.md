@@ -1,11 +1,11 @@
 # MindIE Motor — Agent Guide
 
-> 给 AI 代理的仓库级说明。本文件在会话启动时自动加载，只放「如何安装 / 构建 / 测试 / 提交」的操作事实；
+> 给 AI 代理的仓库级说明。本文件在会话启动时自动加载，只放「如何安装 / 构建 / 测试 / 提交」的操作事实。
 > 深度架构与开发流程见 `.agents/skills/motor-dev/`（按需加载，不在此重复）。
 
 ## 项目简介
 
-MindIE Motor 是面向大模型（LLM）分布式推理的控制器系统：Controller 管理实例生命周期，Coordinator 负责请求调度（PD 分离），NodeManager 直接管理 vLLM/SGLang 原生引擎进程，KV Conductor（Rust）提供 KV 缓存感知路由。
+MindIE Motor 是面向大模型（LLM）分布式推理的控制器系统：Controller 管理实例生命周期，Coordinator 负责请求调度（PD分离），NodeManager 直接管理 vLLM/SGLang 原生引擎进程，KV Conductor（Rust）提供 KV 缓存感知路由。
 
 ## 仓库结构
 
@@ -23,7 +23,7 @@ docs/                    文档站（mkdocs）
 
 ## 环境要求
 
-- Python **3.10+**（类型语法按 py310 目标；打包/运行见 `setup.py` `>=3.11`）
+- Python：版本大于等于3.10（类型语法按 py310 目标；打包/运行见 `setup.py` 版本大于等于 `3.11`）
 - Rust + Cargo：`libmindie_workload_shm.so` **必需**（缺 `.so` 且无 cargo 时 `build.sh` 会 rustup 安装）；缺 `.so` **禁止出包**。已有 `lib/*.so` / `bin/kv-conductor` 则跳过 cargo。kv-conductor 缺二进制且有 cargo + libzmq 时一并打进 wheel；缺 libzmq / pkg-config 时自动跳过（也可 `SKIP_KV_CONDUCTOR_BUILD=1`）
 
 ## 安装
@@ -61,7 +61,7 @@ unzip -l dist/motor-*.whl | grep -E 'kv-conductor|libmindie_workload_shm.so'
 - 自动执行 `scripts/generate_proto.sh`（etcd protobuf）。默认：**已有** `libmindie_workload_shm.so` / `bin/kv-conductor` 则跳过对应 cargo；**缺文件才编译**。无可用 cargo 时 **任何** Rust 都编不了：workload-shm 硬失败（除非 `WORKLOAD_SHM_PREBUILT` / 已有 `lib/*.so`）。先处理 `motor/coordinator/workload_shm_rs`（`libmindie_workload_shm.so`，**不可缺**）。再尝试 `motor/kv_conductor`：仅 conductor 特有原因 WARNING 跳过——缺 libzmq、缺 g++（`zmq-sys`）、或 conductor 自己的 `cargo build` 因 zmq 链接失败；**不要**把「没有 cargo」写成 conductor 跳过
 - **cargo / g++ / zmq 探测**：`scripts/ensure_rust.sh` 先 source `$HOME/.cargo` / `CARGO_HOME`（Jenkins PATH 经常看不到 rustup），仍没有且确实需要编译时才 rustup 安装（默认 rsproxy，失败重试，再回退官方源；`SKIP_RUST_INSTALL=1` 关闭）。必须 `cargo --version` 成功才算可用：rsproxy 503 回滚后会留下无 default toolchain 的 cargo 代理，不能继续 `cargo build`。编 kv-conductor 前探测 `pkg-config --exists libzmq` 或 `zmq.h`（缺 pkg-config 不致命），再保证 `c++`/`g++`（`SKIP_CXX_INSTALL=1` 关闭自动装 g++）。**不**在 `build.sh` 里 apt 安装 libzmq。CI / 镜像构建请用干净树，或显式 `SKIP_WORKLOAD_SHM_BUILD=0`（官方 Dockerfile 已默认 0），避免把宿主机 `.so` 打进 Ubuntu 镜像
 - **SKIP**：默认有产物就跳过 cargo。`SKIP_WORKLOAD_SHM_BUILD=0` / `SKIP_KV_CONDUCTOR_BUILD=0` 强制重编（`${VAR:-0}` 会把 unset 当成 0，判断强制重编必须区分「未设置」与「显式 0」）。`SKIP_KV_CONDUCTOR_BUILD=1` 永不编 conductor（无 bin 则省略）。缺 libzmq/pkg-config 时同样自动跳过 conductor。`SKIP_RUST_BUILD=1` 是前两者 `=1` 的快捷键（未显式设置时才填充，例如 `SKIP_RUST_BUILD=1 SKIP_KV_CONDUCTOR_BUILD=0` 可只重编 kv-conductor）；`SKIP_RUST_INSTALL=1` 禁止 rustup，须 `WORKLOAD_SHM_PREBUILT` 或已有 `lib/*.so`。禁止打出无 `.so` 的 wheel
-- **ABI**：Euler 宿主机编完塞进 Ubuntu 镜像可能加载失败。Dockerfile 路径在镜像内 `bash build.sh` 后卸掉 rustup
+- **ABI**：openEuler 宿主机编完塞进 Ubuntu 镜像可能加载失败。Dockerfile 路径在镜像内 `bash build.sh` 后卸掉 rustup
 - **源码开发（Python）**：改代码直接生效（import 走源码目录），无需重建
 - **源码开发（Rust）**：改 `.rs` 后必须重新编译（`SKIP_WORKLOAD_SHM_BUILD=0 bash build.sh` 或 crate 内 `cargo build --release`）；`native.py` 优先加载 `workload_shm_rs/lib/*.so`（whl）再回退 `target/release/*.so`，缺失时抛 `NativeWorkloadShmUnavailable`（不静默回退错误账本）
 - **pip 源**：`build.sh` 默认清华 `-i https://pypi.tuna.tsinghua.edu.cn/simple`。该源 403 时设 `PIP_INDEX_URL`（镜像 Dockerfile 默认华为云）；隔离拉 setuptools 失败会自动 `--no-build-isolation` 重试
@@ -99,28 +99,19 @@ bash tests/run_tests.sh --cov tests/
 
 ## 提交规范
 
-- Commit message 格式：`[tag] 中文描述`（tag: `fix` / `feature` / `refractor` / `docs` / `skill` / `bugfix`）
+- Commit message 格式：`[tag] 中文描述`（tag: `fix` / `feature` / `refactor` / `docs` / `skill` / `bugfix`）
 - 每个 `motor/` 改动必须附带测试
 - PR 描述按 `.gitcode/PULL_REQUEST_TEMPLATE.md`
 
 ## Agent Skills
 
-- 仓库 Skill 的唯一权威目录是 `.agents/skills/`。普通自然语言请求先进入对应父 Skill；
-  用户显式指定 `$motor-...` 原子 Skill 时可以直接使用，但原子 Skill 定义了父路由入口
-  约束时仍须先满足该约束。
-- 三个父 Skill（`motor-deploy`、`motor-validation`、`motor-diagnosis`）默认参与隐式
-  触发；已提供 `agents/openai.yaml` 的原子 Skill 设置
-  `policy.allow_implicit_invocation: false`。暂未提供该元数据的原子 Skill 由父 Skill
-  通过仓库相对路径加载。
+- 仓库 Skill 的唯一权威目录是 `.agents/skills/`。普通自然语言请求先进入对应父 Skill；用户显式指定 `$motor-...` 原子 Skill 时可以直接使用，但原子 Skill 定义了父路由入口约束时仍须先满足该约束。
+- 三个父 Skill（`motor-deploy`、`motor-validation`、`motor-diagnosis`）默认参与隐式触发；已提供 `agents/openai.yaml` 的原子 Skill 设置`policy.allow_implicit_invocation: false`。暂未提供该元数据的原子 Skill 由父 Skill 通过仓库相对路径加载。
 - 修改 `motor/`、`tests/` 或开发文档：使用 `motor-dev`。
-- 拉起、部署、重启、停止、部署前检查、配置校验或替换 wheel：先使用
-  `motor-deploy`，由它路由到部署原子 Skill。
-- 部署后的 readiness、功能、accuracy、benchmark 或性能分析：先使用
-  `motor-validation`，由它路由到验证原子 Skill。
-- deploy/startup/runtime 异常、性能目标未达标且原因未知、日志采证或根因定位：先使用
-  `motor-diagnosis`，由它保存证据并路由到诊断原子 Skill。
-- 预检和 dry-run 不授权修改配置或集群；配置修改、apply、restart、stop 和远端
-  `boot.sh` 修改必须针对具体目标获得明确授权。
+- 拉起、部署、重启、停止、部署前检查、配置校验或替换 wheel：先使用`motor-deploy`，由它路由到部署原子 Skill。
+- 部署后的 readiness、功能、accuracy、benchmark 或性能分析：先使用`motor-validation`，由它路由到验证原子 Skill。
+- deploy/startup/runtime 异常、性能目标未达标且原因未知、日志采证或根因定位：先使用`motor-diagnosis`，由它保存证据并路由到诊断原子 Skill。
+- 预检和 dry-run 不授权修改配置或集群；配置修改、apply、restart、stop 和远端`boot.sh` 修改必须针对具体目标获得明确授权。
 
 ## 开发技能（AI 辅助开发必读）
 
@@ -131,7 +122,4 @@ bash tests/run_tests.sh --cov tests/
 - `bug-fix-history/INDEX.md` — 持续学习案例索引（调试前先查）
 - `references/issue-reporting.md` — 定位问题后按模板提交 ISSUE（仅用户同意后加载）
 
-集群级 Pymotor 验收套组（扩缩容 / RAS / GPQA / 性能，非 `tests/e2e/` 进程内测试）见
-`.agents/skills/motor-smoke-suite/`。用例执行分别路由到
-`motor-scale`、`motor-reliability`、`motor-validation-benchmark`（GPQA 精度合同在套组内）。
-无人值守 profile 放在本机 ignored 目录 `.motor-local/suite-profiles/`。
+集群级 Motor 验收套组（扩缩容 / RAS / GPQA / 性能，非 `tests/e2e/` 进程内测试）见`.agents/skills/motor-smoke-suite/`。用例执行分别路由到`motor-scale`、`motor-reliability`、`motor-validation-benchmark`（GPQA 精度合同在套组内）。无人值守 profile 放在本机 ignored 目录 `.motor-local/suite-profiles/`。
