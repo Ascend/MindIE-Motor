@@ -216,6 +216,14 @@
       <td>支持</td>
     </tr>
     <tr>
+      <td><a href="./fault_tolerance/fast_recovery.md">引擎快恢</a></td>
+      <td>可用</td>
+      <td>支持</td>
+      <td>—</td>
+      <td>支持</td>
+      <td>—</td>
+    </tr>
+    <tr>
       <td><a href="./fault_tolerance/scale_p2d.md">ScaleP2D 故障恢复</a></td>
       <td>可用</td>
       <td>支持</td>
