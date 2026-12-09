@@ -59,7 +59,7 @@ curl -X GET "http://{IP}:{Port}/observability/inventory"
           "InstanceStatus": "running",
           "podInfoList": [
             {
-              "podID": "192.168.222.211",
+              "podID": "xxx.xxx.xxx.xxx",
               "podName": "",
               "podAssociatedInfoList": [
                 { "NPUID": "0", "NPUIP": "10.0.245.10" },
@@ -67,7 +67,7 @@ curl -X GET "http://{IP}:{Port}/observability/inventory"
               ]
             },
             {
-              "podID": "192.168.222.212",
+              "podID": "xxx.xxx.xxx.xxx",
               "podName": "",
               "podAssociatedInfoList": [
                 { "NPUID": "0", "NPUIP": "10.0.245.10" },
@@ -86,7 +86,7 @@ curl -X GET "http://{IP}:{Port}/observability/inventory"
           "InstanceStatus": "running",
           "podInfoList": [
             {
-              "podID": "192.168.222.213",
+              "podID": "xxx.xxx.xxx.xxx",
               "podName": "",
               "podAssociatedInfoList": [
                 { "NPUID": "0", "NPUIP": "10.0.245.10" },
@@ -110,7 +110,7 @@ curl -X GET "http://{IP}:{Port}/observability/inventory"
               "PDInstID": "mindie-motor-p0-123456",
               "podInfoList": [
                 {
-                  "podID": "192.168.222.211",
+                  "podID": "xxx.xxx.xxx.xxx",
                   "podName": "",
                   "podAssociatedInfoList": [
                     { "NPUID": "0", "NPUIP": "10.0.245.10" },
@@ -121,7 +121,7 @@ curl -X GET "http://{IP}:{Port}/observability/inventory"
               "serverList": [
                 {
                   "serverID": "",
-                  "serverIP": "192.168.222.211",
+                  "serverIP": "xxx.xxx.xxx.xxx",
                   "serverName": "",
                   "NPUInfoList": [
                     { "NPUID": "0", "NPUIP": "10.0.245.10" },
@@ -264,8 +264,8 @@ curl -X GET "http://{IP}:{Port}/observability/alarms?source_id={source_id}"
           "originSystem": "vllm",
           "originSystemName": "vllm",
           "originSystemType": "vllm",
-          "location": "servicename = controller,inst_type=p_inst_type or d_inst_type,inst_id=mindie-motor-d0-123456, service ip=192.168.1.10",
-          "moi": "servicename = controller,inst_type=p_inst_type or d_inst_type,inst_id=mindie-motor-d0-123456, service ip=192.168.1.10",
+          "location": "servicename = controller,inst_type=p_inst_type or d_inst_type,inst_id=mindie-motor-d0-123456, service ip=xxx.xxx.xxx.xxx",
+          "moi": "servicename = controller,inst_type=p_inst_type or d_inst_type,inst_id=mindie-motor-d0-123456, service ip=xxx.xxx.xxx.xxx",
           "eventType": 15,
           "alarmId": "0xFC001002",
           "alarmName": "Model Instance Exception Alarm",
@@ -273,7 +273,7 @@ curl -X GET "http://{IP}:{Port}/observability/alarms?source_id={source_id}"
           "probableCause": "1:Hardware and software failures caused instance anomalies",
           "reasonId": 1,
           "serviceAffectedType": 1,
-          "additionalInformation": "servicename = controller,inst_type=p_inst_type or d_inst_type,inst_id=mindie-motor-d0-123456, service ip=192.168.1.10, pod id=service-001",
+          "additionalInformation": "servicename = controller,inst_type=p_inst_type or d_inst_type,inst_id=mindie-motor-d0-123456, service ip=xxx.xxx.xxx.xxx, pod id=service-001",
           "instanceId": "mindie-motor-d0-123456",
           "pInstanceId": ""
         }
@@ -639,7 +639,7 @@ ScaleP2D 故障恢复策略成功恢复 Decode 实例后，Controller 上报此�
 
 | 事件 ID | 事件级别 | 事件类型 |
 | --- | --- | --- |
-|0xFC001007 | 警告 | 状态改变 |
+| 0xFC001007 | 警告 | 状态改变 |
 
 **事件参数**
 
@@ -703,7 +703,7 @@ Coordinator主备模式发生主备切换，备Coordinator获取主角色并启�
 
 1. 检查原主 Coordinator 所在节点和进程状态。
 2. 查看原主 Coordinator 日志及主备选举相关日志，确认切换原因。
-3. 确认新主 Coordinator 的 Inference 进程已正常启动并可处理请求。
+3. 确认新主 Coordinator 的推理进程已正常启动并可处理请求。
 
 **事件清除**
 

@@ -8,10 +8,10 @@ MindIE Motor 的推理引擎（vLLM Ascend）在启动时若配置了 `profiler-
 
 Coordinator 的 Profiling 接口在 Observability 端口上提供统一入口：
 
-1. 按 `service`（模型服务名，即实例 `model_name`）、`instances`（实例 ID）、`dps`（实例内 DP rank）、`roles`（P/D 角色）选择采集目标；
-2. 从调度侧的实时实例视图解析出每个目标的具体引擎 endpoint；
-3. 并行调用目标引擎的 `/start_profile` 或 `/stop_profile`，每批最多同时调用 8 台引擎；
-4. 以与 metrics 一致的维度（`service` / `instance_id` / `role` / `dp_rank` / `pod_ip`）返回每个目标的采集结果，并为每个目标生成带维度标识的 `profile_prefix`。
+1. 按 `service`（模型服务名，即实例 `model_name`）、`instances`（实例 ID）、`dps`（实例内 DP rank）、`roles`（P/D 角色）选择采集目标。
+2. 从调度侧的实时实例视图解析出每个目标的具体引擎Endpoint。
+3. 并行调用目标引擎的 `/start_profile` 或 `/stop_profile`，每批最多同时调用 8 台引擎。
+4. 以与metrics一致的维度（`service` / `instance_id` / `role` / `dp_rank` / `pod_ip`）返回每个目标的采集结果，并为每个目标生成带维度标识的 `profile_prefix`。
 
 采集链路：
 
@@ -27,7 +27,7 @@ Client
 >
 > - Profiling 接口默认关闭，需在 `motor_coordinator_config.profiling_config.enable` 中显式开启，否则接口返回 HTTP `404`。
 > - 主备部署时，仅主 Coordinator 接受 Profiling 请求；备 Coordinator 返回 HTTP `503`。
-> - 开启 `mgmt_api_key_config.enable_api_key` 时，Profiling 接口与实例查询/刷新接口使用同一管理面 API Key（请求头 `X-Motor-Management-Key`）。
+> - 开启 `mgmt_api_key_config.enable_api_key` 时，Profiling接口与实例查询/刷新接口使用同一管理面 API Key（请求头 `X-Motor-Management-Key`）。
 > - 性能数据文件由各引擎写入自身的 `profiler-config.torch_profiler_dir` 目录，Coordinator 不汇总、不转存采集文件。
 
 ## 采集前置配置
@@ -48,9 +48,9 @@ Client
 }
 ```
 
-参数说明参见 [profiling_config 字段](../configuration/config_reference.md#motor_coordinator_config)。
+参数说明参见[profiling_config字段](../configuration/config_reference.md#motor_coordinator_config)。
 
-### 引擎开启 Profiler
+### 引擎开启Profiler
 
 在引擎配置（`motor_engine_prefill_config` / `motor_engine_decode_config` / `motor_engine_union_config` 的 `engine_config`）中增加 `profiler-config`：
 
@@ -78,12 +78,12 @@ Client
 **IP/端口**：与 `GET /metrics` 相同，使用 Coordinator Observability 端口：
 
 - 服务地址：`api_config.coordinator_api_host`，默认使用 Pod IP，未获取到时为 `127.0.0.1`。
-- 端口：`api_config.coordinator_obs_port`，默认 `1027`；Kubernetes 部署时使用 `mindie-motor-coordinator-obs` 的 `nodePort`，默认 `31017`。
+- 端口：`api_config.coordinator_obs_port`，默认为 `1027`；Kubernetes 部署时使用 `mindie-motor-coordinator-obs` 的 `nodePort` ，默认为 `31017`。
 - 协议：`mgmt_tls_config.enable_tls=true` 时使用 `https`，否则使用 `http`。
 
 ### 目标选择参数
 
-`POST /profiling/start` 与 `POST /profiling/stop`使用同一套目标选择参数，多个条件之间为 **AND** 关系：
+`POST /profiling/start` 与 `POST /profiling/stop` 使用同一套目标选择参数，多个条件之间为 **AND** 关系：
 
 | 参数名 | 类型 | 必选 | 说明 |
 |--------|------|------|------|
@@ -97,7 +97,7 @@ Client
 
 - 默认（不传任何选择参数）采集全部可用实例的全部可路由 DP；`headless` endpoint 不参与采集。
 - `instances` 中出现未知实例 ID，或与 `service`/`roles` 筛选矛盾时返回 HTTP `400`。
-- `dps` 数组形式要求每个选中实例都存在所列 DP rank，否则返回 HTTP `400`；对象形式中列出未知实例或未被选中的实例时返回 HTTP `400`。对象形式表示「只采集映射中列出的实例/DP 组合」，未在映射中列出的已选实例不参与采集。
+- `dps` 数组形式要求每个选中实例都存在所列 DP rank，否则返回 HTTP `400`；对象形式中列出未知实例或未被选中的实例时返回 HTTP `400`。对象形式表示“只采集映射中列出的实例/DP 组合”，未在映射中列出的已选实例不参与采集。
 - 解析出的目标数超过 `profiling_config.max_targets` 时返回 HTTP `400`，需缩窄选择范围。
 - 去重前，`instances` 和 `dps` 数组各最多接受 4096 条。若 `dps` 为对象，实例键数和各列表的 DP rank 总数也各自最多为 4096。
 - 没有任何目标匹配时返回 HTTP `400`。
@@ -125,7 +125,7 @@ curl -X POST "http://{IP}:{Port}/profiling/start" \
 
 **响应示例**
 
-```JSON
+```json
 {
   "action": "start",
   "service": "deepseek_v3",
@@ -137,8 +137,8 @@ curl -X POST "http://{IP}:{Port}/profiling/start" \
       "instance_id": 0,
       "role": "prefill",
       "dp_rank": 0,
-      "pod_ip": "192.168.1.10",
-      "address": "192.168.1.10:8000",
+      "pod_ip": "xxx.xxx.xxx.xxx",
+      "address": "xxx.xxx.xxx.xxx:8000",
       "status": "started",
       "detail": "",
       "profile_prefix": "motor_profile_svc-deepseek_v3_ins-0_role-prefill_dp-0"
@@ -148,8 +148,8 @@ curl -X POST "http://{IP}:{Port}/profiling/start" \
       "instance_id": 0,
       "role": "prefill",
       "dp_rank": 1,
-      "pod_ip": "192.168.1.11",
-      "address": "192.168.1.11:8000",
+      "pod_ip": "xxx.xxx.xxx.xxx",
+      "address": "xxx.xxx.xxx.xxx:8000",
       "status": "started",
       "detail": "",
       "profile_prefix": "motor_profile_svc-deepseek_v3_ins-0_role-prefill_dp-1"
@@ -180,7 +180,8 @@ curl -X POST "http://{IP}:{Port}/profiling/start" \
 
 使用与启动相同的[目标选择参数](#目标选择参数)。停止请求按当时的可用拓扑解析目标，并停止匹配引擎上当前的采集。空对象 `{}` 匹配所有可用目标。
 
->[!NOTE] Coordinator 串行处理不同的 start/stop 请求。单次请求内最多同时调用 8 台引擎，任何一个调用结束后即可处理下一个目标。某台引擎失败会记录在结果里。若服务端任务被取消，Coordinator 等已下发的调用返回或超时后释放锁，跳过剩余目标。
+>[!NOTE] 说明
+>Coordinator 串行处理不同的 start/stop 请求。单次请求内最多同时调用 8 台引擎，任何一个调用结束后即可处理下一个目标。某台引擎失败会记录在结果里。若服务端任务被取消，Coordinator 等已下发的调用返回或超时后释放锁，跳过剩余目标。
 
 ```bash
 # 停止当前所有 Prefill 目标的采集
@@ -202,7 +203,7 @@ motor_profile_svc-<service>_ins-<instance_id>_role-<role>_dp-<dp_rank>
 其中 `service` 中的非 `[0-9A-Za-z_.-]` 字符会替换为 `_`。该前缀与 metrics 维度一一对应，便于把各节点 `torch_profiler_dir` 下的采集文件映射回服务/实例/角色/DP：
 
 - 自动生成的前缀会截短服务名，为实例、角色和 DP 后缀预留空间。调用方提供的前缀追加维度后缀后，必须为 1–128 个 ASCII 字符，以字母或数字开头，且只包含字母、数字、点、下划线或连字符。不符合时返回 HTTP `400`，不会向引擎下发 start。
-- 引擎支持动态采集前缀时，会将该 `profile_prefix` 作为本次 trace 文件名前缀，采集文件可直接按维度检索；
+- 引擎支持动态采集前缀时，会将该 `profile_prefix` 作为本次 trace 文件名前缀，采集文件可直接按维度检索。
 - 引擎不支持动态前缀时，采集文件仍由引擎 `profiler-config` 决定，此时以响应中的 `targets[]` 维度与 `address`/`pod_ip` 作为文件归属依据。
 
 >[!NOTE] 说明
@@ -215,10 +216,10 @@ motor_profile_svc-<service>_ins-<instance_id>_role-<role>_dp-<dp_rank>
 | 场景 | HTTP 状态码 |
 |------|-------------|
 | Profiling 接口未开启（`profiling_config.enable=false`） | 404 |
-| 请求体为空、JSON 非法、参数校验失败、目标无法解析 | `400` |
+| 请求体为空、JSON 非法、参数校验失败、目标无法解析 | 400 |
 | 请求包含未知字段（如把 `roles` 拼成 `role`、`dps` 拼成 `dp`） | 400 |
 | 请求体超过 1 MiB | 413，读取过程中超限即拒绝 |
-| 管理面 API Key 缺失/错误（开启鉴权时） | 401/403 |
+| 管理面 API Key 缺失/错误（开启认证时） | 401/403 |
 | 备 Coordinator 收到请求 | 503 |
 | 调度侧实例视图不可用或无可用实例 | 503 |
 | 引擎返回错误或调用超时 | 响应中该目标为 `failed`，原因见 `detail`。整批请求仍返回 HTTP `200`。 |

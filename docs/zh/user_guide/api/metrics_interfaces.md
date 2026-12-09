@@ -334,7 +334,7 @@ vllm:num_requests_running{pod_ip="192.168.1.10",role="prefill",model_name="Qwen2
 |--------|--------|------|
 | target_utilization | 0.8 | 目标单实例利用率 ρ，实例数推导与 HPA target 的语义基准 |
 | kv_target_utilization | 0.9 | KV 约束的目标利用率 ρ_kv |
-| ema_alpha | 0.85 | 需求速率、平均长度、W_kv 与 `C_p` 的 EMA 平滑系数；样本本身是 3秒 窗口聚合均值，无需重平滑，3 个采集周期内收敛 |
+| ema_alpha | 0.85 | 需求速率、平均长度、W_kv 与 `C_p` 的 EMA 平滑系数；样本本身是 3 秒窗口聚合均值，无需重平滑，3 个采集周期内收敛 |
 | capacity_decay | 0.005 | `C_d` 峰值每周期慢衰减系数 |
 | capacity_window_cycles | `200` | `C_d` 衰减下限的滑动窗口长度（周期数，默认 ≈10 分钟） |
 | prefill_tps_capacity_prior | `0`（无先验） | 单实例 Prefill 容量先验（tokens/s），`0` 表示无先验 |
