@@ -58,17 +58,11 @@ examples/deployer/config_tool/
 
 ## GLM 1M 上下文配置
 
-GLM-5.2 和 GLM-5.3 的 A3、A5 目录提供 `user_config_1m.json` 和配套的 `env_1m.json`，
+GLM-5.2 和 GLM-5.3 的 `long_context/A3`、`long_context/A5` 目录提供 1M 上下文典配（`user_config.json` 与 `env.json`），
 对应上游[1M 上下文部署示例](https://github.com/vllm-project/vllm-ascend/blob/main/docs/source/tutorials/models/GLM5.2.md#52-1m-context-configuration)。
 两侧上下文上限均为 1048576；该示例使用普通 PD，不启用 MemCache 池化。A2 尚无对应的上游 1M 示例。
 
-使用 `--config_dir` 时，部署工具读取 `user_config.json` 和 `env.json`，请将两份 1M 配置成对复制到独立目录后再修改镜像和权重路径。例如从仓库根目录执行：
-
-```bash
-mkdir -p /tmp/glm53-a3-1m
-cp model_configs/vllm/models/glm_5.3/A3/user_config_1m.json /tmp/glm53-a3-1m/user_config.json
-cp model_configs/vllm/models/glm_5.3/A3/env_1m.json /tmp/glm53-a3-1m/env.json
-```
+使用 `--config_dir` 时可直接指向对应 `long_context` 子目录（例如 `model_configs/vllm/models/glm_5.3/long_context/A3`）。
 
 ## 使用方法
 
