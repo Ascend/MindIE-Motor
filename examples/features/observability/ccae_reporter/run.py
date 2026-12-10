@@ -60,10 +60,13 @@ def reporter_enabled() -> bool:
     """Whether ``user_config.json`` asks for the CCAE Reporter to run.
 
     The Reporter must not start by default: only
-    ``north_config.name == "ccae_reporter"`` enables it. A missing north TLS
-    section means TLS is disabled, matching the deployer predicate.
+    ``north_config.name == "ccae_reporter"`` enables it. The north TLS section
+    must already exist, matching the original in-container startup gate: a
+    config without it leaves the process waiting instead of registering.
     """
     if not _has_north_config():
+        return False
+    if ConfigUtil.get_config("motor_deploy_config.tls_config.north_tls_config") is None:
         return False
     return _north_config_name() == NORTH_CONFIG_NAME
 
