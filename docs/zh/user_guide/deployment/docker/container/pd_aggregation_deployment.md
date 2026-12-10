@@ -280,7 +280,7 @@ curl -X POST "http://<coordinator_node_ip>:1025/v1/chat/completions" \
 若返回以下内容，表示服务尚未就绪，可稍后重试。
 
 ```output
-{"detail":"Service is not available"}
+{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}
 ```
 
 开启池化后，再用不少于 128 token 的 prompt 发一次请求。请求成功后，在 kv_store 日志中查看`Keys`，由 0 变为大于 0 即表示 block 已入池。日志路径示例：

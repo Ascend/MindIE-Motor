@@ -189,7 +189,7 @@ vim ./config/env.json
       }'
     ```
 
-    - 返回{"detail":"Service is not available"}：表示服务尚未就绪，多为P/D或Coordinator尚未完全就绪，等待后重试，并查看各Pod日志。
+    - 返回`{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}`：表示服务尚未就绪，多为P/D或Coordinator尚未完全就绪，等待后重试，并查看各Pod日志。
 
     - 返回流式JSON：推理正常。更多接口请参考[业务接口](../api/service_interfaces.md)。
 
@@ -397,7 +397,7 @@ curl -X POST "http://<coordinator_node_ip>:1025/v1/chat/completions" \
 若返回以下内容，表示服务尚未就绪，可稍后重试。
 
 ```output
-{"detail":"Service is not available"}
+{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}
 ```
 
 ### 终止服务与重复部署
@@ -536,7 +536,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
       }'
     ```
 
-    返回 `{"detail":"Service is not available"}`：服务尚未就绪，请等待 Prefill、Decode 与 MF Store 就绪后重试。
+    返回 `{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}`：服务尚未就绪，请等待 Prefill、Decode 与 MF Store 就绪后重试。
 
     返回流式 JSON：推理正常。更多接口见[业务接口](../api/service_interfaces.md)。
 

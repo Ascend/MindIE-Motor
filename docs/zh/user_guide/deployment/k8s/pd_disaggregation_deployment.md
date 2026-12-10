@@ -239,7 +239,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
      }'
    ```
 
-   - 返回{"detail":"Service is not available"}：表示服务尚未就绪，多为P/D或Coordinator尚未完全就绪，等待后重试，并查看各Pod日志。
+   - 返回`{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}`：表示服务尚未就绪，多为P/D或Coordinator尚未完全就绪，等待后重试，并查看各Pod日志。
    - 返回流式JSON：推理正常。更多接口请参考[业务接口](../../api/service_interfaces.md)。
 
 5. <a id="step0001"></a>使用以下命令终止服务。

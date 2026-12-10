@@ -164,3 +164,35 @@ Controller 观测接口提供模型服务清单与告警等运维观测数据（
     - 请求头名称：`api_key_config.header_name`（默认 `Authorization`）
     - 前缀：`api_key_config.key_prefix`（默认 `Bearer`）
 - 限流（可选）：`rate_limit_config.enable_rate_limit=true` 时启用，超限返回 `429`。机制与配置见 [服务限流](../features/fault_tolerance/rate_limiting.md)。
+
+## HTTP 错误响应
+
+推理接口与 Controller 的 inventory、metrics 和 alarms 查询接口返回 HTTP `4xx/5xx` 时的响应体处理如下：
+
+- **上游推理引擎错误**：推理接口收到上游推理引擎返回的完整非空 HTTP `4xx/5xx` 响应体时，Motor 原样透传状态码与原始响应体，不做包装、不修改字段，并保留关键响应头（`Content-Type`、`Retry-After`、`Request-Id`、`X-Request-Id`）。
+- **Motor 内部错误与 Controller 观测接口错误**：Motor 自身拦截或产生的错误（例如前置入参校验、鉴权、方法不匹配、请求体超限、限流、无可用实例、传输超时、截断兜底，以及 Controller 的 inventory、metrics 和 alarms 查询接口错误）统一返回以下四字段 JSON 结构：
+
+```json
+{
+  "error": {
+    "message": "Service is not available",
+    "type": "Service Unavailable",
+    "param": null,
+    "code": 503
+  }
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| message | 错误说明。 |
+| type | 错误类型。Motor 内部错误使用对应 HTTP 状态短语（例如 `Bad Request`、`Unauthorized`、`Too Many Requests`、`Service Unavailable`）；Render 侧车解包的引擎错误保留原 `type`。 |
+| param | 出错的参数名，无对应参数时为 `null`。 |
+| code | 错误码。Motor 内部错误为整型 HTTP 状态码；Render 侧车解包的引擎错误保留原 `code`（为空时回退为整型 HTTP 状态码）。 |
+
+上述规则对全部 6 个公开推理接口（`/v1/chat/completions`、`/v1/completions`、`/v1/responses`、`/v1/models`、`/v1/messages`、`/v1/messages/count_tokens`）一致生效。推理接口和 Controller 观测查询接口在方法不匹配返回 `405` 时均保留 `Allow` 响应头，`HEAD` 和 `OPTIONS` 响应直接透传。已进入 HTTP `200` 的 SSE 流中，上游引擎返回的完整 JSON 对象错误透传为单行 `data:` 事件（含换行时压缩为单行），Motor 合成的途中错误同样使用上述四字段结构。
+
+归一化默认最多缓冲 64 KiB 的错误响应体；Coordinator 推理接口同时联动 `exception_config.upstream_error_body_max_bytes`（不低于 64 KiB）。错误响应体超过缓冲上限时记录告警，并将 `message` 回退为 HTTP 状态短语（例如 `Bad Request`）。推理引擎响应体超过 `upstream_error_body_max_bytes` 时，转发层会先生成带简短原文预览的 JSON 错误响应并按上述内部错误格式返回。
+
+> [!NOTE] 说明
+> 旧版本的 Motor 内部错误响应体包含 `detail`、限流响应的 `details` 等字段，当前版本不再返回这些字段。限流信息可从响应头 `X-RateLimit-*` 获取。如需暂时保留旧格式，可将 `inference_workers_config.normalize_http_errors` 或 `observability_config.normalize_http_errors` 设为 `false` 并重启对应组件。

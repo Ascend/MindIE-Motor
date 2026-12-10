@@ -476,7 +476,7 @@ curl -X POST "http://<coordinator_node_ip>:31015/v1/chat/completions" \
   }'
 ```
 
-若返回{"detail":"Service is not available"}，表示服务尚未就绪，可稍后重试并查看Pod日志。若返回流式JSON，则说明推理正常。
+若返回`{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}`，表示服务尚未就绪，可稍后重试并查看Pod日志。若返回流式JSON，则说明推理正常。
 
 >[!NOTE] 说明
 >

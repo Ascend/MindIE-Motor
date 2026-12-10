@@ -276,7 +276,8 @@ motor_controller_config字段配置样例如下所示：
   },
   "observability_config": {
     "observability_enable": false,
-    "metrics_ttl": 5
+    "metrics_ttl": 5,
+    "normalize_http_errors": true
   },
   "standby_config": {
     "enable_master_standby": false,
@@ -371,6 +372,7 @@ motor_controller_config字段配置样例如下所示：
 | **observability_config字段**|-|-|
 | observability_enable |bool|是否启用可观测性，默认值：false。取值如下：<ul><li>true：启用</li><li>false：不启用</li></ul>|
 | metrics_ttl |int|metrics查询间隔，单位：秒，默认值：5。|
+| normalize_http_errors | bool | 是否统一 Controller 观测查询接口的 HTTP 错误格式，格式见[HTTP 错误响应](../api/README.md#http-错误响应)。默认值：`true`。修改后须重启 Controller。 |
 | **standby_config字段**|-|-|
 | enable_master_standby | bool | 是否开启 Controller 主备。可选：`true` / `false`，默认值：`false`。 |
 | master_standby_check_interval | int | 主备角色探测间隔（秒），默认值：`5`。 |
@@ -524,7 +526,8 @@ motor_coordinator_config字段配置样例如下所示：
   },
   "inference_workers_config": {
     "num_workers": 4,
-    "worker_metaserver_base_port": 12000
+    "worker_metaserver_base_port": 12000,
+    "normalize_http_errors": true
   },
   "timeout_config": {
     "request_timeout": 30,
@@ -690,7 +693,7 @@ motor_coordinator_config字段配置样例如下所示：
 | first_token_timeout | int | 等待首 token 返回的超时时间（秒）。默认值：`600`。 |
 | decode_first_token_timeout | int | 流式 Decode 请求等待首 token 返回的超时时间（秒）。默认值：`480`。仅作用于 Decode 流式转发，其他场景仍使用原有超时配置。使用 `deploy.py` 部署时，本字段会自动使用 Prefill 最终生效的 `VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT`：`motor_engine_prefill_env` 优先，否则回退到 `motor_common_env`。 |
 | infer_timeout | int | 单次推理请求的总超时时间（秒）。非流式场景作用于单次转发；流式场景作为整个流式请求的整体墙钟超时（从请求到达算起，超时后中断并返回 504）。默认：`3600`。 |
-| upstream_error_body_max_bytes | int | 向客户端透传引擎 HTTP 错误体的最大字节数，避免返回超大错误响应。默认值：`65536`。 |
+| upstream_error_body_max_bytes | int | 向客户端透传引擎 HTTP 错误体的最大字节数，同时作为推理接口 HTTP 错误格式归一化的缓冲上限（不低于 64 KiB），避免返回超大错误响应。默认值：`65536`。 |
 | **reschedule_config字段** |-|-|
 | enable | bool | 请求重调度功能开关。默认值：`false`。<br>模型重计算由引擎侧负责，该配置不控制引擎侧重计算；`recompute_enabled`仅作为`reschedule_enabled`的旧配置兼容别名；`recompute_max_retry`已移除并会被忽略。 |
 | **circuit_config字段** |-|-|
@@ -738,6 +741,7 @@ motor_coordinator_config字段配置样例如下所示：
 | **inference_workers_config字段** |-|-|
 | num_workers | int | Coordinator中业务面worker个数，默认值：4。 |
 | worker_metaserver_base_port | int | vLLM layerwise/trigger PD 时每个 Inference Worker 的 metaserver 起始端口。默认值：`12000`。Worker `i` 监听 `base+i`，仅暴露 `POST /v1/metaserver`。设为 `0` 关闭。须保证 `base+num_workers-1 <= 65535`。同一集群不可混部 handoff 与 trigger。监听地址优先 `POD_IP`，否则用 `coordinator_api_host`（不绑 loopback）。`coordinator_api_host=0.0.0.0`/`::` 仍可启动；走 Trigger 时须有 `POD_IP` 或可达的 `coordinator_api_host`，否则该请求返回 503。端口占用或 metaserver 启动失败时推理口继续服务，该 Worker 的 Trigger 请求返回 503。 |
+| normalize_http_errors | bool | 是否统一推理接口的 HTTP 错误格式，格式见[HTTP 错误响应](../api/README.md#http-错误响应)。默认值：`true`。修改后须重启 Coordinator。 |
 | **count_tokens_config字段** |-|-|
 | timeout_seconds | float | Anthropic Count Tokens 从读取请求体到完成转发的总时限（秒），须为有限正数。默认值：`30.0`。 |
 | max_inflight | int | 每个 Inference Worker 同时处理的计数转发上限，须为正整数。默认值：`32`。达到上限时返回 HTTP 429。 |

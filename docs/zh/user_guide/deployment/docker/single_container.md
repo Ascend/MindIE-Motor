@@ -180,7 +180,7 @@ curl -X POST "http://<coordinator_node_ip>:1025/v1/chat/completions" \
 若返回以下内容，则表示服务尚未就绪，可稍后重试。
 
 ```output
-{"detail":"Service is not available"}
+{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}
 ```
 
 ## 终止服务与重复部署

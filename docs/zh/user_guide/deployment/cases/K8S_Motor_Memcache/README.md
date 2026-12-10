@@ -488,7 +488,7 @@ curl -X POST "http://<coordinator_node_ip>:31015/v1/chat/completions" \
   }'
 ```
 
-- 返回 `{"detail":"Service is not available"}`：表示服务尚未就绪，多为 P/D 或 Coordinator 尚未完全就绪，等待后重试，并查看各 Pod 日志。
+- 返回 `{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}`：表示服务尚未就绪，多为 P/D 或 Coordinator 尚未完全就绪，等待后重试，并查看各 Pod 日志。
 - 返回流式 JSON：推理正常。
 
 **6）清理环境**
