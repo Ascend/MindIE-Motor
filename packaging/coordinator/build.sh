@@ -22,7 +22,7 @@ python -m pip install 'grpcio-tools==1.82.1' 'protobuf>=7.35.1,<8' 'setuptools>=
 mkdir -p "$stage/scripts"
 python packaging/coordinator/stage_package.py "$stage"
 cp scripts/generate_proto.sh "$stage/scripts/"
-cp packaging/coordinator/pyproject.toml packaging/coordinator/coordinator.json LICENSE.md "$stage/"
+cp packaging/coordinator/pyproject.toml packaging/coordinator/coordinator.json LICENSE "$stage/"
 bash "$stage/scripts/generate_proto.sh"
 
 crate=motor/coordinator/workload_shm_rs

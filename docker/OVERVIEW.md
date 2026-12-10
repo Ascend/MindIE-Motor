@@ -151,6 +151,6 @@ The `master` Dockerfile installs gcc / curl / libzmq so `build.sh` can locate or
 
 ## License
 
-See the [Motor license](https://gitcode.com/Ascend/MindIE-Motor/blob/master/LICENSE.md) for license information included in these images.
+See the [Motor license](https://gitcode.com/Ascend/MindIE-Motor/blob/master/LICENSE) for license information included in these images.
 
 As with all container images, pre-installed software packages (Python, system libraries, etc.) may be subject to their own licenses.

@@ -8,7 +8,7 @@
 <div align="center">
 
 <a href="https://www.hiascend.com/forum/"><img alt="Community: MindIE Motor" src="./docs/zh/assets/badges/community.svg" width="218" height="28"></a>
-<a href="./LICENSE.md"><img alt="License: MulanPSL 2" src="./docs/zh/assets/badges/license.svg" width="174" height="28"></a>
+<a href="./LICENSE"><img alt="License: MulanPSL 2" src="./docs/zh/assets/badges/license.svg" width="174" height="28"></a>
 <a href="https://mindie-motor.readthedocs.io/"><img alt="Docs: Read the Docs" src="./docs/zh/assets/badges/docs.svg" width="176" height="28"></a>
 <a href="https://zread.ai/Ascend/MindIE-Motor"><img alt="Zread: Ask AI" src="./docs/zh/assets/badges/zread.svg" width="147" height="28"></a>
 <a href="https://deepwiki.com/Ascend/MindIE-Motor"><img alt="DeepWiki: Ask AI" src="./docs/zh/assets/badges/deepwiki.svg" width="172" height="28"></a>
@@ -200,5 +200,5 @@ MindIE 系列 TC/SIG 会议见 [Ascend 会议中心](https://meeting.ascend.osin
 
 ## ⚖️ 许可说明
 
-🔹《[许可证声明](./LICENSE.md)》<br>
+🔹《[许可证声明](./LICENSE)》<br>
 🔹《[安全问题反馈](./security.md)》<br>

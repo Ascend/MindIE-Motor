@@ -151,6 +151,6 @@ docker build --network=host \
 
 ## 许可证
 
-查看这些镜像中包含的 Motor 的[许可证信息](https://gitcode.com/Ascend/MindIE-Motor/blob/master/LICENSE.md)。
+查看这些镜像中包含的 Motor 的[许可证信息](https://gitcode.com/Ascend/MindIE-Motor/blob/master/LICENSE)。
 
 与所有容器镜像一样，预装软件包（Python、系统库等）可能受其自身许可证约束。
