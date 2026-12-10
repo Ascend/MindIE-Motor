@@ -44,6 +44,7 @@ class VirtualInferenceSpec:
     max_failure_count: int
     # vLLM per-request timeout (health_check_config.virtual_inference_timeout).
     request_timeout_seconds: float = 5.0
+    warmup_timeout_seconds: float = 300.0
 
     def __post_init__(self) -> None:
         if isinstance(self.request_timeout_seconds, bool) or not isinstance(self.request_timeout_seconds, (int, float)):

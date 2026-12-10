@@ -244,9 +244,10 @@ def test_ai_cube_worker_stops_on_shutdown_event(mock_support, worker):
 # ------------------------------------------------------------------
 
 
-async def test_warmup_uses_180s_and_loop_uses_configured_timeout():
-    """Warmup keeps the fixed 180s; periodic requests use virtual_inference_timeout."""
-    worker = VirtualInferenceWorker(_make_spec(request_timeout_seconds=12.5))
+@pytest.mark.parametrize(("options", "expected"), [({}, 300.0), ({"warmup_timeout_seconds": 600.0}, 600.0)])
+async def test_warmup_and_periodic_timeouts_are_independent(options, expected):
+    """Warmup and periodic requests use their respective timeouts."""
+    worker = VirtualInferenceWorker(_make_spec(request_timeout_seconds=12.5, **options))
     observed_timeouts = []
 
     async def capture_timeout(timeout):
@@ -265,7 +266,7 @@ async def test_warmup_uses_180s_and_loop_uses_configured_timeout():
             with pytest.raises(asyncio.CancelledError):
                 await worker.health_check_loop()
 
-    assert observed_timeouts[0] == httpx.Timeout(180.0)
+    assert observed_timeouts[0] == httpx.Timeout(expected)
     assert observed_timeouts[1] == httpx.Timeout(12.5)
 
 
