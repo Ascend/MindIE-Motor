@@ -260,6 +260,12 @@ The execution deadline spans apply through commit; `mutation_started` is set imm
   configured deadline, ScaleP2D treats recovery as incomplete and proceeds to evaluate Prefill capacity. Superseded
   instance ids still block strategies that could stop replacement NodeManagers, but do not block ScaleP2D: it resolves
   the latest D by job name and either observes its ACTIVE recovery or releases Prefill capacity for it.
+- ScaleP2D filters circuit-broken Prefill jobs by job name before evaluating the operational Prefill pool.
+  Before the first stop, the same filter reads the current circuit-breaker state for the selected jobs. The strategy
+  aborts the entire batch if a selected job has tripped.
+- ScaleP2D checks `InstanceCircuitBreaker.enable_instance_circuit_breaker` at selection and stop. The start-command
+  sender checks the same property before recording a start. The breaker rechecks the window under its lock when reading
+  or updating state. The Coordinator refresh filter stays registered and checks the window on each event for hot reload.
 - Successful ScaleP2D Prefill preemption is acknowledged separately from DP scale-down: each physical node stores
   handled Decode `job_name`s for its continuous L3+ hardware fault episode. Submission and execution both check
   this acknowledgement; same-job workers share a non-blocking guard across replacement instance ids. Only pending

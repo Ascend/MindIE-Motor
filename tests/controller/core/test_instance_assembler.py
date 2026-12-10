@@ -40,6 +40,7 @@ from motor.common.etcd.persistent_state import PersistentState
 from motor.common.utils.singleton import ThreadSafeSingleton
 from motor.controller.core import InstanceManager
 from motor.config.controller import ControllerConfig
+from motor.controller.fault_tolerance.instance_circuit_breaker import InstanceCircuitBreaker
 
 
 @pytest.fixture
@@ -63,7 +64,7 @@ def test_config():
 
 def _cleanup_singletons():
     """Clean up singleton instances to ensure test isolation"""
-    singletons_to_cleanup = [InstanceAssembler, InstanceManager]
+    singletons_to_cleanup = [InstanceAssembler, InstanceManager, InstanceCircuitBreaker]
 
     for singleton_cls in singletons_to_cleanup:
         if singleton_cls in ThreadSafeSingleton._instances:
@@ -4031,3 +4032,77 @@ def test_adopt_assembly_timeout_follows_latest_adoption(instance_assembler, test
     with patch.object(instance_assembler, "_filter_abnormal_endpoints"):
         instance_assembler._assemble_instance(metadata)
     assert job not in instance_assembler.instances
+
+
+@pytest.mark.parametrize("outcomes, expected_count", [([False, True], 1), ([False] * 3, 0)])
+def test_restart_window_sender_retry(instance_assembler, mock_config, test_config, outcomes, expected_count):
+    assembler = instance_assembler
+    # An existing job is deployed before enabling the feature.
+    old = create_assembled_instance(assembler, "existing-job", test_config)
+    assembler.instances.pop("existing-job")
+    mock_config.fault_tolerance_config.instance_circuit_breaker_window = 5
+    assembler.update_config(mock_config)
+    replacement = old.model_copy(update={"instance": old.instance.model_copy(update={"id": old.instance.id + 1})})
+    assembler.instances["existing-job"] = replacement
+    with (
+        patch.object(assembler, "_send_start_command", side_effect=outcomes) as dispatch,
+        patch.object(
+            assembler.work_condition,
+            "wait",
+            side_effect=lambda **kwargs: assembler.stop_event.set() if dispatch.call_count == len(outcomes) else None,
+        ),
+        patch.object(
+            assembler.instance_circuit_breaker,
+            "record_instance_start",
+            wraps=assembler.instance_circuit_breaker.record_instance_start,
+        ) as record,
+    ):
+        assembler._start_commmand_sender()
+    assert dispatch.call_count == len(outcomes)
+    assert record.call_count == expected_count
+    history = assembler.instance_circuit_breaker.last_restart_instances
+    if expected_count:
+        assert isinstance(history["existing-job"], float)
+    else:
+        assert not history
+
+
+def test_restart_window_enable_during_dispatch(instance_assembler, mock_config, test_config):
+    assembler = instance_assembler
+    create_assembled_instance(assembler, "in-flight", test_config)
+
+    def enable_window(metadata):
+        mock_config.fault_tolerance_config.instance_circuit_breaker_window = 15
+        assembler.update_config(mock_config)
+        return True
+
+    with (
+        patch.object(assembler, "_send_start_command", side_effect=enable_window),
+        patch.object(assembler.work_condition, "wait", side_effect=lambda **kwargs: assembler.stop_event.set()),
+    ):
+        assembler._start_commmand_sender()
+    assert isinstance(assembler.instance_circuit_breaker.last_restart_instances["in-flight"], float)
+
+
+def test_restart_window_registers_baseline_after_reopening(instance_assembler, mock_config, test_config):
+    assembler = instance_assembler
+    old = create_assembled_instance(assembler, "retry-job", test_config)
+    assembler.instances.pop("retry-job")
+    mock_config.fault_tolerance_config.instance_circuit_breaker_window = 5
+    assembler.update_config(mock_config)
+    assembler.instances["retry-job"] = old
+    with patch.object(assembler, "_send_start_command", side_effect=[False, True]) as dispatch:
+
+        def after_attempt(**kwargs):
+            if dispatch.call_count == 1:
+                for window in (0, 5):
+                    mock_config.fault_tolerance_config.instance_circuit_breaker_window = window
+                    assembler.update_config(mock_config)
+            else:
+                assembler.stop_event.set()
+
+        with patch.object(assembler.work_condition, "wait", side_effect=after_attempt):
+            assembler._start_commmand_sender()
+
+    assert dispatch.call_count == 2
+    assert isinstance(assembler.instance_circuit_breaker.last_restart_instances["retry-job"], float)

@@ -118,7 +118,8 @@
       "engine_relaunch_complete_timeout_sec": 600,
       "engine_relaunch_poll_interval_sec": 5.0,
       "engine_relaunch_dispatch_retries": 3,
-      "engine_relaunch_nm_unreachable_threshold": 3
+      "engine_relaunch_nm_unreachable_threshold": 3,
+      "instance_circuit_breaker_window": 0
     },
     "observability_config": {
       "observability_enable": false,

@@ -272,7 +272,8 @@ motor_controller_config字段配置样例如下所示：
     "enable_token_reinference": true,
     "enable_no_fault_code_recovery": true,
     "hbm_uce_clearance_timeout_sec": 60,
-    "scale_p2d_d_instance_reinit_wait_timeout": 60
+    "scale_p2d_d_instance_reinit_wait_timeout": 60,
+    "instance_circuit_breaker_window": 0
   },
   "observability_config": {
     "observability_enable": false,
@@ -369,6 +370,7 @@ motor_controller_config字段配置样例如下所示：
 | dp_scale_down_config.request_timeout_sec | float | Controller 调用 NodeManager FT 接口的超时，单位：秒，取值范围 `(0, 60]`，默认值：11.0。该值须为 NodeManager 到引擎的默认 5 秒请求留出响应余量。|
 | dp_scale_down_config.poll_interval_sec | float | 缩容执行期间查询引擎 FT 状态的间隔，单位：秒，取值范围 `(0, 60]`，默认值：1.0。|
 | dp_scale_down_config.execution_deadline_sec | float | 等待引擎完成缩容恢复的 Motor 侧截止时间，单位：秒，取值范围 `[1, 600]`，默认值：30.0。达到截止时间仍为 recovering 时直接进入原故障恢复流程。这些参数仅对缩容阶段生效，扩容阶段各阶段超时时间默认为最大值。|
+|**instance_circuit_breaker_window**|int|实例熔断时间窗口，单位为分钟，支持热更新。默认 0 表示关闭，有效窗口为 5～120 分钟。|
 | **observability_config字段**|-|-|
 | observability_enable |bool|是否启用可观测性，默认值：false。取值如下：<ul><li>true：启用</li><li>false：不启用</li></ul>|
 | metrics_ttl |int|metrics查询间隔，单位：秒，默认值：5。|

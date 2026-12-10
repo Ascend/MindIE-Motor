@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch, MagicMock
 
 from motor.config.controller import ControllerConfig
 from motor.controller.core.event_pusher import EventPusher, Event
-from motor.common.resources.instance import Instance, ReadOnlyInstance
+from motor.common.resources.instance import Instance, InsStatus, ReadOnlyInstance
 from motor.common.resources.endpoint import Endpoint, EndpointStatus
 from motor.controller.core.observer import ObserverEvent
 from motor.common.resources.http_msg_spec import EventType
@@ -22,6 +22,9 @@ from motor.controller.fault_tolerance.engine_recovery.runtime import FtPhase, Ft
 from motor.common.discovery.monitor import DiscoveryUnavailable, EndpointSnapshot
 from motor.config.service_discovery import ServiceDiscoveryConfig, ServiceEndpoint
 from motor.controller.api_client.coordinator_api_client import CoordinatorApiClient
+from motor.controller.core.instance_manager import InstanceManager
+from motor.controller.fault_tolerance.instance_circuit_breaker import InstanceCircuitBreaker
+from motor.common.utils.singleton import ThreadSafeSingleton
 
 
 @pytest.fixture
@@ -861,3 +864,38 @@ def test_probe_cache_keeps_existing_heartbeat_recovery(event_pusher, monkeypatch
     assert event_pusher.event_queue.get_nowait().event_type == EventType.SET
     assert event_pusher.event_queue.empty()
     assert event_pusher._resync_after_hb_loss is (outcomes[-1] is None)
+
+
+def test_event_pusher_publishes_circuit_break_and_release(event_pusher) -> None:
+    config = ControllerConfig()
+    config.fault_tolerance_config.instance_circuit_breaker_window = 15
+    target = Instance(job_name="union-a", model_name="model", id=200, role="union", status=InsStatus.ACTIVE)
+    peer = Instance(job_name="union-b", model_name="model", id=201, role="union", status=InsStatus.ACTIVE)
+    peer.add_endpoints("127.0.0.1", {0: Endpoint(id=0, ip="127.0.0.1", business_port="8080")})
+    event_pusher.instances[target.job_name] = ReadOnlyInstance(target)
+
+    with (
+        patch.dict(ThreadSafeSingleton._instances),
+        patch.object(InstanceManager, "get_instances", return_value=[ReadOnlyInstance(peer)]),
+        patch.object(CoordinatorApiClient, "_instance_refresh_filter", None),
+        patch.object(CoordinatorApiClient, "_generate_client_args", return_value={"address": "localhost"}),
+        patch("motor.controller.api_client.coordinator_api_client._instance_refresh_hosts", return_value=[None]),
+        patch("motor.controller.api_client.coordinator_api_client.SafeHTTPSClient") as client,
+    ):
+        ThreadSafeSingleton._instances.pop(InstanceCircuitBreaker, None)
+        breaker = InstanceCircuitBreaker(config)
+        breaker.attach(event_pusher.push_event)
+        CoordinatorApiClient.register_instance_refresh_filter(breaker.apply_circuit_breaks_to_refresh_event)
+        post = client.return_value.__enter__.return_value.post
+
+        breaker.record_instance_start(target)
+        breaker.record_instance_start(target)
+        for paused in (True, False):
+            event = event_pusher.event_queue.get_nowait()
+            with patch.object(event_pusher.event_queue, "get", side_effect=[event, StopIteration]):
+                with pytest.raises(StopIteration):
+                    event_pusher._event_consumer()
+            assert post.call_args.kwargs["data"]["instances"][0]["recovery_paused"] is paused
+            if paused:
+                config.fault_tolerance_config.instance_circuit_breaker_window = 0
+                breaker.update_config(config)

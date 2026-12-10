@@ -83,6 +83,12 @@ class Controller(Application):
                 instance_manager.attach(module)
         logger.info("All observers attached to instance manager")
 
+        # Attach EventPusher to InstanceCircuitBreaker
+        event_pusher = self.get_module("EventPusher")
+        breaker = self.get_module("InstanceAssembler").get_instance_circuit_breaker()
+        breaker.attach(event_pusher.push_event)
+        CoordinatorApiClient.register_instance_refresh_filter(breaker.apply_circuit_breaks_to_refresh_event)
+
     # ------------------------------------------------------------------
     # startup (override to support master/standby mode)
     # ------------------------------------------------------------------

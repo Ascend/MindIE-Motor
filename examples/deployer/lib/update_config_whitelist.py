@@ -34,6 +34,9 @@ UPDATE_CONFIG_WHITELIST = {
             "observability_enable",
             "metrics_ttl",
         ],
+        "fault_tolerance_config": [
+            "instance_circuit_breaker_window",
+        ],
     },
     "motor_coordinator_config": {
         "logging_config": [

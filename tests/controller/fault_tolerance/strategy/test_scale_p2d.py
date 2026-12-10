@@ -29,6 +29,7 @@ from motor.common.resources.instance import Instance
 from motor.config.controller import ControllerConfig
 from motor.controller.fault_tolerance.fault_manager import FaultManager
 from motor.controller.fault_tolerance.fault_types import FaultInfo, FaultLevel, HardwareFaultType, NodeMetadata
+from motor.controller.fault_tolerance.instance_circuit_breaker import InstanceCircuitBreaker
 from motor.controller.fault_tolerance.strategy.scale_p2d import (
     RecoveryContext,
     RecoveryState,
@@ -559,6 +560,43 @@ def test_select_p_instances_excludes_agents_without_stop(bind_context):
         assert bind_context._select_p_instances_to_kill() is True
 
     assert {inst.id for inst in bind_context.context.selected_p_instances} == {2}
+
+
+@pytest.mark.parametrize("unbroken_count", [1, 2])
+def test_scale_p2d_filters_broken_prefills_before_selection(bind_context, unbroken_count):
+    prefills = [_prefill_instance(i) for i in range(2, unbroken_count + 3)]
+    with (
+        patch.object(InstanceCircuitBreaker, "enable_instance_circuit_breaker", True),
+        patch.object(
+            InstanceCircuitBreaker,
+            "get_circuit_broken_jobs",
+            return_value=frozenset({prefills[0].job_name}),
+        ),
+        patch("motor.controller.fault_tolerance.strategy.scale_p2d.InstanceManager") as manager,
+        patch(
+            "motor.controller.fault_tolerance.strategy.scale_p2d.NodeManagerApiClient.stop", return_value=True
+        ) as stop,
+    ):
+        manager.return_value.get_instances_by_role.return_value = prefills
+        assert bind_context._select_p_instances_to_kill() == (unbroken_count == 2)
+        if unbroken_count == 2:
+            assert bind_context._kill_and_release_p_instances()
+            stop.assert_called_once_with(prefills[1].get_node_managers()[0])
+        else:
+            stop.assert_not_called()
+
+
+def test_scale_p2d_aborts_batch_when_selected_prefill_trips_before_stop(bind_context: ScaleP2DStrategy) -> None:
+    first, tripped = _prefill_instance(2), _prefill_instance(3)
+    bind_context.context.selected_p_instances = [first, tripped]
+    with (
+        patch.object(InstanceCircuitBreaker, "enable_instance_circuit_breaker", True),
+        patch.object(InstanceCircuitBreaker, "get_circuit_broken_jobs", return_value=frozenset({tripped.job_name})),
+        patch("motor.controller.fault_tolerance.strategy.scale_p2d.NodeManagerApiClient.stop") as stop,
+    ):
+        assert not bind_context._kill_and_release_p_instances()
+
+    stop.assert_not_called()
 
 
 # =============================================================================

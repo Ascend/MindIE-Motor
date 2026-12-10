@@ -94,3 +94,27 @@ def test_apply_whitelist_update_overwrites_existing_leaf_without_mutating_baseli
     assert result["motor_controller_config"]["observability_config"]["observability_enable"] is True
     assert result["motor_controller_config"]["observability_config"]["metrics_ttl"] == 60
     assert baseline == baseline_snapshot
+
+
+@pytest.mark.parametrize(("old_window", "new_window"), [(0, 15), (15, 30), (30, 0)])
+def test_apply_whitelist_update_merges_instance_circuit_breaker_window(old_window: int, new_window: int) -> None:
+    baseline = {
+        "motor_controller_config": {
+            "fault_tolerance_config": {
+                "instance_circuit_breaker_window": old_window,
+                "enable_engine_relaunch": True,
+            },
+        },
+    }
+    user_config = copy.deepcopy(baseline)
+    user_config["motor_controller_config"]["fault_tolerance_config"].update(
+        instance_circuit_breaker_window=new_window,
+        enable_engine_relaunch=False,
+    )
+
+    result = apply_whitelist_update(user_config, baseline)
+
+    assert result["motor_controller_config"]["fault_tolerance_config"] == {
+        "instance_circuit_breaker_window": new_window,
+        "enable_engine_relaunch": True,
+    }

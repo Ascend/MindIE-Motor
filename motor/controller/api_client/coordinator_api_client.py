@@ -12,6 +12,7 @@ import ipaddress
 import os
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 import requests
@@ -166,6 +167,18 @@ class CoordinatorApiClient:
     coordinator_config = CoordinatorConfig.from_json()
     discovery_config = ServiceDiscoveryConfig.from_json()
     _monitor: EndpointMonitor | None = None
+    _instance_refresh_filter: Callable[[InsEventMsg], InsEventMsg | None] | None = None
+
+    @classmethod
+    def register_instance_refresh_filter(cls, event_filter: Callable[[InsEventMsg], InsEventMsg | None]) -> None:
+        """Set the filter that can update or suppress each outgoing instance refresh."""
+        with _REFRESH_REQUEST_LOCK:
+            cls._instance_refresh_filter = event_filter
+
+    @classmethod
+    def _prepare_instance_refresh_for_send(cls, event_msg: InsEventMsg) -> InsEventMsg | None:
+        event_filter = cls._instance_refresh_filter
+        return event_filter(event_msg) if event_filter is not None else event_msg
 
     @classmethod
     def uses_probe_discovery(cls) -> bool:
@@ -244,7 +257,7 @@ class CoordinatorApiClient:
         Standby must receive SET/ADD before it is Ready, otherwise it cannot
         join the inference Service and the 30s check hits an empty window.
         Isolated old-master IPs time out quickly and are skipped.
-        Returns True if at least one target accepted the event.
+        Returns True if at least one target accepted the event or the filter suppressed it.
         """
         hosts = _instance_refresh_hosts()
         last_error: Exception | None = None
@@ -254,6 +267,9 @@ class CoordinatorApiClient:
         for host in hosts:
             with _REFRESH_REQUEST_LOCK:
                 try:
+                    outgoing = CoordinatorApiClient._prepare_instance_refresh_for_send(event_msg)
+                    if outgoing is None:
+                        return True
                     args = CoordinatorApiClient._generate_client_args(host=host)
                     last_address = args.get("address", "unknown")
                     with SafeHTTPSClient(
@@ -261,10 +277,10 @@ class CoordinatorApiClient:
                         timeout=_PUSH_TIMEOUT_SEC,
                         **args,
                     ) as client:
-                        response = client.post("/instances/refresh", data=event_msg.model_dump())
+                        response = client.post("/instances/refresh", data=outgoing.model_dump())
                     response_text = response.get("text") if isinstance(response, dict) else response
-                    if event_msg.instances and len(event_msg.instances) > 0:
-                        job_names = [instance.job_name for instance in event_msg.instances]
+                    if outgoing.instances:
+                        job_names = [instance.job_name for instance in outgoing.instances]
                         job_names_str = ", ".join(job_names)
                         logger.info(
                             "Event pushed type: %s, job names: [%s], response: %s address=%s",
@@ -297,6 +313,9 @@ class CoordinatorApiClient:
             logger.warning("All Coordinator pod-IP refreshes failed; retrying via Service DNS")
             with _REFRESH_REQUEST_LOCK:
                 try:
+                    outgoing = CoordinatorApiClient._prepare_instance_refresh_for_send(event_msg)
+                    if outgoing is None:
+                        return True
                     args = CoordinatorApiClient._generate_client_args(host=None)
                     last_address = args.get("address", "unknown")
                     with SafeHTTPSClient(
@@ -304,7 +323,7 @@ class CoordinatorApiClient:
                         timeout=_PUSH_TIMEOUT_SEC,
                         **args,
                     ) as client:
-                        client.post("/instances/refresh", data=event_msg.model_dump())
+                        client.post("/instances/refresh", data=outgoing.model_dump())
                     return True
                 except Exception as e:
                     last_error = e

@@ -14,6 +14,10 @@
 
     observability_config.metrics_ttl：推理实例的指标数据多久刷新一次，单位为秒。
 
+    `fault_tolerance_config.instance_circuit_breaker_window` 用于设置实例熔断的重启计数窗口，单位为分钟。可设为 5～120 的整数，设为 `0` 时关闭实例熔断并解除已有的实例熔断隔离。
+
+    建议部署时保持默认值 `0`，需要运维兜底时再开启。启用后，同一作业在窗口内两次成功下发整实例启动命令会达到熔断判断门限。期间新部署或扩容实例的首次正常启动也会占一次，若紧接着发生一次重建，便可能触发熔断。
+
 - **motor_coordinator_config**
 
     logging_config.log_level：Coordinator日志等级，可选 `DEBUG`、`INFO`、`WARNING`、`ERROR` 等。

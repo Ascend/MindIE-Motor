@@ -20,6 +20,7 @@ from motor.controller.fault_tolerance.strategy.base import StrategyBase
 from motor.controller.core.instance_manager import InstanceManager
 from motor.common.resources import AgentCapability, Instance, PDRole, InsStatus
 from motor.controller.fault_tolerance.fault_types import FaultLevel
+from motor.controller.fault_tolerance.instance_circuit_breaker import InstanceCircuitBreaker
 from motor.controller.api_client.node_manager_api_client import NodeManagerApiClient
 
 logger = get_logger(__name__)
@@ -610,6 +611,9 @@ class ScaleP2DStrategy(StrategyBase):
 
         try:
             all_p_instances = InstanceManager().get_instances_by_role(PDRole.ROLE_P)
+            # Exclude circuit-broken Prefills from both stop selection and the remaining pool count.
+            if InstanceCircuitBreaker().enable_instance_circuit_breaker:
+                all_p_instances = self._exclude_circuit_broken_prefills(all_p_instances)
             # only INITIAL/ACTIVE instances are still operational and reachable via stop API.
             operational_p_instances = [
                 inst for inst in all_p_instances if inst.status in (InsStatus.INITIAL, InsStatus.ACTIVE)
@@ -746,6 +750,18 @@ class ScaleP2DStrategy(StrategyBase):
 
         return sorted_instances[:required_num_instance_P]
 
+    def _exclude_circuit_broken_prefills(self, prefills: list[Instance]) -> list[Instance]:
+        broken_jobs = InstanceCircuitBreaker().get_circuit_broken_jobs()
+        excluded = [(instance.job_name, instance.id) for instance in prefills if instance.job_name in broken_jobs]
+        if not excluded:
+            return prefills
+        logger.info(
+            "Excluded circuit-broken Prefills from ScaleP2D. d_instance_id=%d, prefill_jobs_and_ids=%s",
+            self.context.d_instance_id,
+            excluded,
+        )
+        return [instance for instance in prefills if instance.job_name not in broken_jobs]
+
     def _kill_and_release_p_instances(self) -> bool:
         """Stop selected Prefill instances via NodeManager and release their nodes."""
         self.context.current_state = RecoveryState.KILLING
@@ -771,6 +787,16 @@ class ScaleP2DStrategy(StrategyBase):
             )
             return False
         try:
+            if InstanceCircuitBreaker().enable_instance_circuit_breaker and len(
+                self._exclude_circuit_broken_prefills(selected)
+            ) != len(selected):
+                self.context.last_error = "A selected Prefill tripped the circuit breaker"
+                logger.warning(
+                    "ScaleP2D stop plan rejected. instance_id=%d, reason=%s",
+                    self.context.d_instance_id,
+                    self.context.last_error,
+                )
+                return False
             for p_instance in selected:
                 logger.debug(
                     "Stopping P instance. d_instance_id=%d, p_instance_id=%d, p_job_name=%s",

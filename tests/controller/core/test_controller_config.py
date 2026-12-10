@@ -12,6 +12,7 @@ import json
 import os
 import tempfile
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -1076,3 +1077,24 @@ def test_fault_recovery_config_validation(attr, value, expected):
         config.validate_config()
 
     assert expected in str(exc_info.value)
+
+
+def test_instance_circuit_breaker_window_reload(tmp_path: Path) -> None:
+    path = tmp_path / "user_config.json"
+    path.write_text("{}", encoding="utf-8")
+    config = ControllerConfig.from_json(str(path))
+    assert config.fault_tolerance_config.instance_circuit_breaker_window == 0
+    initial_mtime = path.stat().st_mtime
+    for index, window in enumerate((15, 30, 30, 4, 5, 120, 0), start=1):
+        ft_config = {"instance_circuit_breaker_window": window}
+        path.write_text(
+            json.dumps({"motor_controller_config": {"fault_tolerance_config": ft_config}}), encoding="utf-8"
+        )
+        mtime = initial_mtime + index
+        os.utime(path, (mtime, mtime))
+        if window == 4:
+            assert config.reload() is False
+            assert config.fault_tolerance_config.instance_circuit_breaker_window == 30
+        else:
+            assert config.reload() is True
+            assert config.fault_tolerance_config.instance_circuit_breaker_window == window

@@ -193,6 +193,8 @@ class FaultToleranceConfig:
     enable_kv_migration_on_reconfiguration: bool = False
     #: Migration budget per reconfiguring instance or per exiting Pod after preStop request draining.
     kv_migration_timeout_sec: float = 30.0
+    # Minutes. Zero disables instance restart circuit breaking.
+    instance_circuit_breaker_window: int = 0
 
 
 @dataclass
@@ -220,6 +222,8 @@ class ControllerConfig:
     # Copied from motor_deploy_config.hardware_type when loading user_config.json.
     # Empty=legacy (linkdown stored); A2=PD isolation; non-A2=linkdown dropped at ingest.
     hardware_type: str = ""
+    # Derived from motor_deploy_config.e_instances_num.
+    has_encode_instances: bool = False
 
     # internal fields
     config_path: str | None = field(default=None, init=False)
@@ -336,6 +340,11 @@ class ControllerConfig:
                 config.hardware_type = hardware_type
             elif isinstance(cfg, dict) and cfg.get("hardware_type"):
                 config.hardware_type = str(cfg.get("hardware_type") or "")
+
+            deployment = raw.get("motor_deploy_config") if isinstance(raw, dict) else None
+            if isinstance(deployment, dict):
+                count = deployment.get("e_instances_num")
+                config.has_encode_instances = isinstance(count, int) and not isinstance(count, bool) and count > 0
 
             apply_config_path_metadata(config, config_path)
             if not config_path:
@@ -456,6 +465,9 @@ class ControllerConfig:
         timeout = ft_config.kv_migration_timeout_sec
         if ft_config.enable_kv_migration and (type(timeout) not in (int, float) or not 1 <= timeout <= 600):
             errors.append("kv_migration_timeout_sec must be in range [1, 600]")
+        window = ft_config.instance_circuit_breaker_window
+        if isinstance(window, bool) or not isinstance(window, int) or (window != 0 and not 5 <= window <= 120):
+            errors.append("instance_circuit_breaker_window must be 0 or an integer between 5 and 120 minutes")
         # Validate standby configuration
         if self.standby_config.master_standby_check_interval <= 0:
             errors.append("master_standby_check_interval must be greater than 0")
@@ -500,6 +512,7 @@ class ControllerConfig:
         # Remove internal fields that shouldn't be in the output
         config_dict.pop("config_path", None)
         config_dict.pop("last_modified", None)
+        config_dict.pop("has_encode_instances", None)
 
         return config_dict
 

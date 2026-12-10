@@ -38,6 +38,7 @@ from motor.config.controller import ControllerConfig
 from motor.config.resolver import BaseConfigResolver
 from motor.controller.api_client.node_manager_api_client import NodeManagerApiClient
 from motor.controller.core import InstanceManager
+from motor.controller.fault_tolerance.instance_circuit_breaker import InstanceCircuitBreaker
 from motor.common.logger import get_logger
 
 logger = get_logger(__name__)
@@ -113,6 +114,8 @@ class InstanceAssembler(ThreadSafeSingleton):
         self.config_lock = threading.RLock()
         self.work_condition = threading.Condition()
 
+        self.instance_circuit_breaker = InstanceCircuitBreaker(config)
+
         # Extract required config fields
         self._user_config_path = config.config_path or Env.user_config_path
         self._d2d_enabled_cache: dict[PDRole, bool] = {}
@@ -152,6 +155,12 @@ class InstanceAssembler(ThreadSafeSingleton):
         if enable_persistence and not self.restore_data():
             logger.warning("Failed to restore instance assembler data from ETCD, starting with empty state")
 
+        if self.instance_circuit_breaker.enable_instance_circuit_breaker:
+            logger.warning(
+                "Instance circuit breaker is enabled. Its state is not carried over across Controller restart or "
+                "failover. Previously isolated instances may receive new requests after the next refresh."
+            )
+
         # Create instance assembler threads
         self.assemble_instance_thread = threading.Thread(
             target=self._instances_assembler_loop, daemon=True, name="InstanceAssemblerLoop"
@@ -182,6 +191,7 @@ class InstanceAssembler(ThreadSafeSingleton):
         ):
             self.start_command_thread.join()
 
+        self.instance_circuit_breaker.clear()
         logger.info("InstanceAssembler stopped.")
 
     def is_alive(self) -> bool:
@@ -206,6 +216,9 @@ class InstanceAssembler(ThreadSafeSingleton):
 
             # Update ETCD client with new configuration
             self.etcd_client = EtcdClient(etcd_config=self.etcd_config, tls_config=self.etcd_tls_config)
+
+            self.instance_circuit_breaker.update_config(config)
+
             logger.info("InstanceAssembler configuration updated")
 
     def persist_data(self) -> bool:
@@ -1589,6 +1602,8 @@ class InstanceAssembler(ThreadSafeSingleton):
                             continue
 
                 if self._send_start_command(metadata):
+                    if not metadata.is_reregister and self.instance_circuit_breaker.enable_instance_circuit_breaker:
+                        self.instance_circuit_breaker.record_instance_start(metadata.instance)
                     logger.info("Start command sent for instance %s successfully.", job_name)
                     with self.lock:
                         self.instances.pop(job_name, None)
@@ -2025,3 +2040,6 @@ class InstanceAssembler(ThreadSafeSingleton):
         with self._version_lock:
             self._data_version += 1
             return self._data_version
+
+    def get_instance_circuit_breaker(self) -> InstanceCircuitBreaker:
+        return self.instance_circuit_breaker
