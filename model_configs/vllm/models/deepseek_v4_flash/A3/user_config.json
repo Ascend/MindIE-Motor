@@ -39,6 +39,11 @@
           "enable_multithread_load": true,
           "num_threads": 128
         },
+        "speculative-config": {
+          "method": "dspark",
+          "num_speculative_tokens": 5,
+          "enforce_eager": true
+        },
         "tokenizer-mode": "deepseek_v4",
         "tool-call-parser": "deepseek_v4",
         "enable-auto-tool-choice": true,
@@ -88,6 +93,10 @@
           "enable_multithread_load": true,
           "num_threads": 128
         },
+        "speculative-config": {
+          "method": "dspark",
+          "num_speculative_tokens": 5
+        },
         "trust-remote-code": true,
         "tokenizer-mode": "deepseek_v4",
         "tool-call-parser": "deepseek_v4",
@@ -106,10 +115,12 @@
         "additional-config": {
           "enable_cpu_binding": true,
           "multistream_overlap_shared_expert": true,
-          "recompute_scheduler_enable": true,
           "ascend_compilation_config": {
             "enable_npugraph_ex": true,
             "enable_static_kernel": false
+          },
+          "scheduler_config": {
+            "recompute_scheduler_enable": true
           }
         },
         "kv_transfer_config": {
