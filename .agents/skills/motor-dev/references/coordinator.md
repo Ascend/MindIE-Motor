@@ -639,11 +639,6 @@ unauthenticated so Kubernetes probes continue to work. Controller and standalone
 load the same secret from a mounted/local file. This authentication is independent from inference `api_key_config`
 and from `mgmt_tls_config`; use TLS as well when management traffic crosses an untrusted network.
 
-`ras_monitor` reads the Boolean `ready` field from `GET /readiness` on the management port
-(`coordinator_api_mgmt_port`, default `1026`). It uses a 5-second HTTP connect and read timeout and waits up to
-10 seconds after each sample within the 300-second metrics window.
-The existing metrics and inference checks determine the recovery action.
-
 `GET /instances` provides instance status to external tools. It is served on the Obs port
 (`coordinator_obs_port`, default `1027`; Kubernetes NodePort `31017`) and obtains its authoritative snapshot from Mgmt
 through `GET_INSTANCE_STATUS`. The original Mgmt-port route (`coordinator_api_mgmt_port`, default `1026`) remains for

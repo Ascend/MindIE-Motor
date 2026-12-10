@@ -75,18 +75,3 @@ RBG 整组重新部署应先通过 TUI 删除，或执行
 2、若在 ras_monitor 监控过程中客户有修改配置的诉求，若在执行 `bash delete` 删除服务后，客户未终止ras_monitor 进程，ras_monitor 作为自动化脚本可能会误判认为服务异常，执行重拉。因此，建议在 `bash delete` 执行后，手动停止ras_monitor 进程以防止误重启。
 
 3、首次拉起服务时如果出现 NodePort 端口冲突，ras_monitor 在后台静默运行，重拉时会直接卡死或挂掉，无法拉起服务。请手动修改 `user_config.json` 里 `motor_deploy_config` 的 `coordinator_infer_node_port`、`coordinator_obs_node_port`、`controller_observability_node_port`，改成集群中未被占用的端口（范围 `30000-32767`）后再部署。
-
-### 服务就绪状态监测
-
-`ras_monitor` 在指标观测窗口（默认 300 秒）内调用 Coordinator 管理端口的 `GET /readiness`。
-HTTP 连接和读取超时为 5 秒，在窗口内每次探测结束后最多等待 10 秒。端口取自
-`motor_coordinator_config.api_config.coordinator_api_mgmt_port`，默认 `1026`。
-运行脚本的节点需能访问该端口。Kubernetes 部署通过集群内网络访问管理端口，Docker-only 部署通过可信管理网络访问。
-探测复用脚本现有的 HTTP 或 HTTPS 连接，`/readiness` 无需管理 API Key。
-
-脚本根据 HTTP 200 响应正文的布尔字段 `ready` 直接判定当次状态。`true` 表示服务可用，
-`false` 表示服务未就绪。请求失败、非 200 响应或字段格式异常时记录状态未知。
-
-就绪探测用于报告业务状态。观测窗口结束后，脚本按指标结果执行推理拨测和故障处理。如果成功和失败计数均无增量，
-且指标显示仍有运行中的请求，脚本继续观测。持续拨测失败达到重试上限时，Kubernetes 部署重拉服务，
-Docker-only 部署记录故障后退出。

@@ -35,7 +35,6 @@ logging.basicConfig(
 )
 
 TEST_METRIC_NAME = "request_success_total"
-READINESS_POLL_INTERVAL = 10
 # Match the Coordinator registration client's 5s liveness timeout for management probes.
 READINESS_REQUEST_TIMEOUT = 5.0
 DEFAULT_COORDINATOR_MGMT_PORT = 1026
@@ -455,7 +454,7 @@ def get_metrics_values(http_pool_manager, params: CheckParams, *metric_names) ->
             for line in resp_text.split('\n'):
                 stripped = line.strip()
                 if metric_name in line and not (stripped.startswith('#')):
-                    if metric_name == "request_success_total" and "length" not in line:
+                    if metric_name == "request_success_total" and 'finished_reason="stop"' not in line:
                         continue
                     metric_value = int(float(line.split(" ")[-1]))
                     logging.info(f"Successfully get metrics info from coordinator, {metric_name}: {metric_value}")
@@ -497,26 +496,23 @@ def query_coordinator_ready(http_pool_manager: urllib3.PoolManager, params: Chec
     return ready
 
 
-def monitor_coordinator_readiness(
-    http_pool_manager: urllib3.PoolManager,
-    params: CheckParams,
-    duration_seconds: int,
-) -> None:
-    """Report readiness during the metrics sampling window."""
-    deadline = time.monotonic() + duration_seconds
-    status_by_ready = {True: "available", False: "unavailable", None: "unknown"}
-    previous_status = None
-    while True:
-        ready = query_coordinator_ready(http_pool_manager, params)
-        status = status_by_ready[ready]
-        if status != previous_status:
-            level = logging.INFO if ready is True else logging.WARNING
-            logging.log(level, "Coordinator readiness reports service status: %s", status)
-            previous_status = status
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return
-        time.sleep(min(READINESS_POLL_INTERVAL, remaining))
+def metrics_probe_reason(previous: tuple[int, int, int], current: tuple[int, int, int]) -> str:
+    """Return why the observation window needs inference confirmation, or an empty string."""
+    last_success, last_failed, _ = previous
+    success, failed, running = current
+    if success < 0:
+        return "Success metrics unavailable"
+    if last_success < 0 or success < last_success:
+        # Unavailable baseline or counter reset: observe a fresh window.
+        return ""
+    if success > last_success:
+        return ""
+    delta_failed = failed - last_failed if failed >= 0 and last_failed >= 0 else -1
+    if delta_failed > 0:
+        return "Failure count increased without successful requests"
+    if (delta_failed == 0 or failed == -1) and running == 0:
+        return "Service is idle"
+    return ""
 
 
 def restart_service(namespace: str, boot_args, service_name: str = "") -> str:
@@ -696,70 +692,32 @@ def main():
         observation = ""
         while True:
             logging.info(f"Start to monitor service, getting metrics with interval {probe_interval}s...")
-            last_success_count, last_failed_count, last_running_count = get_metrics_values(
+            previous_metrics = get_metrics_values(
                 http_pool_manager, params, "request_success_total", "request_failed_total", "num_requests_running"
             )
-
-            monitor_coordinator_readiness(http_pool_manager, params, probe_interval)
+            time.sleep(probe_interval)
 
             logging.info("Start to examine service status...")
-            # Check if metrics are available by trying to get one metric value
-            (test_metric,) = get_metrics_values(http_pool_manager, params, TEST_METRIC_NAME)
-            if test_metric == -1:
-                logging.info("Metrics not available, doing virtual inference...")
-                if not infer_with_retry(http_pool_manager, params, do_inference_retries, do_inference_interval):
-                    observation = "Virtual inference failed"
-                    logging.info(f"{observation}{restart_hint}")
-                    break
-                logging.info("Virtual inference succeeded, continue to monitor...")
-
-            cur_success_count, cur_failed_count, cur_running_count = get_metrics_values(
+            current_metrics = get_metrics_values(
                 http_pool_manager, params, "request_success_total", "request_failed_total", "num_requests_running"
             )
-
-            delta_success = (
-                cur_success_count - last_success_count if cur_success_count >= 0 and last_success_count >= 0 else -1
-            )
-            delta_failed = (
-                cur_failed_count - last_failed_count if cur_failed_count >= 0 and last_failed_count >= 0 else -1
-            )
-
-            if delta_success < 0:
-                logging.info("Metrics values decreased, continue to monitor...")
+            ready = query_coordinator_ready(http_pool_manager, params)
+            reasons = []
+            if ready is not True:
+                reasons.append("Coordinator is not ready" if ready is False else "Coordinator readiness is unknown")
+            metrics_reason = metrics_probe_reason(previous_metrics, current_metrics)
+            if metrics_reason:
+                reasons.append(metrics_reason)
+            if not reasons:
+                logging.info("Coordinator readiness and metrics allow continued monitoring")
                 continue
 
-            # Fault detection logic
-            if delta_success > 0:
-                logging.info("Success inference request count increased, continue to monitor...")
+            logging.warning("Starting virtual inference: %s", "; ".join(reasons))
+            if infer_with_retry(http_pool_manager, params, do_inference_retries, do_inference_interval):
                 continue
-            if delta_success == 0:
-                if delta_failed > 0:
-                    logging.info(
-                        f"Doing virtual inference in failure increase state, "
-                        f"start to retry {do_inference_retries} times with "
-                        f"interval {do_inference_interval}s"
-                    )
-                    if infer_with_retry(http_pool_manager, params, do_inference_retries, do_inference_interval):
-                        continue
-                    observation = "Virtual inference failed in failure increase state"
-                    logging.info(f"{observation}{restart_hint}")
-                    break
-                if delta_failed == 0 or cur_failed_count == -1:
-                    if cur_running_count == 0:  # No requests, idle state
-                        logging.info(
-                            f"Doing virtual inference in idle state, "
-                            f"start to retry {do_inference_retries} times with "
-                            f"interval {do_inference_interval}s"
-                        )
-                        if infer_with_retry(http_pool_manager, params, do_inference_retries, do_inference_interval):
-                            continue
-                        observation = "Virtual inference failed in idle state"
-                        logging.info(f"{observation}{restart_hint}")
-                        break
-                    if cur_running_count > 0:
-                        # running state, e.g. long sequence request
-                        logging.info("System is busy, continue to monitor...")
-                        continue
+            observation = "Virtual inference failed: " + "; ".join(reasons)
+            logging.info("%s%s", observation, restart_hint)
+            break
 
         if docker_only:
             record_docker_fault_and_exit(params, observation)
