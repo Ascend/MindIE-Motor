@@ -81,12 +81,16 @@ simple 限流器在每次判定后，计算已用额度 used = max_requests - av
 
 ```json
 {
-  "error": "request_body_too_large",
-  "message": "Request body size (52428800 bytes) exceeds maximum"
+  "error": {
+    "message": "Request body size (52428800 bytes) exceeds maximum",
+    "type": "Request Entity Too Large",
+    "param": null,
+    "code": 413
+  }
 }
 ```
 
-无 `Content-Length` 且实际字节超限时，`message` 为：
+无 `Content-Length` 且实际字节超限时，`error.message` 为：
 
 ```text
 `Request body size exceeds maximum (<上限字节数> bytes)`
@@ -98,12 +102,11 @@ simple 限流器在每次判定后，计算已用额度 used = max_requests - av
 
 ```json
 {
-  "error": "rate_limit_exceeded",
-  "message": "too many requests, please try again later",
-  "details": {
-    "available": 0,
-    "limit": 1000,
-    "window_size": 60
+  "error": {
+    "message": "too many requests, please try again later",
+    "type": "Too Many Requests",
+    "param": null,
+    "code": 429
   }
 }
 ```
@@ -276,7 +279,7 @@ pip install git+https://gitcode.com/openFuyao/olc-python.git@v0.1.0
 
 1. 按上面的 `simple` 配置重启 Coordinator。
 2. 向推理面发送未命中 `skip_paths` 的请求。放行响应应带有 `X-RateLimit-Limit`、`X-RateLimit-Remaining` 和 `X-RateLimit-Window`。
-3. 在一个 Worker 进程上持续打满 `max_requests`。超出后应返回 HTTP `429`，响应体 `error` 为 `rate_limit_exceeded`。
+3. 在一个 Worker 进程上持续打满 `max_requests`。超出后应返回 HTTP `429`，响应体 `error.type` 为 `Too Many Requests`。
 4. 将 `max_request_body_size` 设为较小正数后发送超限请求，应返回 HTTP `413`，且该请求不消耗令牌。
 5. `/liveness`、`/readiness`、`/metrics` 等默认豁免路径应继续放行。
 
@@ -364,7 +367,7 @@ OLC 未安装，或规则目录里的规则加载失败。Coordinator 已回退�
 
 **问题描述**
 
-客户端收到 HTTP `429`，响应体 `error` 为 `rate_limit_exceeded`。
+客户端收到 HTTP `429`，响应体 `error.type` 为 `Too Many Requests`。
 
 **原因分析**
 
@@ -372,13 +375,13 @@ OLC 未安装，或规则目录里的规则加载失败。Coordinator 已回退�
 
 **解决步骤**
 
-查看 `details.available` 和响应头 `X-RateLimit-*`。调大 `max_requests`，或降低客户端请求速率。
+查看响应头 `X-RateLimit-*`。调大 `max_requests`，或降低客户端请求速率。
 
 ### 客户端收到 413
 
 **问题描述**
 
-客户端收到 HTTP `413`，响应体 `error` 为 `request_body_too_large`。
+客户端收到 HTTP `413`，响应体 `error.code` 为 `413`。
 
 **原因分析**
 

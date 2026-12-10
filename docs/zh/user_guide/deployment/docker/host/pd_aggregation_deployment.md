@@ -157,7 +157,7 @@ curl -X POST http://<coordinator管理服务所在服务器的IP地址>:1025/v1/
 若返回以下内容，表示服务尚未就绪，可稍后重试。
 
 ```output
-{"detail":"Service is not available"}
+{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}
 ```
 
 ## 终止服务与重复部署

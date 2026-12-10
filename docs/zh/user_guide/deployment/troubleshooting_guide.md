@@ -494,7 +494,7 @@ Current node role: ROLE=decode
 ```bash
 [root@node-1]# curl http://192.168.1.1:30101/v1/completions -H "Content-Type: application/json" -d '{"model":"qwen","prompt":"who are you?","max_tokens":32}'
 
-{"detail":"Service is not available"}
+{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}
 ```
 
 **定位思路/可能原因**
@@ -566,7 +566,7 @@ coordinator showlog 可以没有任何 ERROR。推理请求返回 503：
 ```bash
 [root@node-1]# curl http://192.168.1.1:30101/v1/completions -H "Content-Type: application/json" -d '{"model":"qwen","prompt":"who are you?","max_tokens":32}'
 
-{"detail":"Service is not available"}
+{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}
 ```
 
 **定位思路/可能原因**
@@ -688,7 +688,7 @@ coordinator showlog 可以没有任何 ERROR。推理请求返回 503：
 ```bash
 [root@node-1]# curl http://192.168.1.1:30101/v1/completions -H "Content-Type: application/json" -d '{"model":"qwen","prompt":"who are you?","max_tokens":32}'
 
-{"detail":"Service is not available"}
+{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}
 ```
 
 **定位思路/可能原因**

@@ -281,7 +281,7 @@ Coordinator仅对包含`image_url`或`video_url`内容的多模态请求调度E�
 
 **问题描述**
 
-推理请求返回`{"detail":"Service is not available"}`。
+推理请求返回HTTP `503`，`error.message`为`Service is not available`。
 
 **原因分析**
 

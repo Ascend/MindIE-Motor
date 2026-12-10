@@ -242,7 +242,7 @@
    若返回以下内容，则表示服务尚未就绪，可稍后重试。
 
    ```output
-   {"detail":"Service is not available"}
+   {"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}
    ```
 
 ## 停止、再次部署与日志

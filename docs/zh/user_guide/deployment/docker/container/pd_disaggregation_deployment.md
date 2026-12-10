@@ -280,7 +280,7 @@ curl -X POST http://<coordinator管理服务所在服务器的IP地址>:1025/v1/
 若返回以下内容，表示服务尚未就绪，可稍后重试。
 
 ```Output
-{"detail":"Service is not available"}
+{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}
 ```
 
 开启池化后，再用不少于128个token的prompt发一次请求。请求成功后，在kv_store日志中查看`Keys`，由0变为大于0即表示block已入池。日志路径示例：

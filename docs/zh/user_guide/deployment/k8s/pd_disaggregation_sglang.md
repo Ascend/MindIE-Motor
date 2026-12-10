@@ -188,7 +188,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
      }'
    ```
 
-   返回 `{"detail":"Service is not available"}`：服务尚未就绪，请等待 Prefill、Decode 与 MF Store 就绪后重试。
+   返回 `{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}`：服务尚未就绪，请等待 Prefill、Decode 与 MF Store 就绪后重试。
 
    返回流式 JSON：推理正常。更多接口见[业务接口](../../api/service_interfaces.md)。
 
