@@ -48,6 +48,21 @@ def _params() -> ras_monitor.CheckParams:
     )
 
 
+@pytest.mark.parametrize("include_stop", [True, False])
+def test_success_metrics_select_stop_finish_reason(include_stop: bool) -> None:
+    lines = [
+        '# HELP vllm:request_success_total Requests finished with stop or length.',
+        'vllm:request_success_total{finished_reason="length",model_name="stop-model"} 20',
+        'vllm:request_success_total{finished_reason="abort"} 3',
+    ]
+    if include_stop:
+        lines.append('vllm:request_success_total{finished_reason="stop"} 100')
+    pool = MagicMock()
+    pool.request.return_value = MagicMock(status=200, data="\n".join(lines).encode())
+
+    assert ras_monitor.get_metrics_values(pool, _params(), "request_success_total") == (100 if include_stop else -1,)
+
+
 @pytest.mark.parametrize(
     ("status", "data", "expected"),
     [
@@ -100,25 +115,47 @@ def test_query_coordinator_ready_reports_network_failure_as_unknown() -> None:
 
 
 @pytest.mark.parametrize(
-    ("busy_window_metrics", "expected_elapsed"),
+    ("status", "data", "current_metrics", "probe_first_window", "probe_recovers"),
     [
-        pytest.param([], 300, id="failed-request-in-first-window"),
-        pytest.param([(1, 0, 1), (1,), (1, 0, 1)], 600, id="busy-window-before-failed-request"),
+        pytest.param(200, b'{"ready":true}', (2, 0, 0), False, False, id="healthy-success"),
+        pytest.param(200, b'{"ready":true}', (1, 0, 1), False, False, id="healthy-busy"),
+        pytest.param(200, b'{"ready":true}', (2, -1, 0), False, False, id="missing-failures-success"),
+        pytest.param(200, b'{"ready":true}', (1, -1, 1), False, False, id="missing-failures-busy"),
+        pytest.param(200, b'{"ready":true}', (1, -1, 0), True, False, id="missing-failures-idle"),
+        pytest.param(200, b'{"ready":false}', (1, -1, 1), True, False, id="missing-failures-unready"),
+        pytest.param(200, b'{"ready":true}', (2, 0, -1), False, False, id="success-without-running-metric"),
+        pytest.param(200, b'{"ready":false}', (2, 0, 0), True, False, id="unready-success"),
+        pytest.param(503, b'{}', (1, 0, 1), True, False, id="unknown-busy"),
+        pytest.param(200, b'{"ready":true}', (1, 1, 0), True, False, id="ready-failures"),
+        pytest.param(200, b'{"ready":true}', (1, 0, 0), True, False, id="ready-idle"),
+        pytest.param(200, b'{"ready":true}', (-1, -1, -1), True, False, id="missing-metrics"),
+        pytest.param(200, b'{"ready":false}', (1, 1, 0), True, False, id="both-abnormal"),
+        pytest.param(200, b'{"ready":true}', (0, 0, 0), False, False, id="counter-reset"),
+        pytest.param(200, b'{"ready":false}', (0, 0, 0), True, False, id="unready-counter-reset"),
+        pytest.param(200, b'{"ready":false}', (2, 0, 0), True, True, id="probe-recovery"),
     ],
 )
-def test_unready_coordinator_keeps_observation_window_before_existing_inference_probe(
+def test_monitor_combines_readiness_and_metrics_at_window_end(
     monkeypatch: pytest.MonkeyPatch,
-    busy_window_metrics: list[tuple[int, ...]],
-    expected_elapsed: int,
+    status: int,
+    data: bytes,
+    current_metrics: tuple[int, int, int],
+    probe_first_window: bool,
+    probe_recovers: bool,
 ) -> None:
     elapsed = 0.0
+    query_times = []
 
     def advance_time(seconds: float) -> None:
         nonlocal elapsed
         elapsed += seconds
 
+    def readiness_response(*args, **kwargs):
+        query_times.append(elapsed)
+        return MagicMock(status=status, data=data)
+
     pool = MagicMock()
-    pool.request.return_value = MagicMock(status=200, data=b'{"ready":false}')
+    pool.request.side_effect = readiness_response
     monkeypatch.setattr(ras_monitor, "parse_ras_monitor_args", lambda: (Namespace(coordinator_ip="127.0.0.1"), []))
     monkeypatch.setattr(ras_monitor, "resolve_user_config_path", lambda _: "user_config.json")
     monkeypatch.setattr(
@@ -131,22 +168,23 @@ def test_unready_coordinator_keeps_observation_window_before_existing_inference_
     )
     monkeypatch.setattr(ras_monitor, "load_cert", lambda: None)
     monkeypatch.setattr(ras_monitor.urllib3, "PoolManager", MagicMock(return_value=pool))
-    monkeypatch.setattr(ras_monitor.time, "monotonic", lambda: elapsed)
     monkeypatch.setattr(ras_monitor.time, "sleep", advance_time)
     monkeypatch.setattr(ras_monitor, "check_service_status", MagicMock(return_value=True))
-    metrics = [*busy_window_metrics, (1, 0, 0), (1,), (1, 1, 0)]
+    metrics = [(1, 0, 0), current_metrics, (2, 0, 0), (2, 1, 0)]
     monkeypatch.setattr(ras_monitor, "get_metrics_values", MagicMock(side_effect=metrics))
-    infer = MagicMock(return_value=False)
+    infer = MagicMock(side_effect=[True, False] if probe_recovers else [False])
     monkeypatch.setattr(ras_monitor, "infer_with_retry", infer)
 
     with pytest.raises(SystemExit) as result:
         ras_monitor.main()
 
     assert result.value.code == 1
-    assert elapsed == expected_elapsed
-    assert pool.request.call_count >= 2
+    windows = 1 if probe_first_window and not probe_recovers else 2
+    assert elapsed == windows * 300
+    assert query_times == [300 * (i + 1) for i in range(windows)]
     pool.request.assert_called_with("GET", "http://127.0.0.1:2026/readiness", timeout=5.0, redirect=False)
-    infer.assert_called_once_with(pool, ANY, 5, 180)
+    assert infer.call_count == (2 if probe_recovers else 1)
+    infer.assert_called_with(pool, ANY, 5, 180)
 
 
 def test_build_deploy_cmd_appends_supported_no_step_and_skip_check():
