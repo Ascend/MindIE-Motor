@@ -10,6 +10,7 @@
 
 import threading
 import time
+from contextlib import ExitStack, contextmanager
 from typing import Any
 
 from motor.common.http.engine_ft_client import apply_engine_ft_instruction, query_engine_ft_status
@@ -30,6 +31,10 @@ from motor.node_manager.core.services.registry import (
 )
 
 logger = get_logger(__name__)
+
+
+class KVStoreStartError(RuntimeError):
+    """The KV service failed to start after the engine launch."""
 
 
 class EngineRestartInProgressError(RuntimeError):
@@ -145,6 +150,7 @@ class Daemon(ThreadSafeSingleton):
         # HeartbeatManager starts probing engine status only after this
         # handoff (no engine readiness logic of its own).
         self._engine_ready = threading.Event()
+        self._start_lock = threading.Lock()
         self._engine_restart_in_progress = False
         self._engine_restart_lock = threading.Lock()
         self._reported_dead_pids: set[int] = set()
@@ -167,6 +173,20 @@ class Daemon(ThreadSafeSingleton):
     # public API
     # ------------------------------------------------------------------
 
+    @contextmanager
+    def _prepare_engine_services(self, endpoints_count: int, role: PDRole, *, keep_reservations: bool = True):
+        """Release new reservations on failure, or after a restart that only launches engines."""
+        with ExitStack() as rollback:
+            for reg in registry.get_preparable():
+                svc = self._services.get(reg.name)
+                if svc is not None and isinstance(svc, PreparableService):
+                    undo = svc.prepare(endpoints_count=endpoints_count, role=role)
+                    if undo is not None:
+                        rollback.callback(undo)
+            yield
+            if keep_reservations:
+                rollback.pop_all()
+
     def pull_engine(
         self,
         pd_role_info: PDRole,
@@ -175,43 +195,52 @@ class Daemon(ThreadSafeSingleton):
         master_dp_ip: str,
         d2d_peer_ips: list[str] | None = None,
         node_rank: int = 0,
+        *,
+        start_kv_store: bool = False,
     ) -> None:
-        with self._retired_endpoint_lock:
-            self._retired_endpoint_ids.clear()
-        self._engine_ft_manager.reset_retired_endpoints()
-        for endpoint in endpoints_info:
-            endpoint.engine_rank = None
-        self._endpoints_info = endpoints_info
-        self._instance_id = instance_id
+        """Launch endpoints and, for a cold start, their KV service before publishing readiness."""
+        with self._start_lock, self._prepare_engine_services(len(endpoints_info), pd_role_info):
+            with self._retired_endpoint_lock:
+                self._retired_endpoint_ids.clear()
+            self._engine_ft_manager.reset_retired_endpoints()
+            for endpoint in endpoints_info:
+                endpoint.engine_rank = None
+            self._endpoints_info = endpoints_info
+            self._instance_id = instance_id
+            engine = self._services.get(SERVICE_ENGINE)
+            started = []
+            if engine is not None:
+                started = engine.pull(  # type: ignore[attr-defined]
+                    pd_role_info,
+                    endpoints_info,
+                    instance_id,
+                    master_dp_ip,
+                    d2d_peer_ips=d2d_peer_ips,
+                    node_rank=node_rank,
+                )
 
-        # Phase 1: run PreparableService.prepare() before engines start
-        for reg in registry.get_preparable():
-            svc = self._services.get(reg.name)
-            if svc is not None and isinstance(svc, PreparableService):
-                svc.prepare(endpoints_count=len(endpoints_info))
+            if start_kv_store:
+                try:
+                    self.pull_kv_store()
+                except Exception as exc:
+                    kv = self._services.get(SERVICE_KV_STORE)
+                    try:
+                        if kv is not None:
+                            kv.stop()
+                    except Exception:
+                        logger.exception("Failed to stop KV store during startup rollback")
+                    if engine is not None:
+                        engine.rollback_pull(started)  # type: ignore[attr-defined]
+                    raise KVStoreStartError("Failed to start KV store service") from exc
 
-        # Phase 2: launch engine subprocesses
-        engine = self._services.get(SERVICE_ENGINE)
-        if engine is not None:
-            engine.pull(  # type: ignore[attr-defined]
-                pd_role_info,
-                endpoints_info,
-                instance_id,
-                master_dp_ip,
-                d2d_peer_ips=d2d_peer_ips,
-                node_rank=node_rank,
-            )
-
-        # Phase 3: wait for engine readiness in the background.  The FT
-        # reporter must not poll while models are still loading: connection
-        # failures and transient startup states are not runtime FT faults.
-        self._engine_ready.clear()
-        threading.Thread(
-            target=self._wait_engines_ready,
-            args=(endpoints_info, instance_id),
-            daemon=True,
-            name="engine_ready_wait",
-        ).start()
+            # A failed launch must never publish readiness or start FT reporting.
+            self._engine_ready.clear()
+            threading.Thread(
+                target=self._wait_engines_ready,
+                args=(endpoints_info, instance_id),
+                daemon=True,
+                name="engine_ready_wait",
+            ).start()
 
     def restart_engine(self, instance_id: int | None = None) -> None:
         """Relaunch the engine service in place, owned entirely by the Daemon.
@@ -256,24 +285,19 @@ class Daemon(ThreadSafeSingleton):
                 freeze_sec = self._config.fault_tolerance_config.engine_restart_freeze_sec
             self.freeze_suicide(freeze_sec)
 
-            # Phase 1: re-run PreparableService.prepare() (idempotent) before engines start.
-            for reg in registry.get_preparable():
-                svc = self._services.get(reg.name)
-                if svc is not None and isinstance(svc, PreparableService):
-                    svc.prepare(endpoints_count=len(restart_params["endpoints"]))
-
-            # Phase 2: engine service owns its own relaunch lifecycle.
-            engine = self._services.get(SERVICE_ENGINE)
-            if engine is None:
-                raise RuntimeError("native engine service is unavailable")
-            engine.restart(  # type: ignore[attr-defined]
-                PDRole(restart_params["role"]),
-                restart_params["endpoints"],
-                restart_params["instance_id"],
-                restart_params["master_dp_ip"],
-                d2d_peer_ips=restart_params["d2d_peer_ips"],
-                node_rank=restart_params["node_rank"],
-            )
+            role = PDRole(restart_params["role"])
+            with self._prepare_engine_services(len(restart_params["endpoints"]), role, keep_reservations=False):
+                engine = self._services.get(SERVICE_ENGINE)
+                if engine is None:
+                    raise RuntimeError("native engine service is unavailable")
+                engine.restart(  # type: ignore[attr-defined]
+                    role,
+                    restart_params["endpoints"],
+                    restart_params["instance_id"],
+                    restart_params["master_dp_ip"],
+                    d2d_peer_ips=restart_params["d2d_peer_ips"],
+                    node_rank=restart_params["node_rank"],
+                )
 
             # A prior shrink's monitor roster must include every restarted DP again.
             if restore_full_membership:

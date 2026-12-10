@@ -49,6 +49,7 @@ g_kv_store_backend = C.DEFAULT_KV_STORE_BACKEND
 g_mmc_config_store_port = C.DEFAULT_MMC_CONFIG_STORE_PORT
 g_mmc_metrics_port = C.DEFAULT_MMC_METRICS_PORT
 g_mmc_drain_api_url = ""
+g_mmc_migration_enabled = False
 g_mmc_enable_scale_in_drain = False
 g_mmc_local_service_mode = ""  # 空 → 由 common.sh 按硬件默认
 g_yuanrong_etcd_address = ""
@@ -63,6 +64,7 @@ g_a5_host_nic_overlay = False
 # Same-host UBG only (ub_rtp:device). UBOE overlay stays on CNI (!1050 / #682).
 g_a5_ubg_host_network = False
 g_host_ipc_enabled = False
+g_engine_env_config = {}
 _DEPLOYER_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -134,10 +136,11 @@ def build_kv_store_env_items():
                 {C.NAME: C.ENV_MMC_LOCAL_SERVICE_MODE, C.VALUE: g_mmc_local_service_mode},
             )
         if g_mmc_drain_api_url:
+            items.append({C.NAME: C.ENV_MMC_DRAIN_API_URL, C.VALUE: g_mmc_drain_api_url})
+        if g_mmc_migration_enabled:
             items.append(
                 {C.NAME: C.ENV_MMC_ENABLE_KV_DRAIN_ON_SCALE_IN, C.VALUE: str(g_mmc_enable_scale_in_drain).lower()}
             )
-            items.append({C.NAME: C.ENV_MMC_DRAIN_API_URL, C.VALUE: g_mmc_drain_api_url})
             items.append({C.NAME: "POD_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}})
     elif g_kv_store_backend == C.YUANRONG_STORE_BACKEND:
         if g_yuanrong_etcd_address:

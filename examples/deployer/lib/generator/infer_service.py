@@ -310,7 +310,7 @@ def _configure_engine_role(infer_doc, user_config, infer_name, role_name):
     apply_storage_volumes(pod_spec, container, user_config)
     apply_dshm_size(pod_spec, user_config)
     apply_k8s_host_ipc(pod_spec, k8s_utils.g_host_ipc_enabled)
-    apply_a5_engine_pod_config(pod_spec, container, deploy_config)
+    apply_a5_engine_pod_config(pod_spec, container, deploy_config, user_config=user_config, role=role_name)
     _apply_infer_node_selector_and_sp_block(user_config, pod_spec, template, pods_key, npu_key, prefix)
     k8s_utils.apply_additional_labels_annotations(role, user_config.get(get_config_key(role_name), {}))
     _apply_scaling_policy(role, user_config, role_name, infer_name)

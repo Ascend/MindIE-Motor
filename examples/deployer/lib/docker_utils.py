@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from urllib.parse import quote
 
 import lib.constant as C
+from lib.runtime_env import kv_store_enabled
 from lib.bind_mount import bind_mount_destination as bind_mount_destination  # pylint: disable=useless-import-alias
 from lib.bind_mount import bind_mount_is_new as bind_mount_is_new  # pylint: disable=useless-import-alias
 from lib.generator.render import is_render_enabled, render_listen_port
@@ -260,13 +261,6 @@ def validate_instance_nums(user_config):
         raise ValueError(f"{C.D_INSTANCES_NUM} must be greater than {C.INSTANCE_NUM_ZERO}")
     if d_total > C.INSTANCE_NUM_MAX:
         raise ValueError(f"{C.D_INSTANCES_NUM} must not exceed {C.INSTANCE_NUM_MAX}")
-
-
-def kv_store_enabled(user_config: dict) -> bool:
-    engine_section = user_config.get(C.MOTOR_ENGINE_PREFILL_CONFIG) or user_config.get(C.MOTOR_ENGINE_UNION_CONFIG, {})
-    kv_connector = engine_section.get(C.ENGINE_CONFIG, {}).get(C.KV_TRANSFER_CONFIG, {}).get(C.KV_CONNECTOR, "")
-    kv_store_cfg = user_config.get(C.KV_CACHE_STORE_CONFIG)
-    return kv_connector == C.MULTI_CONNECTOR or (isinstance(kv_store_cfg, dict) and bool(kv_store_cfg))
 
 
 DEFAULT_KV_CONDUCTOR_PORT = 13333

@@ -35,7 +35,8 @@ Atlas 800I A3超节点服务器使用教程中的 128K/1K 多前缀部署拓扑�
 | --- | --- | --- | --- |
 | Atlas 800I A2推理服务器 | inprocess / mmc-local-inprocess.conf | device_rdma | 按每个 worker 预算，10GB 为示例起点 |
 | Atlas 800I A3超节点服务器 | standalone / mmc-local-standalone.conf | device_sdma | 按独立 LocalService 的容量需求及主机预算设置 |
-| Ascend 950PR&950DT系列产品 | inprocess / mmc-local-inprocess.conf | device_urma | 按每个 worker 预算，10GB 为示例起点 |
+| Ascend 950PR&950DT系列产品（典配） | inprocess / mmc-local-inprocess.conf | device_urma | 按每个 worker 预算，10GB 为示例起点 |
+| Ascend 950PR&950DT系列产品（Device UB 显式独立池） | standalone / mmc-local-standalone.conf | device_urma | 独立 LocalService 提供 DRAM，各 worker 贡献 0GB |
 
 上述 DRAM 容量需在 deployer 模板中设置，未写入 `user_config.json` 或 `env.json`。Atlas 800I A2推理服务器教程未给出固定容量；Atlas 800I A3超节点服务器在此采用 Motor 的 standalone 模式，不再使用教程的每个 worker 10GB 内存分配方式。Atlas 800I A3超节点服务器的 worker 客户端配置保持 `dram.size=0GB`。
 

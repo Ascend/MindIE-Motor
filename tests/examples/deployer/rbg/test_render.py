@@ -80,6 +80,21 @@ def test_official_env_version_is_preserved_as_metadata(config, facts):
         render.generate_rbg_resources(config, env, facts=facts)
 
 
+@pytest.mark.parametrize("mode", ["standalone", "inprocess"])
+def test_a5_memcache_lock_mount_in_rbg_roles(config, facts, mode):
+    config[C.MOTOR_DEPLOY_CONFIG][C.HARDWARE_TYPE] = C.HARDWARE_TYPE_ASCEND950
+    config[C.KV_CACHE_STORE_CONFIG] = {"backend": "memcache", "local_service_mode": mode}
+    bundle = render.generate_rbg_resources(config, {}, facts=facts)
+    for role in bundle["rbg"]["spec"]["roles"]:
+        spec = pod_template(role)["spec"]
+        expected = int(mode == "standalone" and role["name"] in ("prefill", "decode"))
+        volumes = [v for v in spec["volumes"] if v.get("hostPath", {}).get("path") == C.A5_MEMCACHE_PROVIDER_DIR]
+        assert len(volumes) == expected
+        for i, container in enumerate(spec["containers"]):
+            mounts = [m for m in container.get("volumeMounts", []) if m["mountPath"] == C.A5_MEMCACHE_PROVIDER_DIR]
+            assert len(mounts) == (expected if i == 0 else 0)
+
+
 def test_runtime_identity_matches_startup_environment(config, facts):
     import json
 

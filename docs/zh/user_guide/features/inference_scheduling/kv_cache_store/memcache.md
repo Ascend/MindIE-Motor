@@ -6,7 +6,7 @@ MemCache为MindIE Motor默认池化后端，基于 [memcache_hybrid](https://git
 
 ### 工作原理
 
-MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池化内存，支持同进程（inprocess）和独立进程（standalone）两种部署模式。LocalService 将 KV Cache 数据在 DRAM 中统一管理，多个推理引擎节点可共享同一池化后端。通过 MetaService 广播 KV 块元数据事件（STORED / REMOVED / CLEARED），Motor 的 kv-conductor 基于 `backend_id` 计算 KV 亲和度，实现缓存感知 prefill 调度，将请求优先路由到已缓存前缀的节点。
+MemCache 通过 LocalService 提供 DRAM 池段，支持同进程（inprocess）和独立进程（standalone）两种部署模式。多个推理引擎可共享同一池。A5 standalone 在每个计算节点运行一个提供池段的 LocalService。同节点的所有引擎 Pod 均可通过客户端访问共享池。通过 MetaService 广播 KV 块元数据事件（STORED / REMOVED / CLEARED），Motor 的 kv-conductor 基于 `backend_id` 计算 KV 亲和度，实现缓存感知 prefill 调度，将请求优先路由到已缓存前缀的节点。
 此外，MemCache 支持通过 UBSIO 引擎接入本地 NVMe SSD 作为第三级缓存（HBM → DRAM → SSD），将冷 KV Cache 自动下沉到 SSD，仅保留热数据在内存中。
 
 ### 核心功能
@@ -23,7 +23,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 | 硬件 | 支持 Atlas 800I A2推理服务器、Ascend 950PR系列产品、Atlas 800I A3超节点服务器。 |
 | 部署场景 | 仅支持 PD 分离部署场景。 |
 | 引擎 | 仅支持 vLLM 推理引擎。 |
-| 部署模式 | Atlas 800I A3超节点服务器保持 `standalone`。Atlas 800I A2推理服务器与 Ascend 950PR系列产品的运行时会强制 `inprocess`，在 `user_config.json` 里写成 `standalone` 也不会按独立进程拉起。 |
+| 部署模式 | Atlas 800I A2推理服务器使用 `inprocess`。Atlas 800I A3超节点服务器支持 `inprocess` 和 `standalone`，启用独立 LocalService 时须显式设置为 `standalone`。Ascend 950PR系列产品典配使用 `inprocess`。在该系列的 Device UB 环境中，独立的 Kubernetes vLLM 引擎 Pod 可显式选择 `standalone` 部署 DRAM 池。 |
 | 特性互斥 | <ul><li>请勿将 `"backend"` 配置为 `"ucm"`，UCM 不通过 `AscendStoreConnector` 的 backend 机制接入。</li><li>`AscendStoreConnector` 与 `kv_cache_store_config` 必须配置一致，且均为 `"memcache"`。</li><li>`MooncakeConnectorV1` / `MooncakeHybridConnector` 等属于 P/D 实时传输层，与 MemCache 池化后端不是同一层配置，切勿混淆。</li></ul> |
 | 软件依赖 | 基础能力开箱即用，无需额外安装（memcache_hybrid 已预装）。开启 KV events 时，memcache_hybrid 版本需包含 KvEvent 功能（**MemCache Hybrid v1.2.0 及以后版本**，对应 memcache PR #334）。 |
 | 其他限制 | <ul><li>SSD 需要独占块设备。已经带文件系统的整盘不要分区、不要格式化。</li><li>`ubsio.disk.path` 填写容器内路径 `/dev/memcache-ubsio0`，不要填写宿主机 `/dev/nvme*` 或 `/dev/loop*`。</li><li>`ubsio.standalone.device_count` 的合法范围是 0～16，等于本节点上 `dram.size` 大于 0 的 LocalService 进程数。standalone 填 `1`。它不等于 vLLM worker 数，填 32 会在启动时被 UBSIO 拒绝。</li><li>入池粒度是 128 token。短于 128 token 的 prompt 不会 put，也不会在 SSD 上留下对应写入。</li><li>新 put 必须先在 DRAM 分配连续 blob。SSD 盘剩余空间很大时，DRAM 碎片仍会使这次 put 返回 -1。</li><li>`MooncakeConnectorV1` 的 P2P 失败不能当成 SSD 失败，二者不是同一层。</li></ul> |
@@ -54,7 +54,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 2. 配置 kv_cache_store_config。
    kv_cache_store_config 中配置 "backend": "memcache"，可选配置 LocalService 部署模式及跨服务复用 kv_store。
 
-    NodeManager 使用部署环境中的 `MMC_LOCAL_CONFIG_PATH` 定位客户端配置。未设置时，使用 `/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf`。Atlas 800I A3超节点服务器 standalone 的独立 LocalService 子进程使用同目录的 `mmc-local-standalone.conf`。
+    NodeManager 使用部署环境中的 `MMC_LOCAL_CONFIG_PATH` 定位客户端配置。未设置时，使用 `/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf`。启用 `standalone` 后，独立 LocalService 子进程使用同目录的 `mmc-local-standalone.conf`。该路径同时适用于 Atlas 800I A3超节点服务器和采用 Device UB 的 Ascend 950PR&950DT系列产品。
 
     升级时，如果原来通过 `user_config.json` 的 `local_config_path` 指向自定义位置，请改为在启动 NodeManager 时传入 `MMC_LOCAL_CONFIG_PATH`。标准部署脚本会在同步配置文件后将该变量设为 `$CONFIG_PATH/mmc-local-inprocess.conf`。
 
@@ -71,13 +71,13 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
     | 配置项 | 类型 | 取值范围 | 必填/选填 | 默认值 | 说明 |
     |--------|------|----------|-----------|--------|------|
     | backend | 字符串 | "memcache" | 必填 | — | 指定后端类型为 memcache |
-    | local_service_mode | 字符串 | "inprocess" / "standalone" | 选填 | <ul><li>Atlas 800I A2推理服务器/Ascend 950PR系列产品：inprocess；</li><li>Atlas 800I A3超节点服务器：standalone</li></ul> | LocalService 部署模式。Atlas 800I A2推理服务器/Ascend 950PR系列产品运行时强制 inprocess |
+    | local_service_mode | 字符串 | "inprocess" / "standalone" | 选填 | — | Atlas 800I A2推理服务器使用 `inprocess`。Atlas 800I A3超节点服务器支持两种模式，仓内典配显式设置为 `standalone`。Ascend 950PR系列产品典配使用 `inprocess`，在 Device UB 环境的独立 vLLM 引擎 Pod 中启用独立 DRAM 池时须显式设置为 `standalone`。 |
     | target_job_id| 字符串 | 目标服务的 `motor_deploy_config.job_id` | 选填 | — | 复用其他推理服务的 kv_store。未配置、与自身 `job_id` 相同、或目标 kv_store 不可用时，在本 namespace 新建 kv_store。详见 [KV 池化 README — 多套服务共享 kv_store](README.md#step3) |
 
     >[!NOTE] 说明
     >DRAM、协议和 SSD 参数写在两份模板里，位于 `examples/deployer/startup/roles/kv_store_backends/memcache/`。部署时 `common.sh` 把它们同步到 `$CONFIG_PATH/`，引擎容器内对应 `/usr/local/Ascend/Motor/conf/`。
-    >- `mmc-local-inprocess.conf`：vLLM worker 的客户端配置。Atlas 800I A3超节点服务器 standalone 下保持 `dram.size = 0GB`、`storage.enabled = false`、`ubsio.disk.path` 为空。
-    >- `mmc-local-standalone.conf`：独立 LocalService 的配置。只有这份文件打开 DRAM 和 SSD。
+    >- `mmc-local-inprocess.conf`：standalone 模式下 P 和 D 的 vLLM worker 都读取这份客户端配置，保持 `dram.size = 0GB`、`storage.enabled = false`、`ubsio.disk.path` 为空。
+    >- `mmc-local-standalone.conf`：独立 LocalService 使用这份配置分配 DRAM。Atlas 800I A3超节点服务器启用 SSD 时，也在此文件中配置。A5 Device UB standalone 使用纯 DRAM 池。
     >`deploy.py --update_config` 的白名单不包含 `kv_cache_store_config`。修改 `local_service_mode` 或部署环境中的 `MMC_LOCAL_CONFIG_PATH` 后，需要重新部署引擎 Pod，只刷 ConfigMap 不会改到已经运行的进程。
 
 3. 按机型配置 LocalService 通信协议。
@@ -88,10 +88,10 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
     | --- |-----------------| --- | --- |
     | Atlas 800I A2推理服务器 | RoCE            | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_rdma` |
     | Atlas 800I A3超节点服务器 | HCCS            | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_sdma` |
-    | Ascend 950PR&950DT系列产品 | Device UB       | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_urma` |
-    | Ascend 950PR&950DT系列产品 | 1825 网卡 / Host RoCE | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_rdma` |
-    | Ascend 950PR&950DT系列产品 | UB_RTP          | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_ub_rtp` |
-    | Ascend 950PR&950DT系列产品 | UBoE            | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_uboe` |
+    | Ascend 950PR&950DT系列产品（A5） | Device UB       | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_urma` |
+    | Ascend 950PR&950DT系列产品（A5） | 1825 网卡 / Host RoCE | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_rdma` |
+    | Ascend 950PR&950DT系列产品（A5） | UB_RTP          | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_ub_rtp` |
+    | Ascend 950PR&950DT系列产品（A5） | UBoE            | `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` | `device_uboe` |
 
     例如，Atlas 800I A2推理服务器的配置为：
 
@@ -99,16 +99,64 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
     ock.mmc.local_service.protocol = device_rdma
     ```
 
-    所有机型均由用户配置 `ock.mmc.local_service.protocol`。模板默认值为 `device_sdma`，仅作为默认配置，部署前必须按实际机型和组网确认；
+    在 A5 上选择 `local_service_mode = standalone` 后，`common.sh` 将两份模板复制到容器中，并将运行文件的协议和部署模式统一写为以下值。模板里这两个字段即使缺失或重复，生成的每份文件也各保留一条。worker 读取 `local_config_path` 指向的文件，独立 LocalService 读取同目录的 `mmc-local-standalone.conf`。
+
+    ```ini
+    ock.mmc.local_service.protocol = device_urma
+    ock.mmc.local_service.deployment_mode = standalone
+    ```
+
+    手工部署并绕过 `common.sh` 时，NodeManager 直接校验两份 conf。两份协议须一致。使用 `host_shm:device_urma` 时，两份均须填写 `deployment_mode=standalone`。历史 `device_urma` 配置可省略该字段。
+
+    worker 的 `dram.size` 必须为零，provider 必须为正值。标准部署使用随仓模板时 provider 默认是 `2GB`。可移除 `## A5 standalone provider DRAM default` 标记以固定容量配置。两份文件须指向同一组 MetaService 和 ConfigStore 地址。
+
+    A2 RoCE 使用 `device_rdma`，A3 HCCS 使用 `device_sdma`。A5 使用 `inprocess` 时按实际组网填写，Device UB 使用 `device_urma`。
 
 4. （可选）配置 LocalService 部署模式。
 
     根据硬件和隔离需求，选择 `inprocess` 或 `standalone` 模式：
 
     - `inprocess`：vLLM 进程内分配 DRAM，部署简单，资源占用少。
-    - `standalone`：独立 LocalService 进程，NodeManager 自动拉起并监控，内存隔离更好，LocalService 崩溃不影响 vLLM。
+    - `standalone`：NodeManager 拉起并监控独立的 LocalService 进程，缓存池的生命周期与 vLLM 引擎进程分开。
 
-    Atlas 800I A3超节点服务器使用 standalone。如需覆盖 Atlas 800I A2推理服务器与Ascend 950PR系列产品以外的默认值，在 `user_config.json` 中显式配置 `local_service_mode`。两种模式的差异和部署示例详见 [MemCache+vLLM+A3独立部署案例](https://gitcode.com/Ascend/memcache/wiki/MemCache+vLLM+A3独立部署案例.md)。
+    Atlas 800I A3超节点服务器的仓内典配使用 `standalone`。Ascend 950PR系列产品的 Device UB 环境如需独立 DRAM 池，在 `user_config.json` 中显式设置 `kv_cache_store_config.local_service_mode` 为 `standalone`。两种模式的差异和部署示例详见 [MemCache+vLLM+A3独立部署案例](https://gitcode.com/Ascend/memcache/wiki/MemCache+vLLM+A3独立部署案例.md)。
+
+    **A5 Device UB 独立 DRAM 池。** 每个 Kubernetes 引擎 Pod 运行一个 NodeManager。P/D 使用 vLLM 和 `AscendStoreConnector`，在 `kv_cache_store_config` 中设置 `mode=combined`、`backend=memcache`、`local_service_mode=standalone`。沿用 Device UB 典配的 `ASCEND_LOCAL_COMM_RES={"version":"1.3"}`。跨超节点 UBoE、UB_RTP 和 1825 RoCE 配置继续使用原有模式。
+
+    以 1P1D、两端各 TP4 为例，同机和跨机使用相同的配置。该拓扑用于共享池读写，保持 `motor_controller_config.fault_tolerance_config.enable_kv_migration` 关闭。
+
+    ```json
+    {
+      "kv_cache_store_config": {
+        "backend": "memcache",
+        "mode": "combined",
+        "local_service_mode": "standalone"
+      }
+    }
+    ```
+
+    两端的 `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf` 均使用 `ock.mmc.local_service.protocol = device_urma`、`ock.mmc.local_service.deployment_mode = standalone`、池化 HBM 为零、SSD 关闭。两个节点都要能访问同一组 MetaService 和 ConfigStore 数据网络地址。若修改监听端口，要同时核对两份 conf 中的 URL。worker 池化 DRAM 为 `0GB`。standalone 文件中的正 DRAM 容量是每个提供池段的 Pod 的总预算，例如 `2GB`。同机 1P1D 共提供一个 2 GiB 池段，P、D 的 TP rank 均可访问。跨机 1P1D 的两个节点各提供一个 2 GiB 池段。
+
+    要让 D 写入生成阶段的 KV，在 `motor_engine_decode_config.engine_config.kv_transfer_config` 的 `MultiConnector` 中，按下面的配置设置 `AscendStoreConnector` 子项。保留负责 P→D 实时传输的连接器以及现有端口设置。
+
+    ```json
+    {
+      "kv_connector": "AscendStoreConnector",
+      "kv_role": "kv_consumer",
+      "kv_connector_extra_config": {
+        "backend": "memcache",
+        "lookup_rpc_port": "1",
+        "use_layerwise": false,
+        "consumer_is_to_load": true,
+        "consumer_is_to_put": true,
+        "save_decode_cache": true
+      }
+    }
+    ```
+
+    A5 standalone 采用乐观冷启动。NodeManager 先向 Controller 注册。收到 `/node-manager/start` 后，两端先校验配置，再启动 vLLM。同机 P、D 把宿主机目录 `/run/mindie-motor/memcache` 读写挂载到容器的同一路径。同节点、同一池新建或重建 LocalService 时，优先选已在节点上登记的 P。多个 P 中只启动一个；没有 P 时由一个 D 提供池段。P 的 NodeManager 在配置就绪后登记，因此 D 先收到引擎启动命令也会让给已登记的 P。若 D 已经提供池段后 P 才加入，则 D 继续服务以保留已有 KV。等 D 的 LocalService 退出或故障重建时，优先由仍在的 P 创建新池段。两个节点各自使用本地目录。自定义部署须确保目录对 NodeManager 可写，所有同节点引擎 Pod 可见同一目录。从旧版本升级时，先停止旧 provider，再用新部署模板重建同节点的引擎 Pod。旧进程没有持有节点锁。接管会创建新的池段。模型加载可以与建池重叠。测试首次写入前，通过 MetaService 的 `/query_segment` 确认预期数量的池段已经注册，并核对每个池段的容量。
+
+    在目标 A5 镜像验收时，用至少两张 NPU 写入可识别的 KV 并记录对象标识、所属 rank、大小和内容摘要。只重启引擎，再次核对提供者 PID、rank 和同一对象的读回摘要。软件回归覆盖配置和进程生命周期，跨 NPU 读写需在现场验证。
 
 5. （可选）开启 KV events 广播。<a id="kv-events-affinity"></a>
 
@@ -215,7 +263,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 1. **检查配置加载日志**：在 Motor 启动日志中搜索 `"backend"` 相关输出，确认 backend 为 `"memcache"` 且配置项已正确加载。
 2. **检查 LocalService 状态**：
    - `inprocess` 模式：vLLM 启动日志中查看 DRAM 池分配信息。
-   - `standalone` 模式：在引擎 Pod 内执行 `ps -eo pid,etime,comm`。`MindIE-Motor::LocalService` 是独立进程，父进程是 NodeManager。NodeManager 日志中有 `Starting standalone LocalService`，随后有一次 `Start boostio success` 和 `bm register succeed`。每个引擎 Pod 只应出现一次成功的 boostio 初始化。
+   - `standalone` 模式：在引擎 Pod 内执行 `ps -eo pid,ppid,etime,args`。每个提供池段的 Pod 有一个由 NodeManager 拉起的独立 LocalService，日志中有 `Starting standalone LocalService`。同机 1P1D 的两个 Pod 合计一个独立进程，跨机 1P1D 则每台机器各一个。
 3. **验证 KV events 功能**（如已开启）：在 kv-conductor 日志中搜索 `"subscribe kv_events"` 或 `"kv_events"` 关键字，确认广播订阅成功。
 4. **验证 SSD 缓存**（如已启用）：
    1. 启动日志中搜索 `storage.enabled` 和 `InitUbsIo`。预期出现 `storage.enabled=true` 与 `InitUbsIo success`，且 `ubsio.disk.path` 没有 IO error。再确认没有 `No free standalone disk slot` 和 `Invalid value for ubsio.standalone.device_count`。Pod `Ready` 只说明容器探针通过，请求到来后 worker 仍可能因为 slot 失败退出。
@@ -225,7 +273,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 **预期输出**：
 
 - 日志中无 `"backend"` 配置加载错误或 `"memcache"` 初始化失败相关错误信息。
-- `standalone` 模式下，每个引擎 Pod 有且仅有一个 LocalService，并且各有一次 `Start boostio success`。
+- A5 同机 1P1D 冷启动时，先核对已登记的 P 提供池段、D 作为客户端。如果部署从仅有 D 扩容而来，先确认现有池段的持有者。分别验证该 Pod 内写入和另一 Pod 跨 Pod 写入。验证 D 写入时，开启上述连接器开关，并生成完整的新块。分别核对两端的 `ClientBatchPut` 成功记录和对应 key 的读回摘要。
 - KV events 开启后，kv-conductor 正常接收并处理事件，无订阅失败或连接断开日志。
 - SSD 启用后，新前缀使对应 loop 或 NVMe 的写扇区增加；DRAM 淘汰后复读使读扇区增加，且这次写扇区增量为 0。
 

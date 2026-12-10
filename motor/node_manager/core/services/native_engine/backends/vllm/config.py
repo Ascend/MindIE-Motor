@@ -148,6 +148,9 @@ class VLLMConfig:
                 f"{constants.UCM_CONNECTOR} must be connectors[1] (the store) of a "
                 "MultiConnector; put the transport connector first"
             )
+        # vLLM passes the outer engine_id explicitly when constructing each child.
+        for connector in connectors:
+            connector.pop(constants.ENGINE_ID, None)
         self._process_mooncake_connector(connectors[0], add_engine_id=False)
         self._process_store_connector(connectors[1])
 

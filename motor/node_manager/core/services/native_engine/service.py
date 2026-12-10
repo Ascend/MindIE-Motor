@@ -125,7 +125,7 @@ class NativeEngineService:
         self.backend = get_backend(self.engine_type)
         self.supervisor = ProcessSupervisor()
         # Serializes pull/stop so a completed stop() cannot be followed by a late monitor install.
-        self._pull_lock = threading.Lock()
+        self._pull_lock = threading.RLock()
         # Monitor slot only; worker.start()/stop() run outside this lock (may block).
         self._monitor_lock = threading.Lock()
         self._virtual_monitor: VirtualInferenceWorker | None = None
@@ -143,10 +143,10 @@ class NativeEngineService:
         master_dp_ip: str,
         d2d_peer_ips: list[str] | None = None,
         node_rank: int = 0,
-    ):
+    ) -> list[int]:
         """Launch native engine subprocesses for every endpoint on this node."""
         with self._pull_lock:
-            self._pull(pd_role_info, endpoints_info, instance_id, master_dp_ip, d2d_peer_ips, node_rank)
+            return self._pull(pd_role_info, endpoints_info, instance_id, master_dp_ip, d2d_peer_ips, node_rank)
 
     def _kv_event_config_overrides(self) -> dict:
         """Force the launched engine to bind the ports this NodeManager reports."""
@@ -170,7 +170,7 @@ class NativeEngineService:
         master_dp_ip: str,
         d2d_peer_ips: list[str] | None,
         node_rank: int,
-    ) -> None:
+    ) -> list[int]:
         started_endpoint_ids: list[int] = []
         desired_spec: VirtualInferenceSpec | None = None
         virtual_specs: dict[int, VirtualInferenceSpec] = {}
@@ -320,6 +320,16 @@ class NativeEngineService:
                         desired_spec = spec
 
         except Exception as e:
+            self.rollback_pull(started_endpoint_ids)
+            raise RuntimeError("Failed to pull engine: %s" % e) from e
+
+        self._virtual_specs = virtual_specs
+        self._reconcile_virtual_monitor(desired_spec)
+        return started_endpoint_ids
+
+    def rollback_pull(self, started_endpoint_ids: list[int]) -> None:
+        """Stop only the endpoints created by this start attempt."""
+        with self._pull_lock:
             rolled_back_endpoint_ids: list[int] = []
             for endpoint_id in reversed(started_endpoint_ids):
                 try:
@@ -329,10 +339,8 @@ class NativeEngineService:
                     logger.exception("Failed to stop engine endpoint %s during pull rollback", endpoint_id)
             # Keep the monitor when the target engine may still be alive (different launch spec, non-DP0 rollback).
             self._clear_virtual_monitor_if_target_stopped(rolled_back_endpoint_ids)
-            raise RuntimeError("Failed to pull engine: %s" % e) from e
-
-        self._virtual_specs = virtual_specs
-        self._reconcile_virtual_monitor(desired_spec)
+            for endpoint_id in rolled_back_endpoint_ids:
+                self._virtual_specs.pop(endpoint_id, None)
 
     def promote_virtual_inference_target(self, dp_master_rank: int) -> None:
         """Move virtual inference to the committed DP master, if it is local."""

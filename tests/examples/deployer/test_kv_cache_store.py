@@ -92,13 +92,17 @@ def test_gen_kv_store_env():
 
 
 @pytest.mark.parametrize("configured_url", [None, "http://external-meta:8080"])
-def test_memcache_drain_inventory_has_service_address_and_pod_uid(monkeypatch, configured_url):
-    monkeypatch.setattr(k8s_utils, "g_kv_store_service", "memcache")
+@pytest.mark.parametrize("migration_enabled", [False, True])
+@pytest.mark.parametrize("host", ["memcache", "2001:db8::9"])
+def test_a5_provider_gets_meta_address_independently_of_migration(monkeypatch, configured_url, migration_enabled, host):
+    monkeypatch.setattr(k8s_utils, "g_kv_store_service", host)
+    monkeypatch.setattr(k8s_utils, "g_mmc_migration_enabled", False)
     monkeypatch.setattr(k8s_utils, "g_mmc_drain_api_url", "")
     monkeypatch.setattr(k8s_utils, "g_kv_store_backend", "")
     monkeypatch.setattr(k8s_utils, "g_mmc_local_service_mode", "")
     config = {
-        C.MOTOR_CONTROLLER_CONFIG: {C.FAULT_TOLERANCE_CONFIG: {"enable_kv_migration": True}},
+        C.MOTOR_DEPLOY_CONFIG: {C.HARDWARE_TYPE: C.HARDWARE_TYPE_ASCEND950},
+        C.MOTOR_CONTROLLER_CONFIG: {C.FAULT_TOLERANCE_CONFIG: {"enable_kv_migration": migration_enabled}},
         C.KV_CACHE_STORE_CONFIG: {
             C.KV_STORE_BACKEND: C.MMC_STORE_BACKEND,
             C.MMC_LOCAL_SERVICE_CONFIG_KEY: "standalone",
@@ -108,5 +112,9 @@ def test_memcache_drain_inventory_has_service_address_and_pod_uid(monkeypatch, c
     normalize_kv_cache_store_config(config)
 
     env = {item[C.NAME]: item for item in k8s_utils.build_kv_store_env_items()}
-    assert env[C.ENV_MMC_DRAIN_API_URL][C.VALUE] == (configured_url or "http://memcache:50090")
-    assert env["POD_UID"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.uid"
+    expected_host = f"[{host}]" if ":" in host else host
+    assert env[C.ENV_MMC_DRAIN_API_URL][C.VALUE] == (configured_url or f"http://{expected_host}:50090")
+    if migration_enabled:
+        assert env["POD_UID"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.uid"
+    else:
+        assert {"POD_UID", C.ENV_MMC_ENABLE_KV_DRAIN_ON_SCALE_IN}.isdisjoint(env)

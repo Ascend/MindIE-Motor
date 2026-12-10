@@ -11,13 +11,16 @@
 import os
 import json
 import time
+from multiprocessing import get_context
+from threading import Event
+from types import SimpleNamespace
 import pytest
 from unittest.mock import patch, MagicMock, mock_open
 
 os.environ["USER_CONFIG_PATH"] = os.path.join(os.path.dirname(__file__), "..", "jsons", "user_config.json")
 
-from motor.node_manager.core.daemon import Daemon
-from motor.node_manager.core.services.registry import SERVICE_ENGINE
+from motor.node_manager.core.daemon import Daemon, KVStoreStartError
+from motor.node_manager.core.services.registry import SERVICE_ENGINE, SERVICE_KV_STORE, registry
 from motor.config.node_manager import NodeManagerConfig
 from motor.common.resources.endpoint import Endpoint
 from motor.common.resources.instance import PDRole, ParallelConfig
@@ -102,6 +105,89 @@ def daemon(config_data, request):
         with patch("motor.node_manager.core.services.native_engine.service.get_backend", return_value=backend):
             daemon_instance = Daemon(config)
             yield daemon_instance
+
+
+def test_failed_engine_launch_releases_service_reservation(daemon, endpoints, monkeypatch):
+    service = SimpleNamespace(prepare=MagicMock(), stop=MagicMock(), health_check=MagicMock())
+    monkeypatch.setitem(daemon._services, SERVICE_KV_STORE, service)
+    monkeypatch.setattr(registry, "get_preparable", lambda: [SimpleNamespace(name=SERVICE_KV_STORE)])
+    with patch.object(daemon._services[SERVICE_ENGINE], "pull", side_effect=RuntimeError("engine failed")):
+        with pytest.raises(RuntimeError, match="engine failed"):
+            daemon.pull_engine(PDRole.ROLE_U, endpoints, instance_id=1, master_dp_ip="127.0.0.1")
+    service.prepare.assert_called_once_with(endpoints_count=len(endpoints), role=PDRole.ROLE_U)
+    service.prepare.return_value.assert_called_once_with()
+
+
+def test_failed_provider_then_retry_preserves_daemon_monitors(daemon, endpoints, monkeypatch):
+    engine = daemon._services[SERVICE_ENGINE]
+    kv = MagicMock()
+    kv.pull.side_effect = [RuntimeError("LocalService exited"), None]
+    monkeypatch.setitem(daemon._services, SERVICE_KV_STORE, kv)
+    daemon.start_suicide_arbitration()
+    monitors = daemon._monitor_thread, daemon._suicide_thread
+    ft_started = Event()
+    with (
+        patch.object(engine.supervisor, "start", side_effect=[False, True, False, True]),
+        patch.object(engine.supervisor, "stop") as stop_endpoint,
+        patch.object(engine, "wait_ready", return_value=True) as wait_ready,
+        patch.object(daemon._engine_ft_manager, "start", side_effect=lambda *a, **kw: ft_started.set()) as start_ft,
+    ):
+        try:
+            args = PDRole.ROLE_P, endpoints[:2], 1, "127.0.0.1"
+            with pytest.raises(KVStoreStartError) as error:
+                daemon.pull_engine(*args, start_kv_store=True)
+            assert str(error.value.__cause__) == "LocalService exited"
+            stop_endpoint.assert_called_once_with(endpoints[1].id)
+            kv.stop.assert_called_once_with()
+            wait_ready.assert_not_called()
+            start_ft.assert_not_called()
+            daemon.pull_engine(*args, start_kv_store=True)
+            assert ft_started.wait(2)
+            start_ft.assert_called_once_with(endpoints[:2], instance_id=1)
+            assert monitors == (daemon._monitor_thread, daemon._suicide_thread)
+            assert all(thread.is_alive() for thread in monitors)
+            assert not daemon._monitor_stop.is_set()
+        finally:
+            daemon.stop()
+
+
+def _check_a5_registration(tmp_path):
+    from motor.node_manager import node_manager
+
+    config = NodeManagerConfig()
+    config.basic_config.hardware_type = "Ascend950"
+    config.basic_config.engine_type = "vllm"
+    config.kv_cache_store_config.enable = True
+    config.kv_cache_store_config.local_service_mode = "standalone"
+    config.kv_cache_store_config.local_config_path = str(tmp_path / "missing.conf")
+    with (
+        patch.object(Daemon, "_start_process_monitor"),
+        patch.object(Daemon, "start_suicide_arbitration"),
+        patch.object(node_manager, "NodeManagerAPI"),
+        patch.object(node_manager, "HeartbeatManager"),
+        patch.object(node_manager, "RegisterManager") as registration,
+        patch("subprocess.Popen") as spawn,
+    ):
+        app = node_manager.NodeManager(config)
+        app.init_modules()
+        registration.assert_called_once_with(config)
+        with pytest.raises(FileNotFoundError, match="worker config"):
+            app.daemon.pull_engine(PDRole.ROLE_U, [], instance_id=1, master_dp_ip="127.0.0.1")
+        spawn.assert_not_called()
+
+
+def test_a5_node_registration_precedes_provider_validation(tmp_path):
+    # A real engine Pod discovers just one KV backend in a fresh interpreter.
+    process = get_context("spawn").Process(target=_check_a5_registration, args=(tmp_path,))
+    process.start()
+    try:
+        process.join(timeout=20)
+        assert process.exitcode == 0
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join()
+        process.close()
 
 
 @pytest.fixture
@@ -516,8 +602,8 @@ def test_restart_engine_relaunches_engines_in_place(mock_popen, daemon, endpoint
     mock_process.poll.return_value = None
     mock_popen.return_value = mock_process
 
-    kv_service = MagicMock()
-    daemon._services["kv_store"] = kv_service
+    kv_service = SimpleNamespace(prepare=MagicMock(), stop=MagicMock(), health_check=MagicMock(return_value=[]))
+    daemon._services[SERVICE_KV_STORE] = kv_service
     daemon.pull_engine(PDRole.ROLE_P, endpoints, 1, "192.168.1.100")
     assert 12345 in daemon._services["engine"].pid_list()
 
@@ -525,9 +611,13 @@ def test_restart_engine_relaunches_engines_in_place(mock_popen, daemon, endpoint
     daemon._engine_ft_manager = engine_ft_manager
     engine_service = daemon._services["engine"]
     engine_service.wait_ready = MagicMock(return_value=True)
-    with _patch_restart_params(_restart_params()):
+    with (
+        _patch_restart_params(_restart_params()),
+        patch.object(registry, "get_preparable", return_value=[SimpleNamespace(name=SERVICE_KV_STORE)]),
+    ):
         daemon.restart_engine(1)
 
+    kv_service.prepare.return_value.assert_called_once_with()
     deadline = time.monotonic() + 1
     while not engine_ft_manager.resume.called and time.monotonic() < deadline:
         time.sleep(0.01)

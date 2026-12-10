@@ -245,6 +245,14 @@ apply_instance_port_env() {
 }
 
 sync_mmc_local_config() {
+    local a5_mode=""
+    if is_a5_hardware; then
+        # Match NodeManager's precedence: the JSON setting wins over the environment.
+        a5_mode=$(python3 -c 'import json, os, sys
+with open(sys.argv[1], encoding="utf-8") as cfg:
+    mode = json.load(cfg).get("kv_cache_store_config", {}).get("local_service_mode")
+print(mode or os.getenv("MMC_LOCAL_SERVICE_MODE") or "inprocess")' "$USER_CONFIG_PATH") || return 1
+    fi
     # ConfigMap files are symlinks; memcache rejects symlinks, so copy to real files.
     # Sync both templates unconditionally — the daemon selects the right path at runtime.
     _sync_one_mmc_conf() {
@@ -258,8 +266,8 @@ sync_mmc_local_config() {
         fi
 
         if [ ! -f "$_dst" ] || ! cmp -s "$_src" "$_dst"; then
-            cp -f "$_src" "$_dst"
-            chmod 640 "$_dst"
+            cp -f "$_src" "$_dst" || return 1
+            chmod 640 "$_dst" || return 1
         fi
 
         # Replace hardcoded DNS name with the actual K8s service FQDN
@@ -268,7 +276,11 @@ sync_mmc_local_config() {
             if [[ "$_host" == *:* && "$_host" != \[*\] ]]; then
                 _host="[$_host]"
             fi
-            sed -E -i.bak "s|tcp://[^[:space:]]+:([0-9]+)|tcp://${_host}:\1|g" "$_dst"
+            local _source_host='[^[:space:]]+'
+            if [ "$a5_mode" = "standalone" ]; then
+                _source_host='mindie-motor-kvs-master'
+            fi
+            sed -E -i.bak "s|tcp://${_source_host}:([0-9]+)|tcp://${_host}:\1|g" "$_dst" || return 1
             rm -f "${_dst}.bak"
         fi
 
@@ -279,25 +291,39 @@ sync_mmc_local_config() {
         # than broadcasting "<POD_IP>" as a bogus backend_id that silently
         # breaks IpOnly matching.
         local _backend_id="${POD_IP:-}"
-        sed -E -i.bak "s|^(ock\.mmc\.local_service\.backend_id)\s*=.*|\1 = ${_backend_id}|" "$_dst"
+        local _source_id='.*'
+        if [ "$a5_mode" = "standalone" ]; then
+            _source_id='[[:space:]]*<POD_IP>[[:space:]]*$'
+        fi
+        sed -E -i.bak "s|^(ock\.mmc\.local_service\.backend_id)\s*=${_source_id}|\1 = ${_backend_id}|" "$_dst" || return 1
         rm -f "${_dst}.bak"
 
-        # Inprocess template ships dram.size=0GB (standalone owns DRAM). On A5
-        # each vLLM worker is the LocalService, so a 0GB quota builds hbm{0},dram{0}
-        # and prefix blocks have nowhere to land. Override only the inprocess file.
-        if is_a5_hardware; then
-            if [ "$_template" = "local-inprocess" ]; then
+        if [ -n "$a5_mode" ]; then
+            if [ "$a5_mode" = "standalone" ]; then
+                # The vLLM client and independent provider use the same native profile.
+                # Remove old or duplicate definitions before writing the two settings.
+                sed -E -i.bak \
+                    -e '/^## A5 standalone provider DRAM default[[:space:]]*$/{n;s|^(ock\.mmc\.local_service\.dram\.size) = 0GB[[:space:]]*$|\1 = 2GB|;}' \
+                    -e '/^[[:space:]]*ock\.mmc\.local_service\.(protocol|deployment_mode)[[:space:]]*=/d' \
+                    "$_dst" || return 1
+                rm -f "${_dst}.bak"
+                printf '\n%s\n%s\n' 'ock.mmc.local_service.protocol = device_urma' \
+                    'ock.mmc.local_service.deployment_mode = standalone' >> "$_dst" || return 1
+                if ! grep -Eq '^[[:space:]]*ock\.mmc\.local_service\.hbm\.size[[:space:]]*=' "$_dst"; then
+                    printf '\n%s\n' 'ock.mmc.local_service.hbm.size = 0GB' >> "$_dst" || return 1
+                fi
+            elif [ "$_template" = "local-inprocess" ]; then
                 # 32GB/worker is counted against NPU free memory on A5 and leaves
                 # KV cache negative (weights ~33GiB, budget 0.9 * 84GiB).
                 local _dram="${MMC_A5_INPROCESS_DRAM_SIZE:-16GB}"
-                sed -E -i.bak "s|^(ock\\.mmc\\.local_service\\.dram\\.size)[[:space:]]*=[[:space:]]*0GB|\\1 = ${_dram}|" "$_dst"
+                sed -E -i.bak "s|^(ock\\.mmc\\.local_service\\.dram\\.size)[[:space:]]*=[[:space:]]*0GB|\\1 = ${_dram}|" "$_dst" || return 1
                 rm -f "${_dst}.bak"
             fi
         fi
     }
 
     _sync_one_mmc_conf "local-inprocess" || return
-    _sync_one_mmc_conf "local-standalone"
+    _sync_one_mmc_conf "local-standalone" || { [ "$a5_mode" != "standalone" ] || return 1; }
 
     # Default path for vLLM workers; standalone LS overrides at runtime.
     export MMC_LOCAL_CONFIG_PATH="$CONFIG_PATH/mmc-local-inprocess.conf"

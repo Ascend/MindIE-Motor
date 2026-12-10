@@ -140,7 +140,7 @@ case "${KV_STORE_BACKEND:-}" in
         if [ "${KV_STORE_EXTERNAL:-0}" != "1" ]; then
             export KVS_MASTER_SERVICE="$POD_IP"
         fi
-        sync_mmc_local_config
+        sync_mmc_local_config || exit 1
         rewrite_planned_mmc_ports "$CONFIG_PATH/mmc-local-inprocess.conf"
         rewrite_planned_mmc_ports "$CONFIG_PATH/mmc-local-standalone.conf"
         set_kv_store_env

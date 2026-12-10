@@ -198,11 +198,20 @@ def normalize_kv_cache_store_config(user_config):
     if not isinstance(migration_enabled, bool):
         raise ValueError("enable_kv_migration must be a boolean")  # noqa: TRY004
     k8s_utils.g_mmc_drain_api_url = ""
-    if migration_enabled:
+    k8s_utils.g_mmc_migration_enabled = migration_enabled
+    hardware = (user_config.get(C.MOTOR_DEPLOY_CONFIG) or {}).get(C.HARDWARE_TYPE)
+    a5_provider = (
+        hardware in C.HARDWARE_TYPE_A5
+        and k8s_utils.g_kv_store_backend == C.MMC_STORE_BACKEND
+        and k8s_utils.g_mmc_local_service_mode == "standalone"
+    )
+    if migration_enabled or a5_provider:
+        # Also expose the MetaService HTTP endpoint for inspecting A5 provider capacity.
+        host = k8s_utils.g_kv_store_service
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
         configured_drain_api_url = kv_config.get(C.MMC_DRAIN_API_URL_KEY)
-        k8s_utils.g_mmc_drain_api_url = str(
-            configured_drain_api_url or f"http://{k8s_utils.g_kv_store_service}:{k8s_utils.g_mmc_metrics_port}"
-        )
+        k8s_utils.g_mmc_drain_api_url = str(configured_drain_api_url or f"http://{host}:{k8s_utils.g_mmc_metrics_port}")
     k8s_utils.g_mmc_enable_scale_in_drain = (
         migration_enabled and kv_config.get(C.MMC_ENABLE_KV_DRAIN_ON_SCALE_IN) is True
     )

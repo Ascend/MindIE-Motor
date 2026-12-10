@@ -28,6 +28,7 @@ from motor.node_manager.api_server.node_manager_api import (
     app,
     create_app,
 )
+from motor.node_manager.core.daemon import KVStoreStartError
 
 # pylint: disable=redefined-outer-name
 
@@ -224,6 +225,28 @@ def route_mocks():
         patch("motor.node_manager.api_server.node_manager_api.Daemon") as mock_daemon_cls,
     ):
         yield mock_hb_cls, mock_daemon_cls
+
+
+@pytest.mark.parametrize("provider_exits", [False, True])
+def test_cold_start_starts_heartbeat_only_after_provider_launch(client, route_mocks, provider_exits):
+    heartbeat, daemon_cls = route_mocks
+    daemon = daemon_cls.return_value
+    if provider_exits:
+        daemon.pull_engine.side_effect = KVStoreStartError("LocalService exited")
+    payload = {"job_name": "vllm", "role": "both", "instance_id": 1, "endpoints": [], "master_dp_ip": "127.0.0.1"}
+    with (
+        patch("motor.node_manager.api_server.node_manager_api.RegisterManager"),
+        patch("motor.node_manager.api_server.node_manager_api.is_restored_from_host_side_snapshot", return_value=False),
+    ):
+        result = client.post("/node-manager/start", json=payload)
+    daemon.pull_engine.assert_called_once_with(ANY, [], 1, "127.0.0.1", ANY, 0, start_kv_store=True)
+    daemon.stop.assert_not_called()
+    if provider_exits:
+        assert result.status_code == 500
+        heartbeat.return_value.start.assert_not_called()
+    else:
+        assert result.status_code == 200
+        heartbeat.return_value.start.assert_called_once()
 
 
 @pytest.mark.parametrize(

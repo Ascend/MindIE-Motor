@@ -234,11 +234,11 @@ Lifecycle:
 
 ```
 
-`EngineManager` and `HeartbeatManager` are initialized only when the active service registry
+`RegisterManager` and `HeartbeatManager` are initialized only when the active service registry
 contains an engine. A KV-only pod (`kv_cache_store_config.mode="separated"`) starts the KV service
 and NodeManager API without native engine registration or endpoint heartbeats.
 
-`EngineManager` registers the pod with Controller in a background loop. It waits for the API-ready
+`RegisterManager` registers the pod with Controller in a background loop. It waits for the API-ready
 event, posts `/controller/register`, and retries indefinitely with exponential backoff starting at
 2 seconds and capped at 32 seconds. Registration failure does not terminate NodeManager; normal
 shutdown and heartbeat-triggered recovery remain controlled by the application lifecycle.
@@ -593,3 +593,17 @@ Important test areas:
 - `tests/node_manager/core/services/native_engine/virtual_inference/test_worker.py`: warmup, loop intervals, capacity-aware failure threshold, abnormal flag, idempotent start and thread/client cleanup.
 - `tests/node_manager/core/services/native_engine/virtual_inference/test_capabilities.py`: `should_enable_vllm_virtual_inference` gates (config / DP0 / headless / threshold).
 - `tests/common/utils/test_ai_cube.py`: npu-smi watch support detection and usage parsing.
+
+## A5 Device UB 独立 DRAM 池
+
+显式 A5 standalone 支持 combined、vLLM 和每个引擎 Pod 一个 NodeManager。冷启动时，NodeManager 先向 Controller 注册。收到 `/node-manager/start` 后，`Daemon.pull_engine()` 调用 `LocalService.prepare()` 校验 Device UB 环境、两份 conf 和 Pod 的 DRAM 预算，随后用客户端 inprocess conf 启动引擎。两份 conf 的协议必须一致。使用 `host_shm:device_urma` 时，两份都须显式配置 `deployment_mode=standalone`。旧 `device_urma` 配置可省略该字段。
+
+A5 standalone 按计算节点管理 LocalService。同机引擎 Pod 共享宿主机目录 `/run/mindie-motor/memcache`。在 P/D 部署中，P 的 NodeManager 初始化时按命名空间及池的两组端点持有节点上的共享登记锁，启动前会再次校验并登记。同节点新建 provider 时优先选择已登记的 P；只有没有同池 P 时，D 才能取得独占 provider 锁。已有 D provider 继续持有池段，直到正常退出或重建；下一代重新选主。多个同角色 Pod 仍由节点锁选出一个，跨机各自选主。启动定向 KV 迁移要求本 Pod 持有本地 provider 的 PID 和 rank，无法取得节点锁时在引擎启动前报错。模型加载与建池可以重叠。仅重启引擎时，存活的独立进程继续持有缓存池。
+
+A5 的 `LocalService.pull()` 在同一 NodeManager 内串行检查和启动子进程。子进程创建失败或立即退出时，启动请求走失败清理路径。子进程存活时，启动请求无需等待身份文件或 MetaService 的 DRAM 容量。停止等待超过 5 秒时，NodeManager 保留子进程记录、迁移身份目录和节点锁，后台回收完成后才允许重新启动。A5 worker 的 `init(0)` 返回非零时，记录状态码并退出。主动停止时撤销 P 的候选登记。健康检查发现 A5 子进程退出时记录 PID 和退出码。
+
+冷启动时若 KV 服务启动失败，Daemon 回滚本次新拉起的引擎端点，保留进程监控和自杀仲裁。Controller 重试成功后，引擎就绪会启动 FT 上报。A5 持池 P 关闭自愈时，健康检查确认子进程退出后会释放 provider 锁和 P 登记锁；同池没有其他 P 登记时，待命的 D 可在健康检查中接管。
+
+A3 standalone 延续原有启停行为。开启 KV 迁移时，启动仍使用迁移提交锁，在锁内复查进程，并由 worker 检查 `init(0)` 返回码后写入 PID 和存储 rank。关闭迁移时，worker 沿用原生初始化后的等待行为。停止等待超过 5 秒时，A3 清理本地记录和身份目录，后续启动可以继续。
+
+启用定向迁移时，worker 将 PID 和原生存储 rank 原子写入身份文件。NodeManager 读取后复核进程和身份目录，读取期间发生进程替换时终止本次源端识别。

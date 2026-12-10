@@ -28,7 +28,7 @@ fi
 # set up kv store backend
 case "${KV_STORE_BACKEND:-}" in
     mooncake) gen_kv_store_config ;;
-    memcache) sync_mmc_local_config ;;
+    memcache) sync_mmc_local_config || exit 1 ;;
 esac
 
 set_cann_env

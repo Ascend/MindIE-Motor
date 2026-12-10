@@ -170,6 +170,9 @@ def _hardware(
         deploy,
         host_nic_overlay=env_requests_a5_host_nic_overlay(env),
         ubg_host_network=env_requests_a5_ubg_host_network(env),
+        user_config=config,
+        role=plan['name'],
+        env_config=env,
     )
     apply_a5_workload(template, deploy)
 

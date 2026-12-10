@@ -53,8 +53,11 @@
 |------|------|------|------|--------|
 | 2026-12-08 | testing | 固定延时导致 Agent Hint 驱逐单测偶发失败 | [agent-hint-idle-evict-timing.md](testing/agent-hint-idle-evict-timing.md) | Agent Hint, asyncio.Event, idle evict, fixed sleep |
 | 2026-12-07 | common | Mooncake V2 逐层传输被误判为 Handoff | [mooncake-v2-layerwise-dispatch.md](common/mooncake-v2-layerwise-dispatch.md) | MooncakeConnectorV2, use_layerwise, TRIGGER |
+| 2026-12-07 | node_manager | A5 standalone 拒绝共享池的双协议配置 | [a5-standalone-mixed-transport.md](node_manager/a5-standalone-mixed-transport.md) | A5, MemCache, Device UB, host_shm, 准入 |
+| 2026-11-28 | node_manager | 旧配置中的子连接器编号导致 vLLM 冷启动失败 | [multi-connector-child-engine-id.md](node_manager/multi-connector-child-engine-id.md) | MultiConnector, engine_id, vLLM, 旧配置 |
 | 2026-11-28 | kv_conductor | ANSI 转义字节混入 conductor 日志导致采集文件不可读 | [log-ansi-escape-encoding.md](kv_conductor/log-ansi-escape-encoding.md) | tracing-subscriber, ANSI, UTF-8, show_log, 日志乱码 |
 | 2026-11-25 | deployer | TUI 内部署触发 NodePort 冲突时按键无响应、界面卡死 | [tui-nodeport-prompt-raw-mode.md](deployer/tui-nodeport-prompt-raw-mode.md) | TUI, NodePort, input(), raw mode, setraw, 卡死 |
+| 2026-11-24 | node_manager | Memcache 初始化失败后 worker 仍存活 | [memcache-init-status.md](node_manager/memcache-init-status.md) | Memcache, init, LocalService, readiness |
 | 2026-11-21 | node_manager | Ascend 950 Docker 容器的逻辑卡和物理归属不一致 | [a5-docker-logical-device-ids.md](node_manager/a5-docker-logical-device-ids.md) | Ascend 950, Docker, ACL 107001, ASCEND_RT_VISIBLE_DEVICES, device_offset |
 | 2026-11-20 | controller | 重调度后 rank 正确但 master_dp_ip 指向 rank 1 | [dp-master-rank-order.md](controller/dp-master-rank-order.md) | DP master, master_dp_ip, node_rank, reschedule |
 | 2026-11-19 | controller | Pod 故障重建后 DP rank 从 0/1 漂移到 1/2 | [endpoint-rank-shift-after-pod-recreate.md](controller/endpoint-rank-shift-after-pod-recreate.md) | DP rank, endpoint id, register, pod recreate, rank slot |

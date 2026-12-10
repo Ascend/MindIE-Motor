@@ -33,6 +33,7 @@ from lib.docker_utils import (
 )
 from lib.in_place_run import run_in_place
 from lib.container_ipc import host_ipc_enabled
+from lib.runtime_env import needs_memcache_provider_lock
 from lib.log_mount import common_log_root, DEFAULT_LOG_ROOT
 from lib.docker_commands import emit as emit_commands
 from lib.port_conflict import offer_engine_port_remap
@@ -888,6 +889,7 @@ _AUTO_CREATE_HOST_BIND_PATHS = frozenset(
         "/root/ascend/log",
         "/root/.cache",
         "/var/coredump",
+        C.A5_MEMCACHE_PROVIDER_DIR,
         "/var/log",
     }
 )
@@ -1567,15 +1569,20 @@ def _run_enter(args, deployer_dir: str, *, start_service: bool = False) -> int:
             user_config_path, env_config_path = resolve_config_paths(
                 args.config_dir, args.user_config_path, args.env_config_path
             )
-            ipc_host = host_ipc_enabled(read_json(env_config_path))
+            env_config = read_json(env_config_path)
+            user_config = read_json(user_config_path)
+            role = getattr(args, "role", None)
+            ipc_host = host_ipc_enabled(env_config)
             D.validate_attached_npu_count(
-                read_json(user_config_path),
-                getattr(args, "role", None),
+                user_config,
+                role,
                 devices_arg=devices_arg,
                 hardware_type=hardware_type,
                 template_fallback=True,
             )
             if hardware_type in C.HARDWARE_TYPE_A5:
+                if needs_memcache_provider_lock(user_config, env_config, D.engine_role_of(role)):
+                    command = insert_create_binds(command, [C.A5_MEMCACHE_PROVIDER_DIR])
                 _require_a5_host_devices(command)
                 physical_ids = sorted(
                     card
