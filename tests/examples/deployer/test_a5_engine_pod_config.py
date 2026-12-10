@@ -102,6 +102,11 @@ def test_apply_a5_engine_pod_config_default_path_no_host_network():
     assert not any(item.get(C.NAME) == "HCCL_IF_IP" for item in container[C.ENV])
     mounted = {m[C.NAME] for m in container[C.VOLUME_MOUNTS]}
     assert "hixlep" in mounted
+    path = "/run/mindie-motor/memcache"
+    assert "memcache-provider" not in mounted
+    assert all(v.get(C.HOST_PATH, {}).get(C.PATH) != path for v in pod_spec[C.VOLUMES])
+    for template in (C.ENTER_DOCKER_RUN_A5, C.ENTER_DOCKER_RUN_A5_POD16):
+        assert f"-v {path}:{path}" not in template
     assert "hccl-rootinfo" in mounted
     assert "npu-smi-bin" not in mounted
 

@@ -755,6 +755,52 @@ def test_generate_yaml_infer_service_set_configures_union_for_hybrid(tmp_path, m
     assert_engine_ft_labels(union_role[C.SPEC][C.TEMPLATE][C.METADATA][C.LABELS], True)
 
 
+@pytest.mark.parametrize(
+    ("hardware", "kv", "expected_roles"),
+    [
+        ("Ascend950", {"backend": "memcache", "local_service_mode": "standalone"}, {"prefill", "decode"}),
+        ("Ascend950-Pod16", {"backend": "memcache"}, {"decode"}),
+        ("Ascend950", {"backend": "memcache", "local_service_mode": "inprocess"}, set()),
+        ("Ascend950", {"backend": "mooncake", "local_service_mode": "standalone"}, set()),
+        ("Ascend950", {"mode": "separated", "backend": "memcache", "local_service_mode": "standalone"}, set()),
+        ("Ascend950", {}, set()),
+        ("800I_A3", {"backend": "memcache", "local_service_mode": "standalone"}, set()),
+        ("800I_A2", {"backend": "memcache", "local_service_mode": "standalone"}, set()),
+    ],
+)
+def test_provider_lock_in_generated_engine_pods(tmp_path, monkeypatch, hardware, kv, expected_roles):
+    config = make_pd_separation_user_config()
+    config[C.MOTOR_DEPLOY_CONFIG][C.HARDWARE_TYPE] = hardware
+    config[C.KV_CACHE_STORE_CONFIG] = kv
+    monkeypatch.setattr(k8s_utils, "g_generate_yaml_list", [])
+    monkeypatch.setattr(k8s_utils, "g_engine_env_config", {})
+    monkeypatch.setattr(k8s_utils, "g_host_ipc_enabled", False)
+    env_path = tmp_path / "env.json"
+    env_path.write_text(json.dumps({"motor_engine_decode_env": {"MMC_LOCAL_SERVICE_MODE": "standalone"}}))
+    deploy_module.update_host_ipc_from_env(str(env_path))
+    paths = make_deploy_paths(tmp_path)
+    generate_yaml_engine(paths["engine_input_yaml"], paths["engine_output_yaml"], config)
+    engine_pods = [load_yaml(path, True)[C.SPEC][C.TEMPLATE][C.SPEC] for path in k8s_utils.g_generate_yaml_list]
+    generate_yaml_infer_service_set(paths["infer_service_input_yaml"], paths["infer_service_output_yaml"], config)
+    infer = _find_infer_service_set_doc(load_yaml(paths["infer_service_output_yaml"], False))
+    infer_pods = [get_infer_role(infer, role)[C.SPEC][C.TEMPLATE][C.SPEC] for role in ("prefill", "decode")]
+    path = "/run/mindie-motor/memcache"
+    for pods in (engine_pods, infer_pods):
+        assert len(pods) == 2
+        for pod in pods:
+            container = pod[C.CONTAINERS][0]
+            role = next(item[C.VALUE] for item in container[C.ENV] if item[C.NAME] == C.ENV_ROLE)
+            volumes = [v for v in pod[C.VOLUMES] if v.get(C.HOST_PATH, {}).get(C.PATH) == path]
+            mounts = [m for m in container[C.VOLUME_MOUNTS] if m[C.MOUNT_PATH] == path]
+            if role in expected_roles:
+                assert volumes == [
+                    {C.NAME: "memcache-provider", C.HOST_PATH: {C.PATH: path, "type": "DirectoryOrCreate"}}
+                ]
+                assert mounts == [{C.NAME: "memcache-provider", C.MOUNT_PATH: path}]
+            else:
+                assert not volumes and not mounts
+
+
 def test_generate_yaml_infer_service_set_zeros_union_for_pd_separation(tmp_path, monkeypatch):
     user_config = make_pd_separation_user_config()
     enable_dp_scale_down(user_config, C.MOTOR_ENGINE_PREFILL_CONFIG)

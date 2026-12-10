@@ -28,6 +28,7 @@ from lib.utils import (
     read_json,
 )
 from lib.container_ipc import apply_k8s_host_ipc, host_ipc_enabled
+from lib.runtime_env import needs_memcache_provider_lock
 from lib.generator import k8s_utils
 from lib.generator.k8s_utils import set_engine_base_name, modify_sp_block_num, apply_additional_labels_annotations
 from lib.generator.storage import apply_storage_volumes, apply_dshm_size
@@ -52,13 +53,15 @@ def _apply_a5_schedule_policy_annotation(template_metadata, hardware_type):
     )
 
 
-def _append_a5_host_path_volumes(pod_spec, container, *, host_nic_overlay=None, auto_gen_hccl_root_info=False):
-    """Mount A5 base hostPaths; optionally append host-nic extras when overlay is on."""
+def _append_a5_host_path_volumes(pod_spec, container, *, host_nic_overlay, auto_gen_hccl_root_info, provider_lock):
+    """Mount the host paths required by this A5 engine."""
     existing_volume_names = {volume[C.NAME] for volume in pod_spec.get(C.VOLUMES, []) if C.NAME in volume}
     existing_mount_names = {mount[C.NAME] for mount in container.get(C.VOLUME_MOUNTS, []) if C.NAME in mount}
-    if host_nic_overlay is None:
-        host_nic_overlay = k8s_utils.g_a5_host_nic_overlay
     volume_defs = list(C.A5_HOST_PATH_VOLUMES)
+    if provider_lock:
+        volume_defs.append(
+            {C.NAME: "memcache-provider", C.PATH: C.A5_MEMCACHE_PROVIDER_DIR, "type": "DirectoryOrCreate"}
+        )
     # Opt-in only: UBOE/UBG (AGRC protocol_desc). roce:device does not opt in.
     # UBOE/UB must not mount hixlep; that path builds endpoints for the wrong cards.
     if host_nic_overlay:
@@ -83,9 +86,10 @@ def _append_a5_host_path_volumes(pod_spec, container, *, host_nic_overlay=None, 
 
 
 def update_host_ipc_from_env(env_config_path: str | None) -> None:
-    """Reset the IPC mode for each deployment, including dry-run and scaling."""
+    """Refresh engine mount and IPC settings for each deployment or scaling operation."""
     k8s_utils.g_host_ipc_enabled = False
     env_config = read_json(env_config_path) if env_config_path else {}
+    k8s_utils.g_engine_env_config = env_config
     k8s_utils.g_host_ipc_enabled = host_ipc_enabled(env_config)
 
 
@@ -118,7 +122,17 @@ def apply_a5_dns_config(pod_spec, deploy_config):
     )
 
 
-def apply_a5_engine_pod_config(pod_spec, container, deploy_config, *, host_nic_overlay=None, ubg_host_network=None):
+def apply_a5_engine_pod_config(
+    pod_spec,
+    container,
+    deploy_config,
+    *,
+    host_nic_overlay=None,
+    ubg_host_network=None,
+    user_config=None,
+    role=None,
+    env_config=None,
+):
     """Apply A5-specific pod network and hostPath settings to engine pods.
 
     Main path (default): base hostPath + dns ndots only — same as before.
@@ -139,7 +153,16 @@ def apply_a5_engine_pod_config(pod_spec, container, deploy_config, *, host_nic_o
         if not isinstance(auto_gen_hccl_root_info, bool):
             raise ValueError("motor_deploy_config.auto_gen_hccl_root_info must be a boolean")
         _append_a5_host_path_volumes(
-            pod_spec, container, host_nic_overlay=host_nic_overlay, auto_gen_hccl_root_info=auto_gen_hccl_root_info
+            pod_spec,
+            container,
+            host_nic_overlay=host_nic_overlay,
+            auto_gen_hccl_root_info=auto_gen_hccl_root_info,
+            provider_lock=needs_memcache_provider_lock(
+                user_config or {},
+                k8s_utils.g_engine_env_config if env_config is None else env_config,
+                role,
+                container_env=container.get(C.ENV, ()),
+            ),
         )
         if host_nic_overlay:
             # Required for Ascend950 TsdOpen/set_device (same as verified Docker --privileged).
@@ -480,7 +503,8 @@ def modify_engine_yaml(deployment_data, user_config, index, node_type):
     container[C.IMAGE] = resolve_workload_image(user_config, user_config.get(get_config_key(node_type), {}))
     job_name = f"{deploy_config[C.CONFIG_JOB_ID]}-{node_type}{index}-{generate_unique_id()}"
     set_engine_metadata(deployment_data, deploy_config, index, node_type, job_name)
-    apply_engine_ft_labels(deployment_data, user_config, _node_type_to_role(node_type))
+    role = _node_type_to_role(node_type)
+    apply_engine_ft_labels(deployment_data, user_config, role)
     container[C.NAME] = k8s_utils.g_engine_base_name
     if C.ENV not in container:
         container[C.ENV] = []
@@ -494,7 +518,7 @@ def modify_engine_yaml(deployment_data, user_config, index, node_type):
     apply_storage_volumes(engine_pod_spec, container, user_config)
     apply_dshm_size(engine_pod_spec, user_config)
     apply_k8s_host_ipc(engine_pod_spec, k8s_utils.g_host_ipc_enabled)
-    apply_a5_engine_pod_config(engine_pod_spec, container, deploy_config)
+    apply_a5_engine_pod_config(engine_pod_spec, container, deploy_config, user_config=user_config, role=role)
     apply_a5_workload(deployment_data, deploy_config)
     modify_log_mount(deployment_data, user_config, deployment_data[C.METADATA][C.NAME])
     apply_additional_labels_annotations(deployment_data, user_config.get(get_config_key(node_type), {}))

@@ -297,6 +297,36 @@ def test_vllm_multi_connector_and_d2d_cli_contract():
     assert cli_args[cli_args.index("--load-format") + 1] == "netloader"
 
 
+@pytest.mark.parametrize("role", ["prefill", "decode"])
+@pytest.mark.parametrize("legacy_indices", [(0,), (1,), (0, 1)], ids=["transport", "store", "both"])
+def test_vllm_multi_connector_emits_engine_id_only_on_parent(role: str, legacy_indices: tuple[int, ...]) -> None:
+    children = [
+        {"kv_connector": "MooncakeConnectorV1"},
+        {"kv_connector": "AscendStoreConnector", "kv_connector_extra_config": {}},
+    ]
+    for index in legacy_indices:
+        children[index]["engine_id"] = "7" if index == 0 else "old-store"
+    endpoint = _endpoint_config(
+        engine_type="vllm",
+        role=role,
+        engine_config={
+            "kv_transfer_config": {
+                "kv_connector": "MultiConnector",
+                "engine_id": "old-parent",
+                "kv_connector_extra_config": {"connectors": children},
+            }
+        },
+    )
+    endpoint.instance_id = 7
+    config = VLLMConfig(endpoint_config=endpoint)
+    config.initialize()
+    args = config.get_cli_args()
+    rendered = json.loads(args[args.index("--kv-transfer-config") + 1])
+
+    assert rendered["engine_id"] == "7"
+    assert all("engine_id" not in child for child in rendered["kv_connector_extra_config"]["connectors"])
+
+
 def test_vllm_builder_output_is_stable_across_repeated_initialization():
     endpoint = _endpoint_config(
         engine_type="vllm",

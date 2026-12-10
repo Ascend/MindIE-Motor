@@ -10,6 +10,7 @@
 
 """Protocol contracts between the Daemon and its managed services."""
 
+from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
 
@@ -44,10 +45,12 @@ class DaemonService(Protocol):
 class PreparableService(DaemonService, Protocol):
     """A service that needs pre-flight preparation before the engine starts."""
 
-    def prepare(self, **kwargs) -> None:
+    def prepare(self, **kwargs) -> Callable[[], None] | None:
         """Run before ``NativeEngineService.pull()``.
 
         *kwargs* include ``endpoints_count`` (int) so the service can
-        divide per-node DRAM across DP ranks.
+        divide per-node DRAM across DP ranks, and the Controller-assigned
+        instance ``role`` for this launch. Return an optional rollback
+        callback for resources newly acquired by this prepare call.
         """
         ...

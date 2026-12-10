@@ -290,16 +290,28 @@ def test_auto_conductor_sidecar_preserves_probe_sources_and_direct_defaults(tmp_
 
 
 @pytest.mark.parametrize(
-    ("hardware_type", "protocol", "devices"),
+    ("hardware_type", "protocol", "devices", "role", "kv_config", "provider_lock"),
     [
-        ("Ascend950", "uboe:device", "2,7"),
-        ("Ascend950", "ub_ctp:device", "2,7"),
-        ("Ascend950", "roce:device", "2,7"),
-        ("Ascend950-Pod16", "ub_rtp:device", "8,15"),
+        ("Ascend950", "uboe:device", "2,7", "prefill", {"local_service_mode": "standalone"}, True),
+        ("Ascend950", "ub_ctp:device", "2,7", "prefill", {"local_service_mode": "inprocess"}, False),
+        (
+            "Ascend950",
+            "roce:device",
+            "2,7",
+            "decode",
+            {"backend": "mooncake", "local_service_mode": "standalone"},
+            False,
+        ),
+        ("Ascend950-Pod16", "ub_rtp:device", "8,15", "decode", {"local_service_mode": "standalone"}, True),
+        ("Ascend950-Pod16", "ub_rtp:device", "8,15", "decode", {}, False),
     ],
 )
 @pytest.mark.parametrize("start_service", [False, True])
-def test_a5_docker_create_maps_only_selected_npus(tmp_path, hardware_type, protocol, devices, start_service):
+def test_a5_docker_create_maps_only_selected_npus(
+    tmp_path, hardware_type, protocol, devices, role, kv_config, provider_lock, start_service
+):
+    user_path = tmp_path / "user.json"
+    user_path.write_text(json.dumps({C.KV_CACHE_STORE_CONFIG: kv_config}), encoding="utf-8")
     env_path = tmp_path / "env.json"
     env_path.write_text(
         json.dumps(
@@ -311,16 +323,14 @@ def test_a5_docker_create_maps_only_selected_npus(tmp_path, hardware_type, proto
         ),
         encoding="utf-8",
     )
-    args = SimpleNamespace(
-        config_dir=None, user_config_path=None, env_config_path=None, role="prefill", devices=devices
-    )
+    args = SimpleNamespace(config_dir=None, user_config_path=None, env_config_path=None, role=role, devices=devices)
     with (
         patch.object(
             docker_deploy,
             "resolve_enter_env",
             return_value={"NAME": "motor-a5", "IMAGE": "img", "EXAMPLES": str(tmp_path), "WEIGHT": ""},
         ),
-        patch.object(docker_deploy, "resolve_config_paths", return_value=(str(env_path), str(env_path))),
+        patch.object(docker_deploy, "resolve_config_paths", return_value=(str(user_path), str(env_path))),
         patch.object(docker_deploy, "_validate_host_create"),
         patch.object(docker_deploy, "_validate_one_click_identity"),
         patch.object(D, "require_pod_ip_and_nic"),
@@ -339,6 +349,8 @@ def test_a5_docker_create_maps_only_selected_npus(tmp_path, hardware_type, proto
 
     validate_devices.assert_called_once()
     command = execute.call_args.args[1][2]
+    path = "/run/mindie-motor/memcache"
+    assert command.count(f"-v {path}:{path}") == int(provider_lock)
     assert "--privileged" not in command
     assert "--net=host" in command
     assert "--device /dev/ummu" in command

@@ -37,6 +37,7 @@ POD_RESCHEDULING_LABEL = "pod-rescheduling"
 POD_RESCHEDULING_ON = "on"
 HUAWEI_SCHEDULE_POLICY_ANNOTATION = "huawei.com/schedule_policy"
 A5_SCHEDULE_POLICY = "chip8-node8"
+A5_MEMCACHE_PROVIDER_DIR = "/run/mindie-motor/memcache"
 # Align with ENTER_DOCKER_RUN_A5 host mounts (engine template already has driver / hccn.conf).
 A5_HOST_PATH_VOLUMES = [
     {"name": "hixlep", "path": "/etc/hixlep"},

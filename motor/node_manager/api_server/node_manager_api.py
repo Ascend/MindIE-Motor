@@ -30,7 +30,12 @@ from motor.node_manager.core.heartbeat_manager import HeartbeatManager
 from motor.common.logger import ApiAccessFilter, get_logger
 from motor.common.resources.http_msg_spec import StartCmdMsg
 from motor.node_manager.core.register_manager import RegisterManager
-from motor.node_manager.core.daemon import Daemon, EngineRestartInProgressError, EngineRestartParamError
+from motor.node_manager.core.daemon import (
+    Daemon,
+    EngineRestartInProgressError,
+    EngineRestartParamError,
+    KVStoreStartError,
+)
 from motor.node_manager.core.api_ready_event import clear_api_ready, mark_api_ready, wait_until_api_ready
 from motor.common.resources.instance import PDRole
 from motor.common.utils.snapshot_utils import is_restored_from_host_side_snapshot
@@ -322,22 +327,18 @@ async def start_instance(request: Request):
                 start_msg.master_dp_ip,
                 register_manager.d2d_peer_ips,
                 start_msg.node_rank,
+                start_kv_store=True,
             )
+        except KVStoreStartError as ls_err:
+            logger.exception("Failed to start KV store service")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to start KV store service"
+            ) from ls_err
         except Exception as pull_err:
             logger.error("Failed to pull engine: %s", pull_err)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to start native engine"
             ) from pull_err
-
-        # Start KV store service (if backend is configured)
-        try:
-            await asyncio.to_thread(daemon.pull_kv_store)
-        except Exception as ls_err:
-            logger.error("Failed to start KV store service, cleaning up engines: %s", ls_err)
-            await asyncio.to_thread(daemon.stop)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to start KV store service"
-            ) from ls_err
 
         HeartbeatManager().update_endpoint(start_msg)
         # Gate the engine-status probing on the Daemon's engine-ready handoff

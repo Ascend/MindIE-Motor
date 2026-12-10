@@ -9,12 +9,45 @@
 # See the Mulan PSL v2 for more details.
 """Normalize runtime settings derived from environment configuration."""
 
+from __future__ import annotations
+
 import lib.constant as C
-from lib.utils import logger
+
+
+def kv_store_enabled(user_config: dict) -> bool:
+    engine_section = user_config.get(C.MOTOR_ENGINE_PREFILL_CONFIG) or user_config.get(C.MOTOR_ENGINE_UNION_CONFIG, {})
+    kv_connector = engine_section.get(C.ENGINE_CONFIG, {}).get(C.KV_TRANSFER_CONFIG, {}).get(C.KV_CONNECTOR, "")
+    kv_store_cfg = user_config.get(C.KV_CACHE_STORE_CONFIG)
+    return kv_connector == C.MULTI_CONNECTOR or (isinstance(kv_store_cfg, dict) and bool(kv_store_cfg))
+
+
+def needs_memcache_provider_lock(user_config: dict, env_config: dict, role: str | None, *, container_env=()) -> bool:
+    """Whether this engine participates in A5 standalone provider election on its node."""
+    if role not in C.RBG_ENGINE_ROLES:
+        return False
+    kv = user_config.get(C.KV_CACHE_STORE_CONFIG)
+    if not isinstance(kv, dict):
+        kv = {}
+    section = user_config.get(f"motor_engine_{role}_config") or {}
+    if section.get(C.ENGINE_TYPE, C.ENGINE_TYPE_VLLM) != C.ENGINE_TYPE_VLLM or kv.get("mode") == "separated":
+        return False
+    role_defaults = env_config.get(C.MOTOR_ENGINE_PREFILL_ENV, {}) if role == C.ROLE_UNION else {}
+    role_env = env_config.get(f"motor_engine_{role}_env", role_defaults)
+    env = {item[C.NAME]: item[C.VALUE] for item in container_env if C.NAME in item and C.VALUE in item}
+    env.update(env_config.get(C.MOTOR_COMMON_ENV, {}))
+    env.update(role_env)
+    mode = kv.get(C.MMC_LOCAL_SERVICE_CONFIG_KEY) or env.get(C.ENV_MMC_LOCAL_SERVICE_MODE)
+    if mode != "standalone":
+        return False
+    if kv_store_enabled(user_config):
+        return kv.get(C.KV_STORE_BACKEND, C.DEFAULT_KV_STORE_BACKEND) == C.MMC_STORE_BACKEND
+    return env.get(C.ENV_KV_STORE_BACKEND) == C.MMC_STORE_BACKEND
 
 
 def apply_decode_timeout(user_config: dict, env_config: dict) -> None:
     """Align Coordinator's timeout with the selected engine abort timeout."""
+    from lib.utils import logger
+
     common_env = env_config.get(C.MOTOR_COMMON_ENV, {})
     prefill_env = env_config.get(C.MOTOR_ENGINE_PREFILL_ENV, {})
     if not isinstance(common_env, dict) or not isinstance(prefill_env, dict):

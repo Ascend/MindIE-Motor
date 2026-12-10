@@ -14,6 +14,7 @@ Launched by MemcacheService.pull() as a subprocess via
 ``sys.executable -m motor.node_manager.core.services.memcache.worker``.
 """
 
+import argparse
 import os
 import sys
 import threading
@@ -25,25 +26,35 @@ from motor.common.utils.process_utils import set_process_title
 logger = get_logger(__name__)
 
 
-def main() -> None:
+def main(identity_path: Path | None = None, *, check_init: bool = False) -> None:
     """Run the memcache distributed object store and block forever."""
     set_process_title("LocalService")
     logger.info("LocalService process starting (PID: %s)", os.getpid())
 
     from memcache_hybrid import DistributedObjectStore
 
-    if len(sys.argv) == 1:
-        DistributedObjectStore().init(0)
-    else:
-        store = DistributedObjectStore()
-        if store.init(0) != 0:
-            raise RuntimeError("Memcache LocalService failed to initialize")
-        path = Path(sys.argv[1])
-        pending = path.with_suffix(".tmp")
-        pending.write_text(f"{os.getpid()} {store.get_local_service_id()}\n", encoding="ascii")
-        pending.replace(path)
+    store = DistributedObjectStore()
+    status = store.init(0)
+    # A3 historically checks the native status only when publishing a migration identity.
+    if (check_init or identity_path is not None) and status != 0:
+        raise RuntimeError(f"Memcache init(0) failed with status {status}")
+    if identity_path is not None:
+        rank = store.get_local_service_id()
+        if not 0 <= rank < 2**32 - 1:
+            raise RuntimeError(f"Memcache returned invalid LocalService rank {rank}")
+        pending = identity_path.with_suffix(".tmp")
+        pending.write_text(f"{os.getpid()} {rank}\n", encoding="ascii")
+        pending.replace(identity_path)
     threading.Event().wait()
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-init", action="store_true", help="Exit on native initialization failure")
+    parser.add_argument("identity_path", nargs="?", type=Path)
+    args = parser.parse_args()
+    try:
+        main(args.identity_path, check_init=args.check_init)
+    except Exception:
+        logger.exception("LocalService worker failed (pid=%d)", os.getpid())
+        sys.exit(1)
