@@ -33,6 +33,7 @@ def _fake_deploy_config(
     max_failure_count: int = 6,
     infer_tls=None,
     virtual_inference_timeout: float = 5.0,
+    virtual_inference_warmup_timeout: float = 300.0,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         model_config=SimpleNamespace(model_name="test-model"),
@@ -44,6 +45,7 @@ def _fake_deploy_config(
             npu_usage_threshold=npu_usage_threshold,
             max_failure_count=max_failure_count,
             virtual_inference_timeout=virtual_inference_timeout,
+            virtual_inference_warmup_timeout=virtual_inference_warmup_timeout,
         ),
     )
 
@@ -375,7 +377,8 @@ def test_wait_ready_returns_false_on_timeout():
 
 def test_pull_registers_single_virtual_worker_when_enabled():
     service = _native_engine_service(engine_type="vllm")
-    service.backend.prepare.return_value = _make_launch_spec(_fake_deploy_config())
+    deploy_config = _fake_deploy_config(virtual_inference_warmup_timeout=600.0)
+    service.backend.prepare.return_value = _make_launch_spec(deploy_config)
     service.supervisor.start.return_value = True
     service.pull(PDRole.ROLE_U, [_make_endpoint(0)], instance_id=1, master_dp_ip="127.0.0.1")
 
@@ -383,6 +386,7 @@ def test_pull_registers_single_virtual_worker_when_enabled():
     worker = service._virtual_monitor
     assert worker.spec.enabled is True
     assert worker.spec.model_name == "test-model"
+    assert worker.spec.warmup_timeout_seconds == 600.0
     assert worker.spec.npu_usage_threshold == 3
     assert worker.spec.max_failure_count == 6
     assert worker.spec.instance_id == 1

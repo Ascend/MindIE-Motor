@@ -21,7 +21,7 @@
 
 虚拟推理循环在原生`/health`首次READY后启动（`NativeEngineService.runtime_state()`合并二者）。启动时还会通过`npu-smi info watch -h`校验HDK是否支持AI Cube Usage；不支持则自动关闭虚拟推理。虚拟推理请求区分两个超时：
 
-- warmup（首次）请求：固定180秒（保持旧行为，独立于下述配置）。
+- warmup（首次）请求：使用 `health_check_config.virtual_inference_warmup_timeout`，默认300秒。
 - 周期性请求：使用`health_check_config.virtual_inference_timeout`（默认5秒），仅对vLLM生效、用户可配置。
 
 **vLLM引擎**：向推理面`POST /v1/completions`，请求体为`prompt: "1"`、`max_tokens: 1`，`X-Request-Id` 携带 `{微秒时间戳}_virtual` 标识（例如 `1693123456789123_virtual`）。vLLM layerwise decode（`dispatch_profile=trigger`）额外携带`kv_transfer_params.do_virtual: true`及PD分离相关字段；handoff decode与Prefill/Union角色发送普通completion请求。
@@ -87,6 +87,7 @@
      "enable_virtual_inference": true,
      "npu_usage_threshold": 3,
      "max_failure_count": 6,
+     "virtual_inference_warmup_timeout": 300.0,
      "virtual_inference_timeout": 5.0,
      "health_collector_timeout": 5,
      "health_collector_timeout_retry_attempts": 3
@@ -100,7 +101,8 @@
    | enable_virtual_inference | bool  | true / false | 选填 | false  | Motor主动虚拟推理开关。仅关闭/开启vLLM的Motor虚拟推理；false不会关闭SGLang原生生成式`/health`（拉起时env恒为true）。仅DP rank 0、非headless的vLLM endpoint生效。另需最终引擎环境`ASCEND_GLOBAL_LOG_LEVEL`为ERROR（未设置默认ERROR）；显式非ERROR时NodeManager不创建monitor并warning |
    | npu_usage_threshold | int   | 1–100 | 选填 | 3 | AI Cube利用率阈值（%）；仅vLLM Motor虚拟推理使用   |
    | max_failure_count | int   | ≥ 1 | 选填 | 6  | 连续虚拟推理失败次数上限；仅vLLM Motor虚拟推理使用  |
-   | virtual_inference_timeout | float | > 0  | 选填 | 5.0    | 周期性主动虚拟推理请求的客户端超时（秒），必须为正数，仅对vLLM Motor虚拟推理生效；首次warmup请求固定180秒，不受此配置影响。配置保留兼容，SGLang忽略该字段                                                                                                                               |
+   | virtual_inference_warmup_timeout | float | > 0 | 选填 | 300.0 | vLLM Motor 首次虚推请求的客户端超时（秒）。 |
+   | virtual_inference_timeout | float | > 0  | 选填 | 5.0    | 周期性主动虚拟推理请求的客户端超时（秒），必须为正数，仅对vLLM Motor虚拟推理生效。配置保留兼容，SGLang忽略该字段                                                                                                                               |
    | health_collector_timeout                | int   | > 0          | 选填      | 5      | 推理面`GET /health`探测超时（秒）；vLLM与SGLang心跳均使用 |
    | health_collector_timeout_retry_attempts | int   | ≥ 1         | 选填      | 3      | 推理面`GET /health`超时重试次数（含首次，仅超时触发）；vLLM与SGLang心跳均使用 |
 
@@ -111,7 +113,7 @@
 
    ```output
    AI Cube usage check thread started for endpoint 0
-   Virtual inference started for endpoint 0, first virtual request warmup timeout is 180s, ...
+   Virtual inference started for endpoint 0, first virtual request warmup timeout is 300.0s, ...
    Virtual inference warmup in progress for endpoint 0, request timeout is 180 seconds
    Virtual inference warmup completed successfully for endpoint 0
    ```

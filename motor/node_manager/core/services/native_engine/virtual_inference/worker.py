@@ -30,7 +30,6 @@ from motor.node_manager.core.services.native_engine.virtual_inference.spec impor
 logger = get_logger(__name__)
 
 # Warmup uses a fixed 180s timeout; periodic requests use spec.request_timeout_seconds.
-_VIRTUAL_WARMUP_TIMEOUT_SEC = 180.0
 _AI_CUBE_SAMPLE_WINDOW_SEC = 5.0
 _AI_CUBE_HIGH_LOAD_THRESHOLD = 80
 _VIRTUAL_LOOP_INTERVAL_SEC = 5
@@ -119,7 +118,7 @@ class VirtualInferenceWorker:
                 "interval is %ss by default (%ss when AI Cube peak >= %s%%), "
                 "npu_usage_threshold=%s%%",
                 self._spec.endpoint_id,
-                _VIRTUAL_WARMUP_TIMEOUT_SEC,
+                self._spec.warmup_timeout_seconds,
                 self._spec.request_timeout_seconds,
                 _VIRTUAL_LOOP_INTERVAL_SEC,
                 _VIRTUAL_HIGH_LOAD_INTERVAL_SEC,
@@ -340,15 +339,15 @@ class VirtualInferenceWorker:
             await asyncio.sleep(self._sim_sleep)
 
     async def _run_virtual_warmup(self) -> bool:
-        """First virtual request uses fixed 180s timeout; periodic requests use virtual_inference_timeout."""
+        """Send the first virtual request with its configured warmup timeout."""
         if self._virtual_warmup_done:
             return True
 
-        warmup_timeout = httpx.Timeout(_VIRTUAL_WARMUP_TIMEOUT_SEC)
+        warmup_timeout = httpx.Timeout(self._spec.warmup_timeout_seconds)
         logger.info(
             "Virtual inference warmup in progress for endpoint %s, request timeout is %s seconds",
             self._spec.endpoint_id,
-            _VIRTUAL_WARMUP_TIMEOUT_SEC,
+            self._spec.warmup_timeout_seconds,
         )
         if await self._send_virtual_request_safe(warmup_timeout):
             self._virtual_warmup_done = True

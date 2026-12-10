@@ -517,6 +517,7 @@ class NativeEngineService:
             enabled=True,
             npu_usage_threshold=health_config.npu_usage_threshold,
             max_failure_count=health_config.max_failure_count,
+            warmup_timeout_seconds=health_config.virtual_inference_warmup_timeout,
             request_timeout_seconds=float(health_config.virtual_inference_timeout),
         )
 

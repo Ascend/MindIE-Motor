@@ -152,6 +152,7 @@ class HealthCheckConfig:
     max_failure_count: int = 6
     # Per-request timeout for vLLM POST /v1/completions virtual inference probes.
     virtual_inference_timeout: float = 5.0
+    virtual_inference_warmup_timeout: float = 300.0
 
     @staticmethod
     def _as_positive_int(name: str, value: Any) -> int:
@@ -178,6 +179,9 @@ class HealthCheckConfig:
             "health_collector_timeout_retry_attempts", self.health_collector_timeout_retry_attempts
         )
         self.startup_timeout = self._as_positive_int("startup_timeout", self.startup_timeout)
+        self.virtual_inference_warmup_timeout = self._as_positive_float(
+            "virtual_inference_warmup_timeout", self.virtual_inference_warmup_timeout
+        )
         self.virtual_inference_timeout = self._as_positive_float(
             "virtual_inference_timeout", self.virtual_inference_timeout
         )
