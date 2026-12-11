@@ -18,56 +18,54 @@
     "engine_type": "vllm",
     "engine_config": {
       "data_parallel_size": 2,
-      "tensor_parallel_size": 8,
+      "tensor_parallel_size": 1,
       "pipeline_parallel_size": 1,
+      "prefill-context-parallel-size": 8,
       "data_parallel_rpc_port": 9000,
       "served_model_name": "glm",
       "model": "<请按实际情况填写模型权重文件的访问路径>",
       "seed": 1024,
       "enable_expert_parallel": true,
-      "max-model-len": 1048576,
-      "max-num-batched-tokens": 4096,
-      "max-num-seqs": 64,
-      "async-scheduling": true,
+      "enable-chunked-prefill": true,
       "enable-prefix-caching": true,
-      "trust-remote-code": true,
-      "gpu_memory_utilization": 0.9,
-      "quantization": "ascend",
+      "prefix_cache_retention_interval": "None",
       "safetensors-load-strategy": "prefetch",
+      "max-model-len": 1048576,
+      "max-num-seqs": 64,
+      "max-num-batched-tokens": 4096,
+      "trust-remote-code": true,
+      "quantization": "ascend",
+      "kv-cache-dtype": "int8",
+      "attention_config": {
+        "indexer_kv_dtype": "int8"
+      },
+      "gpu_memory_utilization": 0.9,
+      "async-scheduling": true,
       "tool-call-parser": "glm47",
+      "reasoning-parser": "glm47",
       "enable-auto-tool-choice": true,
-      "reasoning-parser": "glm45",
       "speculative-config": {
-        "num_speculative_tokens": 5,
+        "num_speculative_tokens": 3,
         "method": "deepseek_mtp",
         "enforce_eager": true
       },
-      "additional-config": {
-        "enable_shared_expert_dp": true,
-        "enable_dsa_cp": true,
-        "multistream_overlap_shared_expert": true,
-        "mc2_comm_alg": "hierarchy",
-        "enable_flashcomm1": true
+      "additional_config": {
+        "enable_flashcomm1": true,
+        "enable_shared_expert_dp": true
       },
       "kv_transfer_config": {
         "kv_connector": "MooncakeConnectorV2",
         "kv_role": "kv_producer",
         "kv_port": "36000",
-        "engine_id": "0",
         "kv_connector_extra_config": {
-          "use_ascend_direct": true
+          "use_ascend_direct": true,
+          "prefill": {
+            "pcp_size": 8
+          },
+          "decode": {
+            "pcp_size": 1
+          }
         }
-      },
-      "enable-chunked-prefill": true,
-      "kv-cache-dtype": "int8",
-      "attention_config": {
-        "indexer_kv_dtype": "int8"
-      },
-      "prefix-cache-retention-interval": "None",
-      "skip-mm-profiling": true,
-      "limit-mm-per-prompt": {
-        "image": 1,
-        "video": 0
       }
     }
   },
@@ -82,51 +80,57 @@
       "model": "<请按实际情况填写模型权重文件的访问路径>",
       "seed": 1024,
       "enable_expert_parallel": true,
-      "max-model-len": 1048576,
-      "max-num-batched-tokens": 192,
-      "max-num-seqs": 60,
-      "async-scheduling": true,
+      "enable-chunked-prefill": true,
+      "enable-prefix-caching": true,
+      "prefix_cache_retention_interval": "None",
       "safetensors-load-strategy": "prefetch",
+      "max-model-len": 1048576,
+      "max-num-seqs": 40,
+      "max-num-batched-tokens": 240,
       "trust-remote-code": true,
-      "tool-call-parser": "glm47",
-      "enable-auto-tool-choice": true,
-      "reasoning-parser": "glm45",
-      "gpu_memory_utilization": 0.9,
       "quantization": "ascend",
+      "kv-cache-dtype": "int8",
+      "attention_config": {
+        "indexer_kv_dtype": "int8"
+      },
+      "gpu_memory_utilization": 0.92,
+      "async-scheduling": true,
+      "tool-call-parser": "glm47",
+      "reasoning-parser": "glm47",
+      "enable-auto-tool-choice": true,
       "compilation-config": {
         "cudagraph_mode": "FULL_DECODE_ONLY"
       },
       "speculative-config": {
-        "num_speculative_tokens": 5,
+        "num_speculative_tokens": 3,
         "method": "deepseek_mtp",
         "enforce_eager": false
       },
-      "additional-config": {
-        "mc2_comm_alg": "hierarchy",
-        "multistream_overlap_shared_expert": true,
+      "additional_config": {
+        "enable_shared_expert_dp": true,
+        "scheduler_config": {
+          "recompute_scheduler_enable": true
+        },
+        "enable_flashcomm1": false,
         "ascend_compilation_config": {
-          "enable_static_kernel": true
+          "enable_npugraph_ex": true,
+          "enable_static_kernel": false,
+          "enable_super_kernel": false
         }
       },
       "kv_transfer_config": {
         "kv_connector": "MooncakeConnectorV2",
         "kv_role": "kv_consumer",
-        "kv_port": "37000",
-        "engine_id": "1",
+        "kv_port": "30100",
         "kv_connector_extra_config": {
-          "use_ascend_direct": true
+          "use_ascend_direct": true,
+          "prefill": {
+            "pcp_size": 8
+          },
+          "decode": {
+            "pcp_size": 1
+          }
         }
-      },
-      "enable-chunked-prefill": true,
-      "enable-prefix-caching": true,
-      "kv-cache-dtype": "int8",
-      "attention_config": {
-        "indexer_kv_dtype": "int8"
-      },
-      "skip-mm-profiling": true,
-      "limit-mm-per-prompt": {
-        "image": 1,
-        "video": 0
       }
     }
   }
