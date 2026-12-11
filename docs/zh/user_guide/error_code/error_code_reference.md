@@ -6,11 +6,11 @@
 
 MindIE Motor组件后6位错误码，16进制。以100201为例，各段含义如[表1](#table172676258115)所示。
 
-**表 1**<a name='table172676258115'></a> 错误码各段说明
+**表1**<a name='table172676258115'></a> 错误码各段说明
 
 |错误码字段|说明|
 |--|--|
-|10（前2位）|子组件编码。子组件编码参考：<br/><ul><li>10：ms-controller</li><li>20：ms-coordinator</li><li>30：ms-deployer</li><li>40：ms-common（包含httpServer等）</li></ul>|
+|10（前2位）|子组件编码。子组件编码参考：<br/><ul><li>10：ms-controller</li><li>20：ms-coordinator</li><li>30：ms-deployer</li><li>40：ms-common（包含HTTPServer等）</li></ul>|
 |02（中间2位）|特性编码。|
 |01（最后2位）|错误类型。编码参考：<br/><ul><li>00：EXCEPTION，异常捕获，具体错误参考异常打印信息。</li><li>01：INVALID_INPUT，外部输入的参数不合法。</li><li>02：INVALID_PARAMETER，参数校验出错，非外部输入。</li><li>03：OUT_OF_RANGE，超出范围，尝试的操作超出了有效范围。</li><li>04：OPERATION_REPEAT，重复操作。尝试创建/插入的实体（例如：文件或目录）已存在，或尝试操作（设置状态等）的实体已被操作过。</li><li>05：NOT_FOUND，未找到某些实体（例如：文件、目录、请求或方法等）。</li><li>06：RESOURCE_LIMIT，资源值达到设定的阈值（最大或最小）。</li><li>07：RESOURCE_EXHAUSTED，资源已经用尽。物理资源；CPU、磁盘空间和内存空间过载等。例如：内存申请失败。</li><li>08：DEADLINE_EXCEEDED，截止时间已过期。操作超时，网络链路延迟（time_out）。</li><li>09：UNREACHABLE，通信链路中断。</li><li>0A：CALL_ERROR，执行函数内部逻辑失败引起的外部报错，报错原因是多样的，需要参考执行函数内的报错信息。</li><li>0B：UNAVAILABLE，服务或资源不支持或不可用（状态上或功能上）。</li><li>0C：FAILED_PRECONDITION，当前系统状态拒绝操作。例如：要删除的目录非空等。</li><li>0D：PENDING，操作中断，可能是由于并发问题或是异常退出。</li><li>0E：DATA_LOSS，无法恢复的数据丢失或损坏。</li><li>0F：UNAUTHENTICATED，该请求没有有效身份验证凭证。</li><li>10：PERMISSION_DENIED，无操作权限。</li></ul>|
 
@@ -26,7 +26,7 @@ HTTPServer通信超时，建立连接失败、请求执行失败。
 
 **故障定位方法**
 
-检查请求的服务是否已经拉起。
+检查请求的服务是否已经启动。
 
 **推荐调试方式**
 
@@ -78,11 +78,11 @@ HTTPServer连接数达到设定的上限。
 
 **故障现象**
 
-HttpServer初始化申请内存失败，对应子组件的HttpServer启动失败。
+HTTPServer初始化申请内存失败，对应子组件的HTTPServer启动失败。
 
 **故障原因**
 
-HttpServer初始化时申请内存失败，一般是创建会话或侦听器失败。
+HTTPServer初始化时申请内存失败，一般是创建会话或侦听器失败。
 
 **故障定位方法**
 
@@ -92,11 +92,11 @@ HttpServer初始化时申请内存失败，一般是创建会话或侦听器失�
 
 **故障现象**
 
-HttpServer配置文件不存在，对应子组件的HttpServer启动失败。
+HTTPServer配置文件不存在，对应子组件的HTTPServer启动失败。
 
 **故障原因**
 
-HttpServer内证书/密钥文件缺失。
+HTTPServer内证书/密钥文件缺失。
 
 **故障定位方法**
 
@@ -138,7 +138,7 @@ Controller申请内存失败，Controller启动失败。
 
 **故障原因**
 
-Controller组件内出现申请内存失败，可能是系统资源不足导致的创建对象或是线程失败。
+Controller组件内出现申请内存失败，可能是系统资源不足导致创建对象或是线程失败。
 
 **故障定位方法**
 
@@ -460,7 +460,7 @@ Deployer通信失败，Deployer请求执行失败。
 
 **故障原因**
 
-发送k8s请求失败。
+发送K8s请求失败。
 
 **故障定位方法**
 
@@ -488,7 +488,7 @@ Deployer参数校验出错，Deployer业务执行失败。
 
 **故障原因**
 
-k8s响应参数校验失败。
+K8s响应参数校验失败。
 
 **故障定位方法**
 

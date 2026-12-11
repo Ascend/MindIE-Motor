@@ -10,7 +10,7 @@ D2D权重加载特性的工作原理大致分为以下三步：
 
 1. 在user_config.json的`engine_config`中开启D2D配置。
 2. 首个实例无可用peer时，Engine从本地磁盘加载权重，并通过`listen_port`对外提供权重服务（seed模式）。
-3. 对于后续实例，Controller自动发现**同角色**ACTIVE实例，收集peer IP（Peer发现路由，由Controller/NodeManager自动完成，无需手动填写peer IP）并下发给NodeManager；Engine以netloader方式从peer拉取对应分片权重。
+3. 对于后续实例，Controller自动发现**同角色**ACTIVE实例，收集peer IP（peer发现路由，由Controller/NodeManager自动完成，无需手动填写peer IP）并下发给NodeManager；Engine以netloader方式从peer拉取对应分片权重。
 
 ### 约束与限制
 
@@ -29,7 +29,7 @@ D2D权重加载特性的工作原理大致分为以下三步：
 
 **表 1** 已适配模型
 
-| 模型 | 配置目录(参考) |
+| 模型 | 配置目录（参考） |
 |------|----------|
 | Qwen3-30B | model_configs/vllm/models/qwen_235b/ |
 | DeepSeek-V3.1-w8a8-mtp | model_configs/vllm/models/deepseek_v3.1/ |
@@ -47,7 +47,7 @@ D2D权重加载特性的工作原理大致分为以下三步：
 ### 使用场景
 
 - 故障重调度场景：初始实例拉起后若发生故障，重调度时将自动从**同角色**的ACTIVE实例拉取权重。
-- 实例扩容场景：已有P/D/U实例部署完毕正常运行时，若需要扩容，扩容节点将自动从**同角色**的ACTIVE实例拉取权重，无需从磁盘冷加载权重。
+- 实例扩容场景：已有Prefill/Decode/Union实例部署完毕正常运行时，若需要扩容，扩容节点将自动从**同角色**的ACTIVE实例拉取权重，无需从磁盘冷加载权重。
 
 两种场景共用同一套配置，操作步骤相同：
 

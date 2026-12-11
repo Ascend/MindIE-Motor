@@ -16,7 +16,7 @@
 | 维度 | 约束内容 |
 |------|----------|
 | 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li></ul>Ascend 950PR&950DT系列产品暂不支持容器快照。Atlas 800I A2推理服务器容器的快照只能在相同芯片代际的机器间共享。 |
-| 自动管理模式 | 仅支持使用 containerd 容器运行时的默认 K8s + MindCluster CRD 部署模式。 |
+| 自动管理模式 | 仅支持使用 Containerd 容器运行时的默认 K8s + MindCluster CRD 部署模式。 |
 | 推理引擎 | 必须支持 Device 快照保存与恢复，并提供 suspend 和 resume 接口，目前仅支持vLLM。 |
 | 特性互斥 | 启用容器快照后不支持与 Node Manager 配置热更新、[DP域缩容](../fault_tolerance/dp_scale_down.md)、KV 池化、P2P 权重直传特性叠加。 |
 | 操作系统 | 支持 openEuler 24.03 及之后版本和 HCE 3.0，需预装openEuler定制版 CRIU 3.19。 |
@@ -130,14 +130,14 @@
 - 没有快照缓存：实例首先执行冷启动；到达快照稳态点后，部署环境制作并保存基准快照。
 - 已有快照缓存：实例跳过完整的冷启动流程，直接加载容器 Host 快照镜像和对应的 Device 快照权重恢复启动。
 
-每次创建或重新拉起服务时，部署环境都会检查 `host_snapshot_image_path` 下是否存在以当前 namespace 命名的快照，并据此选择冷启动或快照恢复启动。
+每次创建或重新启动服务时，部署环境都会检查 `host_snapshot_image_path` 下是否存在以当前 namespace 命名的快照，并据此选择冷启动或快照恢复启动。
 
 > [!NOTE] 说明
 > 首次制作基准快照时，实例仍需完成冷启动及 Device suspend。只有基准快照可用后，后续实例才能通过快照恢复启动。
 
 <!-- -->
 > [!WARNING] 警告
-> 快照缓存与制作快照时使用的模型和并行配置绑定。更换模型，或修改 DP、TP 等并行配置后，如果需要重新制作快照，必须先删除 `host_snapshot_image_path` 下以当前 namespace 命名的原有快照缓存，再重新拉起服务并制作新快照。否则服务会命中旧缓存，并使用旧模型或旧并行配置对应的快照启动。`device_snapshot_weight_path` 下不再使用的旧快照权重可同步清理。
+> 快照缓存与制作快照时使用的模型和并行配置绑定。更换模型，或修改 DP、TP 等并行配置后，如果需要重新制作快照，必须先删除 `host_snapshot_image_path` 下以当前 namespace 命名的原有快照缓存，再重新启动服务并制作新快照。否则服务会命中旧缓存，并使用旧模型或旧并行配置对应的快照启动。`device_snapshot_weight_path` 下不再使用的旧快照权重可同步清理。
 
 #### 场景二：其他部署模式
 
@@ -337,7 +337,7 @@ kubectl logs -n <namespace> <coordinator-pod> | grep "Added instance ID"
 
 **问题描述**
 
-更换模型或修改 DP、TP 等并行配置后重新拉起服务，实例仍然加载修改前的快照。
+更换模型或修改 DP、TP 等并行配置后重新启动服务，实例仍然加载修改前的快照。
 
 **原因分析**
 
@@ -347,4 +347,4 @@ kubectl logs -n <namespace> <coordinator-pod> | grep "Added instance ID"
 
 1. 删除 `host_snapshot_image_path` 下以当前 namespace 命名的旧快照缓存。
 2. 按需清理 `device_snapshot_weight_path` 下不再使用的旧快照权重。
-3. 重新拉起服务，确认实例使用新模型和新并行配置完成冷启动并制作新的基准快照。
+3. 重新启动服务，确认实例使用新模型和新并行配置完成冷启动并制作新的基准快照。

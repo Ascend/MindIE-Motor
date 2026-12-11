@@ -74,8 +74,8 @@ simple 限流器在每次判定后，计算已用额度 used = max_requests - av
 
 | 场景 | 处理方式 |
 |------|------|
-| 带有合法 `Content-Length` | 按该头比较，超限直接 `413`，不预读正文。 |
-| 无合法 `Content-Length`（例如 chunked） | 先读实际字节，超限返回 `413`；未超限则把已读正文重放给下游。 |
+| 带有合法 `Content-Length` | 按该头比较，超限直接 `413`，不预读请求体。 |
+| 无合法 `Content-Length`（例如 chunked） | 先读实际字节，超限返回 `413`；未超限则把已读请求体重放给下游。 |
 
 带 `Content-Length` 且超限时，响应体为：
 
@@ -93,7 +93,7 @@ simple 限流器在每次判定后，计算已用额度 used = max_requests - av
 无 `Content-Length` 且实际字节超限时，`error.message` 为：
 
 ```text
-`Request body size exceeds maximum (<上限字节数> bytes)`
+Request body size exceeds maximum (<上限字节数> bytes)
 ```
 
 **拒绝响应与响应头**
@@ -135,7 +135,7 @@ Coordinator 将该路径写入环境变量 `OLC_CONFIG_PATH`，并挂载 `OlcFas
 
 OLC 中间件创建失败时，Coordinator 记录错误日志：
 
-```text
+```output
 Using simple rate limit, Failed to create olc limit middleware
 ```
 
@@ -178,7 +178,7 @@ Using simple rate limit, Failed to create olc limit middleware
 | 引擎 | 与推理引擎类型无关 |
 | 特性互斥 | 无 |
 | 软件依赖 | `provider=olc` 时需要安装 [OLC](https://gitcode.com/openFuyao/olc-python)（`olc-python` v0.1.0） |
-| 其他限制 | <ul><li>`simple` 按每个推理 Worker 进程独立计数，总通过量约为 `max_requests × num_workers`。</li><li>拥堵告警同样按 Worker 进程分别上报，不会在 Coordinator 内合并成一条。</li><li>`max_requests` 为 1、2、3、4、7、8 时，85% 与 75% 取整后阈值相同，边界附近可能反复上报；为 1 时告警置位后不会清除。</li><li>`scope` 不改变分桶方式，当前固定为进程内全局桶</li><li>启动时未开启限流，热更新不能补装中间件。</li><li>成功加载的 `olc` 不能通过热更新切换提供者或规则目录。</li></ul> |
+| 其他限制 | <ul><li>`simple` 按每个推理 Worker 进程独立计数，总通过量约为 `max_requests × num_workers`。</li><li>拥堵告警同样按 Worker 进程分别上报，不会在 Coordinator 内合并成一条。</li><li>`max_requests` 为 1、2、3、4、7、8 时，85% 与 75% 取整后阈值相同，边界附近可能反复上报；为 1 时告警置位后不会清除。</li><li>`scope` 不改变分桶方式，当前固定为进程内全局桶。</li><li>启动时未开启限流，热更新不能补装中间件。</li><li>成功加载的 `olc` 不能通过热更新切换提供者或规则目录。</li></ul> |
 
 ## 特性使用
 
@@ -342,7 +342,7 @@ OLC 未安装，或规则目录里的规则加载失败。Coordinator 已回退�
 
 1. 安装OLC。
 
-    ``` bash
+    ```bash
     pip install git+https://gitcode.com/openFuyao/olc-python.git@v0.1.0
     ```
 

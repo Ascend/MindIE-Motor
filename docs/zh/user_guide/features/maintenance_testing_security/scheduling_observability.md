@@ -24,7 +24,7 @@
 
 ## 新增指标含义、计算方式与来源说明
 
-### 1. KV Conductor 指标（`:13333/metrics`）
+### 1. KV Conductor 指标（:13333/metrics）
 
 | 原始指标名 | 中文名 | 含义 | 计算方式 | 来源 |
 | --- | --- | --- | --- | --- |
@@ -42,7 +42,7 @@
 | `kv_conductor_event_batches_total{source,status}` | KV 事件批次总数 | 各事件源处理的事件批次（batch）累计次数，`status` 为 `applied` 或 `error` | 每处理完一帧 ZMQ 消息或一次 HTTP `/events` 批量上报，对应计数器 `+1` | `kv_conductor`、`vllm`、`mooncake` / `memcache` |
 | `kv_conductor_zmq_reconnects_total{source}` | ZMQ 订阅重连总数 | KV Conductor 订阅引擎（`zmq_engine`）或存储池（`zmq_pool`）事件流发生断连重连的累计次数 | ZMQ Subscriber 捕获连接断开或接收异常并重新建立连接时 `+1` | `kv_conductor`、`vllm`、`mooncake` / `memcache` |
 | `kv_conductor_event_seq_anomalies_total{source,kind}` | 事件序列号异常总数 | 带序列号的事件源（`zmq_engine` / `zmq_pool` / `replay`）出现的缺口（`gap`）、重复（`duplicate`）、乱序（`out_of_order`）异常次数 | 对比当前消息序列号 `seq` 与同一发布端上一条序列号 `last_seq`：`seq > last_seq + 1` 记 `gap`；`seq == last_seq` 记 `duplicate`；`seq < last_seq` 记 `out_of_order` | `kv_conductor`（校验 `vllm`、`mooncake` / `memcache` 事件流） |
-| `kv_conductor_event_seq_gap_messages_total{source}` | 序列号缺口缺失消息数 | 根据序列号跳跃幅度估算的累計丢失事件消息数量 | 每次检测到 `gap`（`seq > last_seq + 1`）时，累加 `seq - last_seq - 1` | `kv_conductor`、`vllm`、`mooncake` / `memcache` |
+| `kv_conductor_event_seq_gap_messages_total{source}` | 序列号缺口缺失消息数 | 根据序列号跳跃幅度估算的累计丢失事件消息数量 | 每次检测到 `gap`（`seq > last_seq + 1`）时，累加 `seq - last_seq - 1` | `kv_conductor`、`vllm`、`mooncake` / `memcache` |
 | `kv_conductor_tier_queries_total{tier,result}` | 分层查询命中/未命中次数 | 各存储层（`hbm` / `cpu` / `disk` / `any`）在查询中命中（`hit`）或未命中（`miss`）的累计查询次数 | 单次查询中若候选节点在该层匹配的块数 `> 0` 则该层 `result="hit"` 加 `1`，否则 `result="miss"` 加 `1`；任一层命中则 `tier="any"` 记 `hit` | `kv_conductor` |
 | `kv_conductor_tier_hit_rate{tier}` | 分层查询命中率 | 各存储层（`hbm` / `cpu` / `disk` / `any`）自启动以来的累计查询命中率，取值 `[0, 1]` | `hit_total(tier) / (hit_total(tier) + miss_total(tier))`；分母为 `0` 时输出 `0` | `kv_conductor` |
 | `kv_conductor_predicted_hit_blocks_total{tier}` | 分层预计命中块总数 | 查询在各存储层（`hbm` / `cpu` / `disk` / `any`）预测可复用的最大前缀块数累计值 | 单次查询取最佳候选节点在各层的匹配块数 `best_blocks(tier)` 累加到对应层计数器 | `kv_conductor` |
@@ -51,7 +51,7 @@
 | `kv_conductor_predicted_token_coverage_ratio` | 累计预计 Token 覆盖率 | 所有查询中预计可被 KV 缓存覆盖的 Token 占总查询 Token 的比例，取值 `[0, 1]` | `kv_conductor_predicted_hit_tokens_total{tier="any"} / kv_conductor_query_tokens_total` | `kv_conductor` |
 | `kv_conductor_predicted_token_coverage_ratio_dist` | 单次查询预计覆盖率分布 | 单次查询预计命中 Token 覆盖率的直方图分布 | 单次查询计算 `min(1.0, predicted_any_tokens / query_tokens)`，落入 `[0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0, +Inf]` 桶 | `kv_conductor` |
 
-### 2. Coordinator 调度与缓存命中归因指标（`:31017/metrics`）
+### 2. Coordinator 调度与缓存命中归因指标（:31017/metrics）
 
 | 原始指标名 | 中文名 | 含义 | 计算方式 | 来源 |
 | --- | --- | --- | --- | --- |
@@ -67,7 +67,7 @@
 | `motor:kv_cache_actual_recompute_tokens_total` | 实际重算 Token 总数 | 推理引擎未命中缓存、实际执行 Prefill 重算的 Prompt Token 累计总数 | 当引擎返回 `prompt_tokens` 与 `cached_tokens` 时，按 `max(0, prompt_tokens - cached_tokens)` 累加，跨 Worker 求和 | `vllm`（由 `motor` 计算汇总） |
 | `motor:kv_conductor_query_timeouts_total` | KV Conductor 查询超时总数 | Coordinator 调用 KV Conductor `/query` 触发客户端超时（默认 3 秒）的累计次数 | `ConductorApiClient.query` 捕获 `requests.exceptions.Timeout` 时 `+1`，跨 Worker 求和 | `motor`、`kv_conductor` |
 
-### 3. Coordinator 原生请求生命周期与对账指标（`:31017/metrics`）
+### 3. Coordinator 原生请求生命周期与对账指标（:31017/metrics）
 
 | 原始指标名 | 中文名 | 含义 | 计算方式 | 来源 |
 | --- | --- | --- | --- | --- |
@@ -145,7 +145,7 @@
 
 连续发送两条相同长前缀请求（`prompt_tokens=1537`，`block_size=128`）后，KV Conductor 命中计数与 Coordinator 观测口指标核对结果如下：
 
-```text
+```output
 before  query_hit=0  hbm_hit=0  predicted_hbm_tokens=0
 HTTP 200 in 9.214187s (scene=kv_conductor, model=qwen, port=30501)
 HTTP 200 in 3.630435s (scene=kv_conductor, model=qwen, port=30501)

@@ -2,7 +2,7 @@
 
 一台昇腾服务器、一个 Docker 镜像，即可拉起 Prefill/Decode 分离推理服务，并获得 OpenAI 兼容的 Chat Completions 接口。
 
-本文以 **Atlas 800I A2推理服务器、Qwen3-8B、P/D 各 1 实例** 为例。
+本文以 **Atlas 800I A2推理服务器、Qwen3-8B、Prefill/Decode 各 1 实例** 为例。
 
 >[!NOTE] 说明
 >完整单容器说明见[基于Docker的单容器服务部署](./deployment/docker/single_container.md)。多机或生产环境请使用[K8s PD分离部署](./deployment/README.md#k8s-pd-disaggregation)或[Docker多容器PD分离](./deployment/docker/host/pd_disaggregation_deployment.md)。PD分离原理见[PD分离说明](./features/inference_scheduling/pd_disaggregation.md)。

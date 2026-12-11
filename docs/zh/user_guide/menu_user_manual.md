@@ -37,7 +37,7 @@
     - [Render分词能力部署](./features/inference_scheduling/render.md)
     - [Agent Hint会话亲和与调度](./features/inference_scheduling/agent_hint.md)
     - [KV池化能力部署](./features/inference_scheduling/kv_cache_store/README.md)
-    - [KV 池化迁移能力](./features/inference_scheduling/kv_cache_store/kv_migration.md)
+    - [KV池化迁移能力](./features/inference_scheduling/kv_cache_store/kv_migration.md)
     - [max_tokens自适应](./features/inference_scheduling/max_tokens_adaptation.md)
   - [扩缩容与部署](./features/scaling_deployment/auto_scaling.md)
     - [自动弹性扩缩容](./features/scaling_deployment/auto_scaling.md)

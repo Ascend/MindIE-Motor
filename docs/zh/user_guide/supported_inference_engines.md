@@ -15,7 +15,7 @@ MindIE Motor采用控制面（Controller/Coordinator）与数据面（推理引�
 
 ### 配置方法
 
-修改user_config.json配置文件中`engine_type`参数，以及engine_config字段下的参数与对应引擎命令参数保持一致。
+修改user_config.json配置文件中`engine_type`参数，以及engine_config字段下的参数，使其与对应引擎命令参数保持一致。
 
 - PD分离服务部署：修改配置文件中motor_engine_prefill_config/motor_engine_decode_config字段中的`engine_type`参数，以及engine_config字段。
 - PD混部服务部署：修改配置文件中motor_engine_union_config字段中的`engine_type`参数，以及engine_config字段。

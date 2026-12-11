@@ -29,8 +29,8 @@ flowchart LR
 2. **请求进入 Render sidecar**：Coordinator 把请求交给 vLLM Render sidecar 完成 chat template、tokenizer 与多模态处理，得到 `prompt_token_ids`、`features.kwargs_data`（`pixel_values` / `image_grid_thw` 等）以及多模态占位信息。
 3. **Token 混淆（请求侧）**：`TokenObfuscationService.data_1d_obf` 把语义 token ID 映射为受保护词表 ID，写入 `engine_prompt_token_ids`；`token_white_list` 中的 token 不参与置换。送入引擎的是受保护 ID。
 4. **视觉张量混淆（请求侧，可选）**：`ImageObfuscationService` 对 `features.kwargs_data` 下每个模态的张量载荷调用 SDK 的 `image_render_obf` 做 patch 置换，并回写同一字段。图像插入位置由 Render 返回的占位信息承载，与 token ID 置换互不影响。
-5. **引擎推理**：引擎在受保护空间完成 prefill / decode。KV Conductor 的前缀索引使用同一批物理 token ID（`engine_token_ids`），因此缓存命中与引擎实际计算的内容一致。
-6. **输出反混淆**：引擎输出的受保护 token ID 经 `data_1d_deobf` 还原为原词表 ID，再交给 Render sidecar 的 derender 接口用原始 tokenizer 转成客户端可见文本（OpenAI 响应形态）。
+5. **引擎推理**：引擎在受保护空间完成 Prefill / Decode。KV Conductor 的前缀索引使用同一批物理 token ID（`engine_token_ids`），因此缓存命中与引擎实际计算的内容一致。
+6. **输出反混淆**：引擎输出的受保护 token ID 经 `data_1d_deobf` 还原为原词表 ID，再交给 Render sidecar 的 Derender 接口用原始 tokenizer 转成客户端可见文本（OpenAI 响应形态）。
 
 ### 核心功能
 

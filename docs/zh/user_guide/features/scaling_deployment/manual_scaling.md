@@ -14,10 +14,10 @@
 |----------|------|
 | 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li><li>Atlas 850风冷超节点</li><li>Atlas 850E风冷超节点</li></ul>手动扩缩容无额外硬件限制，与已部署服务使用的机型一致。 |
 | 部署场景 | 支持PD分离（修改<code>p_instances_num</code>、<code>d_instances_num</code>）、PD混部（修改<code>hybrid_instances_num</code>）；RBG还支持已创建Encode Role的拓扑（修改<code>e_instances_num</code>）。 |
-| 特性互斥 | 静态扩缩容与动态扩缩容互斥，不能叠加使用。 |
+| 特性互斥 | 手动扩缩容与手动扩缩容互斥，不能叠加使用。 |
 | 引擎 | 支持vLLM和SGLang；扩缩容不切换引擎，须与已部署服务的<code>engine_type</code>保持一致。 |
 | 软件依赖 | 需要K8s集群管理员的kubectl权限，且集群内已有首次部署生成的ConfigMap <code>motor-config</code>。 |
-| 其他限制 | <ul><li>扩缩容时仅允许修改<code>motor_deploy_config.p_instances_num</code>、<code>motor_deploy_config.d_instances_num</code>、<code>motor_deploy_config.hybrid_instances_num</code>、<code>motor_deploy_config.e_instances_num</code>中已在基线配置且对应Role已存在的实例数；</li><li>InferServiceSet / multi_deployment模式的实例数范围为[1, 16]；RBG手动扩缩容允许Decode缩容到0，Prefill、Encode、Union至少保留1个实例；RBG初次部署的副本数可为0。副本上限由集群资源和自动扩缩容策略约束；</li><li>扩缩容只影响engine实例，controller / coordinator不会在扩缩容路径中更新；</li><li>如需修改镜像、挂载路径等非实例数配置，请进行重新部署；</li><li>已部署配置的基线为集群内ConfigMap（motor-config）中的user_config；</li><li>Prefix Cache特性默认开启，该特性会复用已计算好的KV Cache。新扩容的实例没有KV Cache缓存，该实例的推理性能可能出现小幅度劣化并在一段时间后恢复。</li></ul> |
+| 其他限制 | <ul><li>扩缩容时仅允许修改<code>motor_deploy_config.p_instances_num</code>、<code>motor_deploy_config.d_instances_num</code>、<code>motor_deploy_config.hybrid_instances_num</code>、<code>motor_deploy_config.e_instances_num</code>中已在基线配置且对应Role已存在的实例数；</li><li>InferServiceSet / multi_deployment模式的实例数范围为[1, 16]；RBG手动扩缩容允许Decode缩容到0，Prefill、Encode、Union至少保留1个实例；RBG初次部署的副本数可为0。副本上限由集群资源和自动扩缩容策略约束；</li><li>扩缩容只影响Engine实例，Controller / Coordinator不会在扩缩容路径中更新；</li><li>如需修改镜像、挂载路径等非实例数配置，请进行重新部署；</li><li>已部署配置的基线为集群内ConfigMap（motor-config）中的user_config；</li><li>Prefix Cache特性默认开启，该特性会复用已计算好的KV Cache。新扩容的实例没有KV Cache缓存，该实例的推理性能可能出现小幅度劣化并在一段时间后恢复。</li></ul> |
 
 ## 特性使用
 
@@ -35,16 +35,16 @@
 
 **场景二：PD混部**
 
-适用于Prefill和Decode混合部署的场景，通过修改`hybrid_instances_num`调整union实例数。
+适用于Prefill和Decode混合部署的场景，通过修改`hybrid_instances_num`调整Union实例数。
 
-含Encode角色的RBG拓扑可通过修改`e_instances_num`调整Encode实例数；该角色必须已在首次部署时创建。
+除上述两种场景外，含Encode角色的RBG拓扑可通过修改`e_instances_num`调整Encode实例数；该角色必须已在首次部署时创建。
 
 ### 使用样例
 
 #### 扩缩容后端说明
 
 - **InferServiceSet / multi_deployment**：扩容时，Deployer 只对新增编号的 Engine 工作负载执行 `kubectl apply`，已运行的实例继续运行。缩容时，从编号最大的实例开始删除，并同步清理`output/deployment/`下对应的engine YAML文件。InferServiceSet模式可通过`InferServiceSet`资源核对角色副本数。
-- **RBG**：deployer读取在线`RoleBasedGroup`，以带UID、resourceVersion和角色名校验的JSON Patch更新对应Role的`replicas`；成功后再更新ConfigMap `motor-config`中的配置基线。RBG资源名称取`motor_deploy_config.rbg_config.name`；未配置时继承`logical_service_name`，两者均未配置时为`vllm`。
+- **RBG**：Deployer读取在线`RoleBasedGroup`，以带UID、resourceVersion和角色名校验的JSON Patch更新对应Role的`replicas`；成功后再更新ConfigMap `motor-config`中的配置基线。RBG资源名称取`motor_deploy_config.rbg_config.name`；未配置时继承`logical_service_name`，两者均未配置时为`vllm`。
 
 两种后端使用相同的配置字段和`--update_instance_num`命令。RBG角色一旦由HPA或`RoleBasedGroupScalingAdapter`托管，不能再对同一角色执行手动扩缩容；应先按[自动弹性扩缩容特性](auto_scaling.md)停用该角色的自动策略，再执行本节操作。
 
@@ -197,7 +197,7 @@ python3 deploy.py \
 
    PD分离扩容后，第一条命令回显示例如下：
 
-   ```text
+   ```output
    prefill replicas=2
    decode replicas=1
    ```

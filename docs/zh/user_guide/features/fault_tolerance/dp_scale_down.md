@@ -40,10 +40,10 @@ Motor负责故障收集、缩容门禁（FtGate）、向 NodeManager 下发 FT �
 | 6 | 冗余专家 | `enable_eplb` = true，`eplb_config.num_redundant_experts`足够大 | 可按「单DP rank专家槽位数 × 预期移除次数」估算 |
 | 7 | 本地通信资源版本 | 在`env.json`的`motor_common_env`中配置`"ASCEND_LOCAL_COMM_RES": "{\"version\":\"1.2\"}"` | 由Deployer注入各组件Pod的公共环境；缺失或版本不匹配可能导致缩容阶段通信资源异常 |
 | 8 | 与TASK_QUEUE互斥 | `env.json`的`motor_engine_decode_env`（PD混部为`motor_engine_union_env`）中 `TASK_QUEUE_ENABLE` = 0 | TASK_QUEUE异常退出会导致后续Device操作卡死 |
-| 9 | 与HCCL异步错误处理互斥 | 同上，`HCCL_ASYNC_ERROR_HANDLING` = 0 | HCCL看门狗可能在集合通信异常时直接杀进程 |
+| 9 | 与HCCL异步错误处理互斥 | 同上，`HCCL_ASYNC_ERROR_HANDLING` = 0 | HCCL看门狗可能在集合通信异常时直接终止进程 |
 | 10 | DP同步走CPU通信组 | 开启容错后由框架自动设置 | DP同步仅Gloo（CPU），不能依赖 HCCL |
 | 11 | 硬件超时代答 |Atlas 800I A3超节点服务器默认约23秒 | 可能偶发Motor缩容超时后走[实例重调度](./instance_rescheduling.md) |
-| 12 | 故障感知与超时配平 | `cpu_distributed_timeout_seconds`、`additional_config` 中 FT 通信超时；`motor_engine_*_env` 中 `HCCL_EXEC_TIMEOUT`（如：29） | 空闲DP无流量时感知慢。**正常缩容恢复小于30秒**；感知过长时最长约**1分钟**后走重调度；须同步评估 `execution_deadline_sec` |
+| 12 | 故障感知与超时配平 | `cpu_distributed_timeout_seconds`、`additional_config` 中 FT 通信超时；`motor_engine_*_env` 中 `HCCL_EXEC_TIMEOUT`（如：29） | 空闲DP无流量时感知慢。**正常缩容恢复时间小于30秒**；感知过长时最长约**1分钟**后走重调度；须同步评估 `execution_deadline_sec` |
 | 13 | 支持算子 Mask | `additional-config.enable_fused_mc2` | 不配置时默认走MC2算子，若需配置为MegaMOE算子，可配置该值为 `2`，具体MegaMOE算子相关使用信息详见vLLM-Ascend相关说明。 |
 
 #### RAS能力边界（特性叠加）
@@ -208,4 +208,4 @@ kubectl get pod -n {namespace} \
 
 ### 与容器快照同时开启
 
-容器快照与DP域扩缩容互斥。若业务需要快照加速重调度，请勿在同一服务上开启 `enable_dp_scale_down`；参见[容器快照](../scaling_deployment/container_snapshot.md)约束表。
+容器快照与DP域缩容互斥。若业务需要快照加速重调度，请勿在同一服务上开启 `enable_dp_scale_down`；参见[容器快照](../scaling_deployment/container_snapshot.md)约束表。

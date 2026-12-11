@@ -119,7 +119,7 @@ L3及以下不触发ScaleP2D：L3需人工介入，L2走Token重推等其他策�
 
    回显示例如下：
 
-   ```text
+   ```output
    NAME                         READY   STATUS    RESTARTS   AGE
    vllm-0-controller-0-xxx      1/1     Running   0          1m
    vllm-0-coordinator-0-xxx     1/1     Running   0          1m
@@ -134,7 +134,7 @@ L3及以下不触发ScaleP2D：L3需人工介入，L2走Token重推等其他策�
    kubectl get pod -n {namespace} -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels.fault-scheduling}{"\n"}{end}'
    ```
 
-   ```text
+   ```output
    vllm-0-decode-0-0     external-force
    vllm-0-prefill-0-0    external-force
    ```
@@ -147,7 +147,7 @@ L3及以下不触发ScaleP2D：L3需人工介入，L2走Token重推等其他策�
 
    回显示例如下：
 
-   ```text
+   ```output
    {"type":"Priority"}
    controller priority= replicas=1
    coordinator priority= replicas=1
@@ -163,7 +163,7 @@ L3及以下不触发ScaleP2D：L3需人工介入，L2走Token重推等其他策�
 
    回显示例如下：
 
-   ```json
+   ```output
    "fault_tolerance_config": {
      "enable_fault_tolerance": true,
      "enable_scale_p2d": true,
@@ -180,7 +180,7 @@ L3及以下不触发ScaleP2D：L3需人工介入，L2走Token重推等其他策�
 
    特性生效时出现以下关键字：
 
-   ```text
+   ```output
    FaultManager initialized.
    Fault tolerance strategy center started
    FaultManager started.
@@ -190,7 +190,7 @@ L3及以下不触发ScaleP2D：L3需人工介入，L2走Token重推等其他策�
 
    P / D实例注册后，FaultManager会为对应节点拉起ResourceMonitor，例如：
 
-   ```text
+   ```output
    FaultManager update instance {job_id}-vllm-0-d0 with event: ObserverEvent.INSTANCE_INITIAL.
    Added instance 1 ({job_id}-vllm-0-d0) with 1 nodes
    Resource monitor started for node {decode-node}
@@ -232,7 +232,7 @@ Controller日志出现`instance_not_in_instance_manager`或`instance_not_found`�
 2. 执行`kubectl get pod -n {namespace}`，确认Decode实例Pod仍存在。
 3. 查看Controller日志中InstanceManager的注册/删除记录。
 
-### ScaleP2D not needed + initial/active
+### ScaleP2D not needed: initial/active
 
 **问题描述**
 
