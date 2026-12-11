@@ -9,7 +9,7 @@
 - NodeManager 每个实例维护单个虚拟推理 monitor（仅 vLLM），初始绑定 DP0，DP 缩容提交后自动迁移到新的 DP Master；周期性探测原生引擎 GET /health，首次观察到当前 target READY 后幂等启动虚拟推理循环。
 - 虚拟推理请求直接发往 vLLM 引擎推理面 POST /v1/completions。
 - 虚拟推理达到失败阈值时，仅使 endpoint 呈现 UNHEALTHY/ABNORMAL，不终止进程、不重启引擎。
-- HeartbeatManager 将运行时 `UNHEALTHY` 映射为心跳 `ABNORMAL`；Daemon 连续 5 次观察到 abnormal 后触发 Pod 自杀重调度（k8s 重启容器）。虚拟推理本身不直接杀进程；若开启引擎 relaunch，Controller 还可能收到 abnormal 上报并触发引擎原地重启。
+- HeartbeatManager 将运行时 `UNHEALTHY` 映射为心跳 `ABNORMAL`；Daemon 连续 5 次观察到 abnormal 后触发 Pod 自杀重调度（K8s 重启容器）。虚拟推理本身不直接终止进程；若开启引擎 relaunch，Controller 还可能收到 abnormal 上报并触发引擎原地重启。
 
 使用虚拟推理功能的优势：
 
@@ -24,7 +24,7 @@
 - warmup（首次）请求：使用 `health_check_config.virtual_inference_warmup_timeout`，默认300秒。
 - 周期性请求：使用`health_check_config.virtual_inference_timeout`（默认5秒），仅对vLLM生效、用户可配置。
 
-**vLLM引擎**：向推理面`POST /v1/completions`，请求体为`prompt: "1"`、`max_tokens: 1`，`X-Request-Id` 携带 `{微秒时间戳}_virtual` 标识（例如 `1693123456789123_virtual`）。vLLM layerwise decode（`dispatch_profile=trigger`）额外携带`kv_transfer_params.do_virtual: true`及PD分离相关字段；handoff decode与Prefill/Union角色发送普通completion请求。
+**vLLM引擎**：向推理面`POST /v1/completions`，请求体为`prompt: "1"`、`max_tokens: 1`，`X-Request-Id` 携带 `{微秒时间戳}_virtual` 标识（例如 `1693123456789123_virtual`）。vLLM layerwise decode（`dispatch_profile=trigger`）额外携带`kv_transfer_params.do_virtual: true`及PD分离相关字段；handoff Decode与Prefill/Union角色发送普通completion请求。
 
 **SGLang引擎**：NodeManager拉起SGLang时将`SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION`环境变量显式写入启动命令env并恒为`true`（不受容器外部同名环境变量影响，也不受`enable_virtual_inference`影响），使SGLang的`/health`使用自身生成式健康检查，会自动做虚拟推理请求验证；Motor对SGLang不发起任何虚拟推理请求。SGLang心跳超时使用`health_collector_timeout` / `health_collector_timeout_retry_attempts`，不使用`virtual_inference_timeout`。
 

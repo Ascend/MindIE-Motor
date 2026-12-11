@@ -1,4 +1,4 @@
-# 基于麒麟系统的 MindIE Motor 镜像制作指导
+# 基于麒麟系统的 MindIE Motor镜像制作指导
 
 > 本文介绍在麒麟 V11（Kylin Linux Advanced Server V11，代号 Swan25）aarch64 服务器上，基于 vLLM 0.30.0 与 vllm-ascend 0.30.0 制作包含 MindIE Motor 的推理镜像的完整流程，包括版本配套、制作步骤、镜像验证、镜像分发和常见问题处理。本文配套的参考 Dockerfile 见[附录 A](#附录-a参考-dockerfile)。
 
@@ -73,7 +73,7 @@ triton-ascend==3.6.0.post2
 因此构建过程分为两段：
 
 1. 构建 vLLM 时使用 torch 2.13.0 作为构建依赖。
-2. 安装 vllm-ascend 依赖时替换为 torch 2.10.0、torch_npu 2.10.0.post7 等运行时版本。
+2. 安装 vllm-ascend 依赖时替换为 torch 2.10.0、TorchNPU 2.10.0.post7 等运行时版本。
 
 最终镜像内 torch 为 2.10.0+cpu，vLLM 可正常导入。若后续出现 vLLM 运行时的 ABI 问题，需将 vLLM 固定到与 vllm-ascend 0.30.0 完全匹配的 commit，而不是 GitHub 的 `v0.30.0` 标签。
 
@@ -86,7 +86,7 @@ triton-ascend==3.6.0.post2
 | 缺少 `hostname`、`flock` 等基础命令 | 安装 `util-linux`、`hostname`；CANN `.run` 安装包会调用 `flock`、`wget`、`gcc` |
 | 系统 Python 为 3.11 | 源码编译 Python 3.12.16 并安装到 `/usr/local`，CANN `.run` 的 pyACL 会装入当前 `python3` |
 | bisheng、cce-ld 找不到 crt 文件 | 将 GCC 12 的 `crt*.o`、`libgcc*` 链接到 `/usr/lib64`，并设置 `LIBRARY_PATH` |
-| HCC 的 g++ 为 GCC 7.3 | HCC 编译器仅用于 AICPU 编译；为其增加包装脚本，执行前 `unset CPLUS_INCLUDE_PATH`，使 bisheng 使用 GCC 12 头文件 |
+| HCC 的 g++ 为 GCC 7.3 | HCC 编译器仅用于 AI CPU 编译；为其增加包装脚本，执行前 `unset CPLUS_INCLUDE_PATH`，使 bisheng 使用 GCC 12 头文件 |
 | 系统无 `clang-15` | 安装系统 `clang`；triton-ascend 使用 cp312 wheel，不在镜像内源码编译 |
 | 无 `delgroup` 命令 | 使用 `groupdel` 替代，依次执行 `userdel`、`groupdel`、`groupadd` |
 | 构建机无 NPU 驱动 | 为 vllm-ascend 的 `build_aclnn.sh` 中的 `.run` 增加 `--force`，跳过环境校验 |
@@ -109,7 +109,7 @@ vLLM 构建依赖的 torch 2.13.0、运行时 torch 2.10.0、triton 3.6.0、nump
 
 - Docker Engine 24 及以上版本，支持 BuildKit 和 `--platform linux/arm64`。
 - 磁盘：镜像约 25 GB，加上构建缓存与本地 wheel，建议预留 50 GB 以上可用空间。
-- 构建上下文：参考 Dockerfile（见附录 A）、`wheels/`（[4.3](#43-准备本地-wheel) 的 7 个 wheel，附录 Dockerfile 默认从本地安装）、可选代理 CA `proxy-ca.pem`。MindIE Motor 源码由 Dockerfile 在构建阶段从 GitCode 自动克隆，无需提前下载（无法访问 GitCode 时见 3.5 节）。
+- 构建上下文：[参考 Dockerfile](#附录-a参考-dockerfile)、`wheels/`（[4.3 准备本地 wheel](#43-准备本地-wheel) 的 7 个 wheel，附录 Dockerfile 默认从本地安装）、可选代理 CA `proxy-ca.pem`。MindIE Motor 源码由 Dockerfile 在构建阶段从 GitCode 自动克隆，无需提前下载（无法访问 GitCode 时见 [3.5 MindIE Motor 源码获取方式](#35-mindie-motor-源码获取方式)）。
 - 内存建议 32 GB 以上，编译 vllm-ascend 自定义算子与 Rust frontend 时对内存要求较高。
 
 ### 3.3 网络与软件源

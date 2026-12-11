@@ -310,7 +310,7 @@ kubectl -n default exec etcd-0 -- etcdctl \
   endpoint health
 ```
 
-确认3个Pod运行在不同节点，且3个endpoint均返回`is healthy`。
+确认3个Pod运行在不同节点，且3个Endpoint均返回`is healthy`。
 
 ## 启用主备倒换特性
 
@@ -392,7 +392,7 @@ kubectl -n default exec etcd-0 -- etcdctl \
 
 **准备证书文件，无需重复修改Motor挂载模板。** 默认`infer_service_set`和`multi_deployment`模板均已将宿主机的`/mnt`挂载到Controller、Coordinator容器的`/mnt`。在所有可能调度这两个组件的节点上，将前面生成的`ca.pem`、`client.pem`、`client.key`放到`/mnt/motor-etcd-tls/`，保证文件内容一致、容器运行用户可读，且私钥仅对所需用户开放。
 
-`/mnt`是各节点的本地目录，不会自动同步；若只有当前节点放置了证书，主备切换到另一节点后仍会连接失败。只分发上述3个文件，不要复制整个证书生成目录。
+`/mnt`是各节点的本地目录，不会自动同步；若只有当前节点放置了证书，主备倒换到另一节点后仍会连接失败。只分发上述3个文件，不要复制整个证书生成目录。
 
 **在`user_config.json`中添加以下配置，两个组件共用一份ETCD TLS设置：**
 
@@ -448,7 +448,7 @@ kubectl -n {Motor命名空间} delete pod {主Pod名}
 | 现象 | 处理方法 |
 |------|----------|
 | 备Pod长期为`0/1` | 正常，备节点不承接业务；此时应存在一个正常就绪的主Pod。 |
-| 两个Pod长期均为`0/1` | 检查ETCD的3个endpoint健康状态、连接地址、网络和组件日志；启用TLS时再检查证书路径、有效期、CA及服务端SAN。不能仅凭READY断定选主失败。 |
+| 两个Pod长期均为`0/1` | 检查ETCD的3个Endpoint健康状态、连接地址、网络和组件日志；启用TLS时再检查证书路径、有效期、CA及服务端SAN。不能仅凭READY断定选主失败。 |
 | 启用TLS后连接失败 | 确认服务端与客户端均启用TLS；配置位于`motor_deploy_config.tls_config.etcd_tls_config`，每个候选节点上均已放置客户端证书，且容器用户可读取。 |
 | ETCD Pod一直处于Pending状态 | 确认已准备3个可调度节点及各自的数据目录，检查本地卷的节点绑定和Pod调度事件。 |
 | Motor备Pod一直处于Pending状态 | 检查可调度节点数量、资源和污点，确认满足主备跨节点的反亲和约束。 |

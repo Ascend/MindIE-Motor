@@ -1,6 +1,6 @@
 # MindIE Motor镜像使用
 
-本文介绍 MindIE Motor 镜像的获取、制作、升级与卸载方法。可按下面的指引选择要看的章节：
+本文介绍 MindIE Motor 镜像的获取、制作、升级与卸载方法。可按章节标题选择需要阅读的内容。
 
 1. 使用官方镜像 —— 能访问昇腾镜像仓库，直接下载官方完整镜像。
 
@@ -62,7 +62,7 @@
     make build-pymotor-image
     ```
 
-    默认生成 `mindie-motor-vllm:master`，基础镜像为 Atlas 800I A2 推理服务器 Ubuntu 版本。构建其他硬件或操作系统时，通过 `BASE_IMAGE` 指定基础镜像，不需要修改 Dockerfile：
+    默认生成 `mindie-motor-vllm:master`，基础镜像为 Atlas 800I A2推理服务器 Ubuntu 版本。构建其他硬件或操作系统时，通过 `BASE_IMAGE` 指定基础镜像，不需要修改 Dockerfile：
 
     ```bash
     # Atlas 800I A3超节点服务器 Ubuntu
@@ -119,7 +119,7 @@
 
 1. <a id="获取基础镜像以vllm-ascend为例"></a>获取基础镜像。
 
-    打开 [RED HAT](https://quay.io/repository/ascend/vllm-ascend?tab=tags)，点击需要下载的版本。以 v0.13.0 版本为例，下载命令为：
+    打开 [Red Hat](https://quay.io/repository/ascend/vllm-ascend?tab=tags)，点击需要下载的版本。以 v0.13.0 版本为例，下载命令为：
 
     ```bash
     docker pull quay.io/ascend/vllm-ascend:v0.13.0

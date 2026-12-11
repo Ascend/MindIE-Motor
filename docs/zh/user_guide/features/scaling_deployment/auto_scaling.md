@@ -8,14 +8,14 @@
 
 HPA（Horizontal Pod Autoscaler）通过External Metrics Adaptor或Prometheus + Prometheus Adapter获取MindIE Motor汇聚的引擎级负载指标（如排队请求数、TPS、KV Cache使用率等），按用户配置的扩缩容阈值调整实例副本数：
 
-- Infer Operator后端：`HPA → Infer Operator管理的角色工作负载 → Engine Pods`。
-- RBG后端：`HPA → RoleBasedGroupScalingAdapter → RoleBasedGroup Role → RoleInstance / Engine Pods`。
+- Infer Operator后端：HPA → Infer Operator管理的角色工作负载 → Engine Pods。
+- RBG后端：HPA → RoleBasedGroupScalingAdapter → RoleBasedGroup Role → RoleInstance / Engine Pods。
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────┐
 │                             K8s Cluster                                │
 │                                                                        │
-│  Engine Pods（Prefill / Decode / Encode / union）                      │
+│  Engine Pods (Prefill / Decode / Encode / union)                       │
 │        │ /metrics                                                      │
 │        ▼                                                               │
 │  MindIE Motor Coordinator                                              │
@@ -26,7 +26,7 @@ HPA（Horizontal Pod Autoscaler）通过External Metrics Adaptor或Prometheus + 
 │        ▼                                                               │
 │       HPA                                                              │
 │        │                                                               │
-│        ├── infer_service_set ──> Infer Operator ──> Engine Pods         │
+│        ├── infer_service_set ──> Infer Operator ──> Engine Pods        │
 │        │                                                               │
 │        └── rbg ──> RoleBasedGroupScalingAdapter                        │
 │                         │                                              │
@@ -49,7 +49,7 @@ HPA（Horizontal Pod Autoscaler）通过External Metrics Adaptor或Prometheus + 
 |----------|------|
 | 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li></ul> |
 | 部署场景 | 支持`infer_service_set`和`rbg`部署模式。<ul><li>Infer Operator：在角色模板中配置`scalingPolicy`，或使用`user_config.json`顶层的`scaling_policy`；</li><li>RBG：使用`user_config.json`顶层的`scaling_policy`，deployer生成HPA和CoordinatedPolicy，并启用对应Role的ScalingAdapter；</li><li>PD分离：为`prefill`、`decode`角色分别配置；含Encode角色的RBG拓扑也可为`encode`配置；</li><li>PD混部：为`union`角色配置，且必须显式指定`metric`；`encode`同样没有默认指标，启用时必须显式指定`metric`；</li><li>`multi_deployment`、`single_container`不支持本文自动扩缩容。</li></ul>Controller、Coordinator不在扩缩容范围内。 |
-| 特性互斥 | 静态扩缩容与动态扩缩容互斥，不能叠加使用。 |
+| 特性互斥 | 手动扩缩容与自动扩缩容互斥，不能叠加使用。 |
 | 软件依赖 | Infer Operator后端要求Infer Operator ≥ 26.1.0并支持角色级`scalingPolicy`；RBG后端要求集群已安装`workloads.x-k8s.io/v1alpha2`相关CRD及控制器，具体前置条件参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。两种后端的指标接入均可选择External Metrics Adaptor或Prometheus + Prometheus Adapter。 |
 | 其他限制 | <ul><li>缩容存在稳定窗口（默认 5 分钟），避免负载短暂波动导致频繁扩缩；</li><li>扩容的新实例没有 KV Cache 缓存，Prefix Cache 特性会逐步重建缓存，因此新实例的推理性能可能出现小幅度劣化并在一段时间后恢复；</li><li>建议 `minReplicas` 至少设为 1，避免缩容到 0 导致服务完全不可用；</li><li>Counter 类型指标（如 token 总数）不会因 /metrics 请求而重置，建议优先使用 Gauge 类型指标或 MindIE Motor 计算的 TPS 指标作为扩缩容依据；</li><li>若使用不带 `type` 参数的 /metrics 端点（默认 `full`），HPA 获取到的是全局聚合值；按 Prefill/Decode 角色独立扩缩容时，External Metrics Adaptor 需分别请求 `type=role` 视图，Prometheus 路径需在抓取或 PromQL 中按角色聚合。</li></ul> |
 
@@ -526,7 +526,7 @@ Infer Operator后端除修改YAML模板外，也可在`user_config.json`顶层�
 
 **解决步骤**
 
-1. 确认服务运行于`infer_service_set`或`rbg`模式；不支持的模式改见[手动扩缩容](manual_scaling.md)。
+1. 确认服务运行于`infer_service_set`或`rbg`模式；不支持的模式请参见[手动扩缩容](manual_scaling.md)。
 2. Infer Operator后端执行[配置步骤 2](#step-4)生成并应用配置，检查`output_yamls/infer_service.yaml`中各角色是否包含`scalingPolicy`。
 3. RBG后端检查顶层`scaling_policy`是否为空、对应Role的`replicas`是否大于0，并查看生成的HPA是否指向`RoleBasedGroupScalingAdapter`。
 4. 根据后端检查Infer Operator事件与日志，或RBG控制器、ScalingAdapter和CoordinatedPolicy事件。
