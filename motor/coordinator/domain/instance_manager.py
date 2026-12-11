@@ -860,6 +860,7 @@ class InstanceManager:
                         )
                 self._register_kv_instance([old], False)
                 old.endpoints = endpoints
+                old.invalidate_endpoints_cache()
                 old.recovery_paused = new.recovery_paused
                 self._endpoint_id_cache.pop(old.id, None)
                 self._register_kv_instance([old])

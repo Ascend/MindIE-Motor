@@ -54,6 +54,7 @@ class RecoveryContext:
     hardware_fault_codes: tuple[int, ...] = ()
     recovery_hardware_severe: bool = False
     fault_scheduling: str = ""
+    l1_hardware_fault_keys: tuple[str, ...] = ()
 
 
 class RecoverySource(str, Enum):

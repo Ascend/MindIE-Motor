@@ -11,7 +11,7 @@ Motor负责故障收集、缩容门禁（FtGate）、向 NodeManager 下发 FT �
 1. NodeManager轮询原生引擎 FT 状态，并结合 MindCluster ConfigMap、节点状态上报硬件/软件故障；Controller FaultManager 在收集窗口内汇总各 DP rank 证据。
 2. 满足DP缩容条件且 FtGate 通过时，FaultManager 选择 `DpScaleDownStrategy`，将待移除的**原始 DP rank** 列表下发到各幸存 NodeManager，由引擎异步完成缩容。
 3. 缩容提交后，Motor在 `execution_deadline_sec` 内轮询幸存引擎直至 FT 状态恢复为 HEALTHY；失败或超时则进入整实例重配置/重调度等既有恢复路径。
-4. 成功后实例进入 `SCALED_DOWN_RUNNING` 阶段，Coordinator按更新后的 DP 视图继续调度；若开启 `enable_dp_scale_up`，且某 Pod 内全部 DP rank 均已移除，Motor会停止对应 NodeManager，由集群回收空 Pod 资源。
+4. 成功后实例进入 `SCALED_DOWN_RUNNING` 阶段，Coordinator按更新后的 DP 视图继续调度。
 
 ### 约束与限制
 
@@ -20,9 +20,9 @@ Motor负责故障收集、缩容门禁（FtGate）、向 NodeManager 下发 FT �
 | 硬件 | 仅 **Atlas 800I A3超节点服务器支持**；典型场景为大 EP、多 Pod 多 DP 部署。缩容依赖 MC2 / MegaMoE Mask 容错，当前仅在 A3 形态验证。 |
 | 推理引擎 | 仅 **vLLM** 在开启引擎侧 `enable_fault_tolerance` 时具备DP域缩容执行能力；SGLang不支持。**Prefill 角色不支持**本特性。引擎侧 `user_config` / `env.json` 及版本组合等，详细约束请参见[引擎使用约束](#引擎使用约束)。 |
 | Motor 开关 | `motor_controller_config.fault_tolerance_config.enable_fault_tolerance` 与 `enable_dp_scale_down` 须同时为`true`；关闭总FT开关时DP缩容不执行。 |
-| 部署方式 | 推荐 K8s + Infer Operator / InferServiceSet。启用 DP 缩容且 Decode/Union 开启引擎 FT 时，Deployer 为推理 Pod 生成 `fault-scheduling: external-force-pod-failed` 与 `pod-rescheduling: on`，详见[实例重调度](./instance_rescheduling.md)。 |
+| 部署方式 | 推荐 K8s + Infer Operator / InferServiceSet。启用 DP 缩容且 Decode/Union 开启引擎 FT 时，Deployer 为推理 Pod 自动生成 `fault-scheduling: external-force-pod-failed` 与 `pod-rescheduling: on`，详见[实例重调度](./instance_rescheduling.md)。 |
 | 特性互斥 | 与[容器快照](../scaling_deployment/container_snapshot.md)不可叠加。 |
-| 业务连续性 | 缩容执行期间实例会短暂摘流；成功后以较小 DP 规模继续服务，需评估可接受的最小 DP 数与专家冗余。 |
+| 业务连续性 | 缩容执行期间实例会短暂摘流；成功后以较小 DP 规模继续服务，需自行评估可接受的最小 DP 数与专家冗余。 |
 
 #### 引擎使用约束
 
@@ -33,7 +33,7 @@ Motor负责故障收集、缩容门禁（FtGate）、向 NodeManager 下发 FT �
 | 序号 | 使用约束 | 相关配置 / 环境 | 补充说明 |
 | ---- | -------- | --------------- | -------- |
 | 1 | Motor与引擎FT开关 | Controller：`enable_fault_tolerance`、`enable_dp_scale_down`为`true`；**Decode或Union**的`engine_config.enable_fault_tolerance`为`true` | Prefill不支持DP域缩容 |
-| 2 | 权重加载与量化 | 仅vLLM默认we为`DefaultModelLoader`；**仅 W8A8**，删除MTP / speculative配置 | 转测示例可用DSV4-Flash-W8A8；自定义加载器（如：runai_streamer）暂不支持 |
+| 2 | 权重加载与量化 | 仅vLLM默认为`DefaultModelLoader`；| 转测示例可用DSV4-Flash-W8A8；自定义加载器（如：runai_streamer）暂不支持 |
 | 3 | 不支持PCP | `prefill_context_parallel_size` = 1，`enable_dsa_cp` = false | — |
 | 4 | 部署角色与CUDA Graph | 仅**Decode / Union**；`max_num_batched_tokens` ≤ `cudagraph_capture_sizes` 最大值 | 示例：`max_num_batched_tokens`: 32，`cudagraph_capture_sizes`: [4,8,12,16,20,24,28,32] |
 | 5 | 外部负载均衡 | `data_parallel_external_lb` = true，`data_parallel_size_local` = 1 | 每API Server仅一个Engine |
@@ -44,6 +44,7 @@ Motor负责故障收集、缩容门禁（FtGate）、向 NodeManager 下发 FT �
 | 10 | DP同步走CPU通信组 | 开启容错后由框架自动设置 | DP同步仅Gloo（CPU），不能依赖 HCCL |
 | 11 | 硬件超时代答 |Atlas 800I A3超节点服务器默认约23秒 | 可能偶发Motor缩容超时后走[实例重调度](./instance_rescheduling.md) |
 | 12 | 故障感知与超时配平 | `cpu_distributed_timeout_seconds`、`additional_config` 中 FT 通信超时；`motor_engine_*_env` 中 `HCCL_EXEC_TIMEOUT`（如：29） | 空闲DP无流量时感知慢。**正常缩容恢复小于30秒**；感知过长时最长约**1分钟**后走重调度；须同步评估 `execution_deadline_sec` |
+| 13 | 支持算子 Mask | `additional-config.enable_fused_mc2` | 不配置时默认走MC2算子，若需配置为MegaMOE算子，可配置该值为 `2`，具体MegaMOE算子相关使用信息详见vLLM-Ascend相关说明。 |
 
 #### RAS能力边界（特性叠加）
 
@@ -67,9 +68,9 @@ Motor负责故障收集、缩容门禁（FtGate）、向 NodeManager 下发 FT �
 ### 环境准备
 
 - 已按 [PD分离服务部署（基于vLLM推理引擎）](../../deployment/k8s/pd_disaggregation_deployment.md) 或 **Decode/Union** PD 混部完成 Motor 服务部署；集群节点为 **Atlas 800I A3超节点服务器**，Controller、Coordinator 与各推理 Pod 正常注册。
-- 目标实例使用V3.2.0版本Motor镜像拉起，模型为 **W8A8**、默认权重加载器，且**未启用MTP**；引擎已按[引擎使用约束](#引擎使用约束)配置 `user_config` 与 `env.json`（见[配置示例](#配置示例)）。
+- 目标实例使用Motor镜像拉起，引擎已按[引擎使用约束](#引擎使用约束)配置 `user_config` 与 `env.json`（见[配置示例](#配置示例)）。
 - `env.json` 中在 **`motor_common_env`** 配置 `ASCEND_LOCAL_COMM_RES`（见引擎约束第 7 条）；`TASK_QUEUE_ENABLE`、`HCCL_ASYNC_ERROR_HANDLING`、`HCCL_EXEC_TIMEOUT` 等写入 **`motor_engine_decode_env`** 或 **`motor_engine_union_env`**（见第 8–12 条）。
-- 若镜像内引擎尚未包含DP缩容相关实现，需在容器启动、执行 `engine.sh` **之前**应用 v3.2.0 版本 Motor Deployer 提供的容错补丁。补丁合入后路径为：
+- 若使用 MindIE-Motor v3.2.0 配套镜像，镜像内引擎尚未包含DP缩容相关实现，需在容器启动、执行 `engine.sh` **之前**应用 v3.2.0 版本 Motor Deployer 提供的容错补丁。补丁合入后路径为：
 
     ```bash
     # 在 deployer/startup/boot.sh 中、source engine.sh 之前插入
@@ -80,7 +81,9 @@ Motor负责故障收集、缩容门禁（FtGate）、向 NodeManager 下发 FT �
 
     将 `/path/to/deployer` 替换为容器内 `examples/deployer` 的实际挂载路径。可通过环境变量 `PYTHON` 指定用于 `pip show` 定位安装目录的解释器，默认 `python3`。若同时使用容器快照补丁，须**先应用容错补丁，再应用快照补丁**。
 
-- 集群具备MindCluster故障管理与（可选）Infer Operator外部调度能力；缩容后空Pod回收依赖`enable_dp_scale_up`与集群调度器行为。
+    MindIE-Motor >= v3.3.0 以及 vLLM >= 0.34 配套版本后无需手动 apply patches。
+
+- 集群具备MindCluster故障管理与（可选）Infer Operator外部调度能力。
 
 ### 配置示例
 
@@ -92,13 +95,11 @@ DP 域缩容的 Controller 开关集中在 `motor_controller_config.fault_tolera
 "motor_controller_config": {
   "fault_tolerance_config": {
     "enable_fault_tolerance": true,
-    "fault_collection_timeout_seconds": 60,
     "enable_dp_scale_down": true,
-    "enable_dp_scale_up": false,
     "dp_scale_down_config": {
       "request_timeout_sec": 10.0,
       "poll_interval_sec": 1.0,
-      "execution_deadline_sec": 30
+      "execution_deadline_sec": 60
     }
   }
 }
@@ -129,6 +130,8 @@ DP 域缩容的 Controller 开关集中在 `motor_controller_config.fault_tolera
 }
 ```
 
+注：针对 `ft_communication_abort_timeout` 参数，在vLLM >= 0.34 后更名为 `npu_op_timeout_seconds`，若不配置时，引擎默认值为60。
+
 **env.json（节选）**
 
 与 `user_config.json` 一并交给 Deployer。`ASCEND_LOCAL_COMM_RES` 须写在 **`motor_common_env`**；角色相关变量写在 **`motor_engine_decode_env`**（PD 混部为 **`motor_engine_union_env`**）。
@@ -146,12 +149,11 @@ DP 域缩容的 Controller 开关集中在 `motor_controller_config.fault_tolera
 }
 ```
 
-勿配置 MTP（如 `speculative_config` / `speculative-config` 的 `method: mtp`）。`num_redundant_experts` 须按模型与预期连续缩容次数规划。`data_parallel_size` 须大于1才有缩容意义。`env.json` 字段说明见各[部署指南](../../deployment/README.md)与 `model_configs` 典配。更多参数见 [user_config.json 配置参考](../../configuration/config_reference.md#motor_controller_config) 与 [motor_engine_prefill_config / motor_engine_decode_config](../../configuration/config_reference.md#motor_engine_prefill_configmotor_engine_decode_config)。
+`num_redundant_experts` 须按模型与预期连续缩容次数规划。`data_parallel_size` 须大于1才有缩容意义。`env.json` 字段说明见各[部署指南](../../deployment/README.md)与 `model_configs` 典配。更多参数见 [user_config.json 配置参考](../../configuration/config_reference.md#motor_controller_config) 与 [motor_engine_prefill_config / motor_engine_decode_config](../../configuration/config_reference.md#motor_engine_prefill_configmotor_engine_decode_config)。
 
 | 参数 | 说明 |
 | ---- | ---- |
 | enable_dp_scale_down | Controller统一控制DP缩容，默认为false。 |
-| enable_dp_scale_up | 缩容成功后是否在Pod内全部DP rank移除时停止NodeManager以回收空Pod，默认为false；关闭时保留空Pod，不影响卡级缩容结果。 |
 | dp_scale_down_config.request_timeout_sec | Controller调用NodeManager FT接口超时，须为NodeManager到引擎的默认5秒请求留出余量。 |
 | dp_scale_down_config.poll_interval_sec | 等待引擎完成缩容的轮询间隔。 |
 | dp_scale_down_config.execution_deadline_sec | Motor侧等待引擎缩容恢复的最长时间；超时进入原故障恢复流程。 |
@@ -166,7 +168,7 @@ kubectl get pod -n {namespace} \
 ### 验证特性
 
 > [!WARNING] 警告
-> 故障注入与DP缩容验证会中断目标实例上的请求，请在测试环境进行，并保证仍有足够幸存DP容量。
+> 故障注入与DP缩容验证可能会中断目标实例上的请求，请在测试环境进行，并保证仍有足够幸存DP容量。
 
 1. 记录目标实例ID与各Pod的DP布局（可通过Controller实例查询或部署配置确认）。
 2. 向Decode实例注入`pkill -9 VLLM::Worker_DP`进程。
@@ -197,12 +199,12 @@ kubectl get pod -n {namespace} \
 
 ### 缩容超时或回退整实例恢复
 
-`execution_deadline_sec`内引擎FT状态未回到HEALTHY时，Motor会保留实际阶段并记录`stage=failed`，待旧任务及清理退出后交给公共 fallback 决策。对齐结论要求**正常缩容恢复时间小于30秒**；若因Atlas 800I A3超节点服务器超时代答（默认约23秒）、空闲DP无流量导致感知滞后或算子超时配平不当，可能偶发超时并走实例重调度。可适当增大`execution_deadline_sec`（上限600），并与`cpu_distributed_timeout_seconds`、`ft-communication-abort-timeout`、`HCCL_EXEC_TIMEOUT`一并评估；确认已应用0.30.0容错补丁。
+`execution_deadline_sec`内引擎FT状态未回到HEALTHY时，Motor会保留实际阶段并记录`stage=failed`，待旧任务及清理退出后交给公共 fallback 决策。**正常缩容恢复时间小于30秒**；若因Atlas 800I A3超节点服务器超时代答（默认约23秒）、空闲DP无流量导致感知滞后或算子超时配平不当，可能偶发超时并走实例 relaunch /重调度。可适当增大`execution_deadline_sec`（上限600），并与`cpu_distributed_timeout_seconds`、`ft-communication-abort-timeout` / `npu_op_timeout_seconds`、`HCCL_EXEC_TIMEOUT`一并评估。
 
 ### 与手动/自动实例扩缩容的区别
 
 - **手动/HPA扩缩容**：修改`p_instances_num` / `d_instances_num`或HPA replicas，增减的是**Prefill/Decode实例Pod个数**。
-- **DP域缩容**：同一实例内减少**DP rank**；InferServiceSet replicas不变，除非开启`enable_dp_scale_up`后集群回收空Pod。
+- **DP域缩容**：同一实例内减少**DP rank**；InferServiceSet replicas不变，除非开启`enable_dp_scale_up`后回收空Pod。
 
 ### 与容器快照同时开启
 

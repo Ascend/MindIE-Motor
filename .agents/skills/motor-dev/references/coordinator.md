@@ -571,6 +571,9 @@ endpoint-based DEL validates the role plus the order-independent physical endpoi
 ports, and `headless`) while ignoring order-derived endpoint IDs and endpoint map keys. An explicit ID-only DEL remains
 available for administrative removal.
 
+Endpoint-only SET preserves live instance and survivor endpoint objects. After replacing `endpoints`,
+invalidate the Instance endpoint cache before KV re-registration and clear the manager's endpoint-ID cache.
+
 ADD, SET and RESUME resolve every submitted `role` to a `PDRole` in `_validate_refresh_instances`, i.e. **before** the
 list is applied. Role resolution otherwise happens while inserting into the role pool (`_add_instance_to_available_pool`
 → `_role_to_pdrole`), so a single unmappable role would leave the earlier entries of the same request registered while

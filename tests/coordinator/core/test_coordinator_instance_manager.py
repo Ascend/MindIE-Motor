@@ -112,12 +112,14 @@ class TestInstanceManager:
         instance.recovery_paused = True
         await manager.refresh_instances(EventType.ADD, [instance])
         survivor.workload.active_tokens = 123
+        assert {ep.id for ep in instance.get_all_endpoints()} == {1, 2}
         smaller = Instance.model_validate(instance.model_dump())
         smaller.endpoints[survivor.ip].pop(2)
         changed, deleted = await manager.refresh_instances(EventType.SET, [smaller])
         assert changed and deleted == []
         live = manager.get_available_instances()[instance.id]
         assert live is instance
+        assert live.get_all_endpoints() == (survivor,)
         assert live.endpoints[survivor.ip][1] is survivor
         assert survivor.workload.active_tokens == 123
         assert live.recovery_paused
@@ -125,6 +127,7 @@ class TestInstanceManager:
         full.endpoints[survivor.ip][2] = removed
         await manager.refresh_instances(EventType.SET, [full])
         assert set(live.endpoints[survivor.ip]) == {1, 2}
+        assert {ep.id for ep in live.get_all_endpoints()} == {1, 2}
         assert survivor.workload.active_tokens == 123
 
     def test_has_required_instances_from_role_topology(self):

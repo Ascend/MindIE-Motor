@@ -219,6 +219,8 @@ DP scale-down `execute()` retains preparation and the outer abort/executor clean
 NodeManager commit and post-commit publication/user-recovery phases are separate methods in the same strategy.
 The execution deadline spans apply through commit; `mutation_started` is set immediately before dispatch, and
 `committed` is accepted before post-commit runtime updates so publication failures do not abort a committed round.
+L1 hardware alert changes do not cancel an in-flight scale-down; L2–L6 evidence and new DEAD ranks retain
+their existing cancellation rules. Cancellation reports its cause separately from execution timeout.
 
 - FM owns fault facts, one task slot per instance and settlement. Initial selection and preparation updates share
   `_build_engine_recovery_plan`; initial selection passes its locked snapshot to preserve lock ordering.
@@ -314,7 +316,7 @@ The execution deadline spans apply through commit; `mutation_started` is set imm
 | `motor/controller/fault_tolerance/engine_recovery/planner.py` | Static admission, initial strategy selection and failure handoff decisions |
 | `motor/controller/fault_tolerance/engine_recovery/runner.py` | Common task owner for collection, endpoint probing, child execution, cancellation and handoff |
 | `motor/controller/fault_tolerance/strategy/engine_ft/dp_scaling/topology.py` | Fault-to-rank normalization and Pod-to-DP topology resolution |
-| `motor/controller/fault_tolerance/strategy/engine_ft/dp_scaling/strategy.py` | DP scale-down execution, pre-apply readiness, current-fault checks and guard renewal |
+| `motor/controller/fault_tolerance/strategy/engine_ft/dp_scaling/scale_down.py` | DP scale-down execution, pre-apply readiness, current-fault checks and guard renewal |
 | `motor/controller/fault_tolerance/pod_lifecycle.py` | One-shot Error-Pod stop dispatch; MindCluster owns subsequent recycling |
 | `motor/controller/fault_tolerance/engine_recovery/serving.py` | Immutable surviving-endpoint projections used for Coordinator DEL/ADD/SET publication |
 | `motor/controller/fault_tolerance/strategy/strategy.py` | Strategy map generation (including A2 isolation Prefill/Decode/multi-pod union→NmSuicide; other Decode L6→ScaleP2D) |
