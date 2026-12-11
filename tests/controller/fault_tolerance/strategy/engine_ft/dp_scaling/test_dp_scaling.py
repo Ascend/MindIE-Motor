@@ -426,6 +426,22 @@ def test_terminal_status_falls_back_without_apply_retry(terminal):
     assert result.finalize.call_args.args[3] is False
 
 
+@pytest.mark.parametrize("status", ["unhealthy", "healthy"])
+def test_polling_cancellation_keeps_reason_instead_of_timeout(status):
+    def query(*_args):
+        strategy = renew.call_args.args[0]
+        if strategy.mutation_started:
+            strategy.evaluate_update(ScaleDownContext(pending_removed_ranks=(1,), fault_keys=("node:l2",)))
+        return {0: {"status": status if strategy.mutation_started else "unhealthy"}}
+
+    with patch.object(DpScaleDownStrategy, "_renew_guard", autospec=True) as renew:
+        result = _execute(statuses=query)
+    assert result.strategy.is_failed()
+    assert "hardware fault keys=['node:l2']" in result.runtime["last_error"]
+    assert "deadline exceeded" not in result.runtime["last_error"]
+    assert result.finalize.call_args.args[3] is False
+
+
 def test_status_query_failure_falls_back_without_apply_retry():
     result = _execute(
         statuses=[
@@ -1023,6 +1039,7 @@ def test_apply_dispatch_uses_execution_budget_before_result_poll():
     assert result.strategy.mutation_started
     assert result.strategy.is_failed()
     assert result.query.call_count == 1  # readiness only; dispatch used the execution budget
+    assert result.runtime["last_error"] == "DP scale-down recovery deadline exceeded"
     result.apply.assert_called_once()
     assert result.runtime["phase"] == FtPhase.SCALING_DOWN
 

@@ -219,6 +219,8 @@ DP scale-down `execute()` retains preparation and the outer abort/executor clean
 NodeManager commit and post-commit publication/user-recovery phases are separate methods in the same strategy.
 The execution deadline spans apply through commit; `mutation_started` is set immediately before dispatch, and
 `committed` is accepted before post-commit runtime updates so publication failures do not abort a committed round.
+L1 hardware alert changes do not cancel an in-flight scale-down; L2–L6 evidence and new DEAD ranks retain
+their existing cancellation rules. Cancellation reports its cause separately from execution timeout.
 
 - FM owns fault facts, one task slot per instance and settlement. Initial selection and preparation updates share
   `_build_engine_recovery_plan`; initial selection passes its locked snapshot to preserve lock ordering.

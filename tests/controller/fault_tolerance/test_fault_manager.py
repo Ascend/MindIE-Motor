@@ -2913,6 +2913,36 @@ def test_node_hardware_fault_selects_all_dp_ranks_on_faulty_nodes(
     assert context.all_dp_removed is False
 
 
+@pytest.mark.parametrize(
+    "initial_level,level",
+    [
+        (None, level)
+        for level in (FaultLevel.L1, FaultLevel.L2, FaultLevel.L3, FaultLevel.L4, FaultLevel.L5, FaultLevel.L6)
+    ]
+    + [(FaultLevel.L1, FaultLevel.L2)],
+)
+def test_scale_down_ignores_only_l1_hardware_updates(fault_manager_with_instances, initial_level, level):
+    manager = fault_manager_with_instances
+    node = manager.nodes["node_0"]
+    fault = FI(fault_type=HardwareFaultType.NODE_UNHEALTHY, npu_name="", fault_code=0x9002, fault_level=level)
+    with patch("motor.controller.fault_tolerance.fault_manager.InstanceManager") as instance_manager_cls:
+        instance_manager_cls.return_value.get_instance.return_value = _hardware_dp_instance()
+        node.hardware_fault_infos = (
+            {"fault": fault.model_copy(update={"fault_level": initial_level})} if initial_level is not None else {}
+        )
+        strategy = DpScaleDownStrategy()
+        strategy.bind_context(manager._build_recovery_context(1))
+        strategy.mutation_started = True
+        node.hardware_fault_infos = {"fault": fault}
+        context = manager._build_recovery_context(1)
+        strategy.evaluate_update(context)
+
+    key = hardware_fault_identity("node_0", fault)
+    assert key in context.fault_keys
+    assert (key in context.l1_hardware_fault_keys) == (level == FaultLevel.L1)
+    assert strategy.event.is_set() == (level != FaultLevel.L1)
+
+
 def test_l2_hardware_fault_covering_all_dp_is_not_actionable(
     fault_manager_with_instances,
 ):
@@ -3490,6 +3520,19 @@ def test_inactive_instance_planner_does_not_return_generated_recovery():
         FaultLevel.L3,
     )
     assert plan.strategy is None
+
+
+def test_user_recovery_preserves_l1_fault_keys(fault_manager):
+    context = ScaleDownContext(pending_removed_ranks=(1,), fault_keys=("l1",), l1_hardware_fault_keys=("l1",))
+    fault_manager.instances[1] = InstanceMetadata(instance_id=1)
+    with (
+        patch.object(fault_manager, "_build_recovery_context", return_value=context),
+        patch("motor.controller.fault_tolerance.fault_manager.InstanceManager") as instance_manager,
+        patch.object(fault_manager, "_submit_user_strategy") as submit,
+    ):
+        instance_manager.return_value.get_instance.return_value = _hardware_dp_instance()
+        fault_manager.start_user_recovery()
+    assert submit.call_args.args[2].l1_hardware_fault_keys == context.l1_hardware_fault_keys
 
 
 def _kill_recover_kwargs(instance_id: int, metadata: InstanceMetadata) -> dict:

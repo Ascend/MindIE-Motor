@@ -129,6 +129,7 @@ class DpScaleDownStrategy(_EngineFtStrategyBase):
         self.evidence_provider: Callable[[], SoftwareFaultEvidence] | None = None
         self.readiness_deadline = None
         self._guard_renew_at = 0.0
+        self._cancellation_reason: str | None = None
 
     @property
     def scale_down_context(self) -> ScaleDownContext:
@@ -141,11 +142,17 @@ class DpScaleDownStrategy(_EngineFtStrategyBase):
         if not self.mutation_started or self.event.is_set() or not isinstance(initial, ScaleDownContext):
             return
         new_dead = set(context.pending_removed_ranks) - set(initial.pending_removed_ranks)
-        new_keys = set(context.fault_keys) - set(initial.fault_keys)
+        new_keys = (set(context.fault_keys) - set(context.l1_hardware_fault_keys)) - (
+            set(initial.fault_keys) - set(initial.l1_hardware_fault_keys)
+        )
         new_versions = bool(initial.hardware_evidence_versions) and (
             set(context.hardware_evidence_versions) - set(initial.hardware_evidence_versions)
         )
         if new_dead or new_keys or new_versions:
+            self._cancellation_reason = (
+                "scale-down cancelled: new DEAD ranks=%s, hardware fault keys=%s, hardware versions=%s"
+                % (sorted(new_dead), sorted(new_keys), sorted(new_versions or ()))
+            )
             self.invalidated = True
             self.stop()
 
@@ -311,7 +318,7 @@ class DpScaleDownStrategy(_EngineFtStrategyBase):
         scale_down_config = config.dp_scale_down_config
         timeout = scale_down_config.request_timeout_sec
         if self.event.is_set():
-            self._fail(runtime, "scale-down cancelled before apply")
+            self._fail(runtime, self._cancellation_reason or "scale-down cancelled before apply")
             return None
         if self.evidence_provider is not None:
             self.consumed_evidence = {
@@ -324,7 +331,7 @@ class DpScaleDownStrategy(_EngineFtStrategyBase):
         try:
             self._renew_guard(groups, request_id, config, executor, deadline=deadline)
             if self.event.is_set():
-                self._fail(runtime, "scale-down cancelled during pre-apply guard renewal")
+                self._fail(runtime, self._cancellation_reason or "scale-down cancelled during pre-apply guard renewal")
                 return None
             apply_timeout = self._remaining_timeout(deadline, timeout)
             self.mutation_started = True
@@ -359,6 +366,8 @@ class DpScaleDownStrategy(_EngineFtStrategyBase):
                 return None
             # Recheck ownership after the engine query returns.
             runtime = self._transition(instance_id)
+            if self.event.is_set():
+                break
             outcome, failed_status = self._scale_down_outcome(
                 survivor_statuses,
                 wait_for_store_migration=bool(getattr(config, "enable_dp_scale_up", False)),
@@ -372,7 +381,12 @@ class DpScaleDownStrategy(_EngineFtStrategyBase):
             if outcome == "succeeded":
                 return runtime
             self.event.wait(min(scale_down_config.poll_interval_sec, max(0.0, deadline - time.monotonic())))
-        self._fail(runtime, "DP scale-down recovery deadline exceeded")
+        self._fail(
+            runtime,
+            (self._cancellation_reason or "scale-down cancelled by stop request")
+            if self.event.is_set()
+            else "DP scale-down recovery deadline exceeded",
+        )
         return None
 
     def _commit_scale_down(
@@ -389,7 +403,12 @@ class DpScaleDownStrategy(_EngineFtStrategyBase):
         request_id = runtime.request_id
         timeout = config.dp_scale_down_config.request_timeout_sec
         if self.event.is_set() or time.monotonic() >= deadline:
-            self._fail(runtime, "scale-down deadline or cancellation before commit")
+            self._fail(
+                runtime,
+                (self._cancellation_reason or "scale-down cancelled before commit")
+                if self.event.is_set()
+                else "scale-down deadline exceeded before commit",
+            )
             return False
         try:
             self._finalize_node_managers(
@@ -405,7 +424,12 @@ class DpScaleDownStrategy(_EngineFtStrategyBase):
             self._fail(runtime, "failed to commit NodeManager FT transaction: %s" % e)
             return False
         if time.monotonic() > deadline or self.event.is_set():
-            self._fail(runtime, "scale-down deadline or cancellation during commit")
+            self._fail(
+                runtime,
+                (self._cancellation_reason or "scale-down cancelled during commit")
+                if self.event.is_set()
+                else "scale-down deadline exceeded during commit",
+            )
             return False
         return True
 
@@ -600,7 +624,12 @@ class DpScaleDownStrategy(_EngineFtStrategyBase):
                 return runtime, groups, survivor_groups, survivors
             runtime = self._transition(runtime.instance_id, phase=FtPhase.WAITING_ENGINE_FAULT)
             self.event.wait(min(scale_down_config.poll_interval_sec, max(0.0, deadline - time.monotonic())))
-        self._fail(runtime, "surviving engine did not become apply-ready before deadline")
+        self._fail(
+            runtime,
+            "scale-down preparation cancelled by stop request"
+            if self.event.is_set()
+            else "surviving engine did not become apply-ready before deadline",
+        )
         return None
 
     def _trigger_scale_elastic_ep(

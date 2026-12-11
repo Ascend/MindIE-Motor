@@ -1122,6 +1122,9 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
             hardware_evidence_versions=tuple(
                 sorted((key, generation) for key, generation in snapshot.hardware_versions if key in mapped_fault_keys)
             ),
+            l1_hardware_fault_keys=tuple(
+                sorted(key for key, _, fault in hardware_faults if fault.fault_level == FaultLevel.L1)
+            ),
             all_dp_unhealthy=all_dp_unhealthy,
             collection_complete=collection_complete,
             collection_timed_out=collection_timed_out,
@@ -1932,6 +1935,7 @@ class FaultManager(_PersistenceMixin, _ResourceManagerMixin, ThreadSafeSingleton
                     source="user",
                     fallback_strategy="InstanceReconfigurationStrategy",
                     fault_keys=context.fault_keys,
+                    l1_hardware_fault_keys=context.l1_hardware_fault_keys,
                     collection_complete=True,
                     engine_fault_observed=True,
                     hardware_fault_observed=context.hardware_fault_observed,
