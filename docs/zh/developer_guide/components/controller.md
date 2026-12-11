@@ -1,5 +1,7 @@
 # Controller（控制器）
 
+本文档介绍Controller（控制器）模块，负责管理所有推理实例的全生命周期（注册、组装、引擎启动、心跳监控、故障隔离与自动恢复），适用于基于MindIE Motor部署与维护推理集群的开发与运维人员。
+
 ## 概述
 
 Controller是MindIE Motor推理集群的控制面核心，负责管理所有推理实例的全生命周期——从NodeManager注册、实例组装、引擎启动，到运行心跳监控、故障隔离与自动恢复。
@@ -353,7 +355,7 @@ sequenceDiagram
 NodeManager启动后通过`POST /controller/register`向Controller注册，携带信息包括：
 
 - job_name：实例的**逻辑唯一标识**，由部署器生成，Pod重建后保持不变。
-- role：推理角色（prefill/decode/union`）。
+- role：推理角色（prefill/decode/union）。
 - pod_ip：当前Pod IP（可能变化）。
 - parallel_config：并行配置（local_world_size, dp_size 等）。
 - nnodes：跨节点 PCP 场景的期望节点数。
@@ -369,23 +371,11 @@ Controller 有三种注册形态：
 
 `AdoptInstanceMsg` 的要点：
 
-- 端点入参是 `AdoptEndpointSpec`，客户端最小只需 `business_port`（`ip` 默认 `pod_ip`，仅特殊网络场景覆盖）；`id` 省略时由
-  Controller 分配并在响应 `endpoints[].id` 返回，agent 心跳必须使用该 id。
-- `device_infos` 由 Controller 按 `device_num / endpoint 数 / endpoint.id` 构造
-  （`device_id = k*D+j`，`rank_id = endpoint.id*D+j`）；仅在可见 NPU 号非连续时由客户端覆盖，
-  `device_id` 可传整数，`rank_id` 总会重算。
-- 纳管接口只接受 `agent_type=external`，省略 `agent_capabilities` 时仅 `status`；
-  需要 `stop` / `engine_restart` / `engine_ft` 的 agent 必须显式声明，声明 `engine_ft`
-  时还需 `ft_capability.enabled=true` 和显式 endpoint id。`node_manager` 保留给原生
-  `register/reregister` 路径，因此纳管记录与原生记录可直接用 `agent_type` 区分，
-  不新增持久化来源字段。
-- 同一 `job_name` 的重发是幂等的（ACTIVE 相同拓扑返回 `already_managed=true`，并保留
-  endpoint 的 status / 心跳 / workload）；拓扑（endpoint id、`nnodes`、headless、端口、
-  `device_infos`）变化返回 409。INACTIVE 或组装中的实例允许复用并替换端点，替换 Pod
-  需显式上报被替换 Pod 的 endpoint id。
-- 入参约束：`dp_size>=1`；单节点请求 endpoint 数不超过 `dp_size`；
-  `enable_multi_endpoints=false` 必须恰好一个 `id=0` endpoint 且 `device_num>0`；
-  `nnodes>1` 时 `node_rank<nnodes`；全部 headless 的 PCP 组会中止组装。
+- 端点入参是 `AdoptEndpointSpec`，客户端最小只需 `business_port`（`ip` 默认 `pod_ip`，仅特殊网络场景覆盖）；`id` 省略时由 Controller 分配并在响应 `endpoints[].id` 返回，agent 心跳必须使用该 id。
+- `device_infos` 由 Controller 按 `device_num / endpoint 数 / endpoint.id` 构造（`device_id = k*D+j`，`rank_id = endpoint.id*D+j`）；仅在可见 NPU 号非连续时由客户端覆盖`device_id` 可传整数，`rank_id` 总会重算。
+- 纳管接口只接受 `agent_type=external`，省略 `agent_capabilities` 时仅 `status`；需要 `stop` / `engine_restart` / `engine_ft` 的 agent 必须显式声明，声明 `engine_ft` 时还需 `ft_capability.enabled=true` 和显式 endpoint id。`node_manager` 保留给原生 `register/reregister` 路径，因此纳管记录与原生记录可直接用 `agent_type` 区分，不新增持久化来源字段。
+- 同一 `job_name` 的重发是幂等的（ACTIVE 相同拓扑返回 `already_managed=true`，并保留 endpoint 的 status / 心跳 / workload）；拓扑（endpoint id、`nnodes`、headless、端口、 `device_infos`）变化返回 409。INACTIVE 或组装中的实例允许复用并替换端点，替换 Pod需显式上报被替换 Pod 的 endpoint id。
+- 入参约束：`dp_size>=1`；单节点请求 endpoint 数不超过 `dp_size`；`enable_multi_endpoints=false` 必须恰好一个 `id=0` endpoint 且 `device_num>0`；`nnodes>1` 时 `node_rank<nnodes`；全部 headless 的 PCP 组会中止组装。
 - 设备归属统一落到 `Endpoint.device_infos`，纳管路径不依赖 Ranktable。
 
 #### 组装流程
@@ -393,12 +383,14 @@ Controller 有三种注册形态：
 `InstanceAssembler` 的组装流程通过两个后台线程协作完成：
 
 1. **组装轮询线程** (_instances_assembler_loop)
-   - 检查实例的节点管理器是否全部已注册（is_endpoints_enough()或跨节点 PCP 时按 `nnodes` 判断）
-   - 过滤异常节点管理器（_filter_abnormal_endpoints()）
-   - 全部就绪后标记为ASSEMBLED状态
+
+   - 检查实例的节点管理器是否全部已注册（is_endpoints_enough()或跨节点 PCP 时按 `nnodes` 判断）。
+   - 过滤异常节点管理器（_filter_abnormal_endpoints()）。
+   - 全部就绪后标记为ASSEMBLED状态。
 
 2. **启动命令发送线程** (_start_command_sender)
-   - 对 `ASSEMBLED` 状态的实例发送 `StartCmdMsg`
+
+   - 对 `ASSEMBLED` 状态的实例发送 `StartCmdMsg`。
    - StartCmdMsg：包含job_name、role、instance_id、endpoints、master_dp_ip、d2d_peer_ips（如果需要）。
    - 支持重试机制（send_cmd_retry_times），超时后放弃。
 
@@ -453,14 +445,14 @@ INITIAL → ACTIVE ⇄ PAUSED
 
 **状态转移的副作用**
 
-- 状态变更触发 ETCD 持久化`persist_data()`）——确保主备切换后状态一致
-- 状态变更触发 Observer 通知（`notify()`）——EventPusher 同步 Coordinator，FaultManager 同步节点映射
+- 状态变更触发 ETCD 持久化（`persist_data()`）——确保主备切换后状态一致。
+- 状态变更触发 Observer 通知（`notify()`）——EventPusher 同步 Coordinator，FaultManager 同步节点映射。
 
 ### 主备模式：持久化支撑无缝切换
 
 #### 为什么需要持久化
 
-Controller维护大量运行时状态，状态丢失意味着：
+Controller 维护大量运行时状态，状态丢失意味着：
 
 - 所有已注册实例需要重新注册（从零开始组装，大规模集群可达数分钟）
 - 故障历史丢失（无法判断节点是持续故障还是瞬时抖动）
@@ -546,9 +538,9 @@ flowchart LR
 
 | 通路 | 故障类型 | 感知方式 | 数据结构 |
 |------|----------|----------|----------|
-| ConfigMap Watch | NPU：`DeviceInfoCfg` 的卡故障 (`CardUnhealthy`)、卡间网络故障 (`CardNetworkUnhealthy`)，以及 `SwitchInfoCfg` 交换机故障。对象名 `<configmap_namespace>/<configmap_prefix><node>`，前缀默认 `mindx-dl-deviceinfo-`。<br/>DPU：`DpuInfoCfg` 中的 `SeparateDPU`，映射为 L6。对象名 `<configmap_namespace>/dpuinfo-<node>`，前缀固定 `dpuinfo-`。两份对象的命名空间都是 `configmap_namespace`，默认 `kube-system`。快照分开保存后合并；缺少 DPU ConfigMap 不阻塞 NPU | K8s Watch API，每个 Node 一个 ResourceMonitor，NPU 与 DPU 各一条 ConfigMap watch | `FaultInfo` → `NodeMetadata.hardware_fault_infos` |
+| ConfigMap Watch | NPU：`DeviceInfoCfg` 的卡故障 (`CardUnhealthy`)、卡间网络故障 (`CardNetworkUnhealthy`)，以及 `SwitchInfoCfg` 交换机故障。对象名 `<configmap_namespace>/<configmap_prefix><node>`，前缀默认 `mindx-dl-deviceinfo-`。<br/>DPU：`DpuInfoCfg` 中的 `SeparateDPU`，映射为 L6。对象名 `<configmap_namespace>/dpuinfo-<node>`，前缀固定 `dpuinfo-`。两个对象的命名空间都是 `configmap_namespace`，默认 `kube-system`。快照分开保存后合并；缺少 DPU ConfigMap 不阻塞 NPU | K8s Watch API，每个 Node 一个 ResourceMonitor，NPU 与 DPU 各一条 ConfigMap Watch | `FaultInfo` → `NodeMetadata.hardware_fault_infos` |
 | Node Watch | 节点重启 / NotReady | K8s Watch API | `NODE_REBOOT` (fault_code: `0x0000001`) → L6 |
-| 软件故障上报 | Engine DEAD/UNHEALTHY | 原生引擎 `/fault_tolerance/status` → NodeManager EngineFtManager → HTTP | `FaultInfo` → `NodeMetadata.software_fault_infos` |
+| 软件故障上报 | Engine DEAD/UNHEALTHY | 原生推理引擎 `/fault_tolerance/status` → NodeManager EngineFtManager → HTTP | `FaultInfo` → `NodeMetadata.software_fault_infos` |
 
 >[!NOTE] 说明
 > 原生引擎故障能力边界：启用EngineFtManager时，目标引擎版本必须提供`/fault_tolerance/status`。进程状态、原生health、请求异常与熔断仍由NodeManager/Coordinator构成通用故障基线。
@@ -569,10 +561,10 @@ flowchart LR
 
 **实例故障等级计算逻辑**（_refresh_instance_fault_level()）
 
-1. 找到该实例所在所有物理节点的硬件故障和软件故障
-2. 取所有故障中 `fault_level` 的最高值
-3. `PreSeparateNPU` 特殊处理：如果节点上仍有活跃实例→降级为 L2（业务仍在运行，暂不隔离）；如果节点上无实例→保持 L6（安全隔离）
-4. 根据结果决定隔离/恢复：
+1. 找到该实例所在所有物理节点的硬件故障和软件故障。
+2. 取所有故障中 `fault_level` 的最高值。
+3. `PreSeparateNPU` 特殊处理：如果节点上仍有活跃实例→降级为 L2（业务仍在运行，暂不隔离）；如果节点上无实例→保持 L6（安全隔离）。
+4. 根据结果决定隔离/恢复。
    - `fault_level > L2` → `separate_instance()`（强制隔离）
    - `fault_level ≤ L2` 且已隔离 → `recover_instance()`
    - `HEALTHY` → 重置并恢复
@@ -610,9 +602,9 @@ flowchart LR
 
 **ScaleP2DStrategy（缩P保D）**
 
-- 触发条件：L4/L5/L6 故障 + `enable_scale_p2d = true` + Decode 角色
-- 行为：释放一个 Prefill 节点 → 用释放的节点拉起新 Decode 实例 → Coordinator 自动降级为 SINGLE_NODE 模式 → 新 Decode 就绪后恢复 PD 分离
-- 适用场景：Decode 实例硬件故障且集群无冗余节点
+- 触发条件：L4/L5/L6 故障 + `enable_scale_p2d = true` + Decode 角色。
+- 行为：释放一个 Prefill 节点 → 用释放的节点拉起新 Decode 实例 → Coordinator 自动降级为 SINGLE_NODE 模式 → 新 Decode 就绪后恢复 PD 分离。
+- 适用场景：Decode 实例硬件故障且集群无冗余节点。
 
 > [!NOTE] 说明
 > 两种策略的详细设计见 [故障容错设计文档](../../design/fault_tolerance/overview.md)。
@@ -623,9 +615,9 @@ flowchart LR
 
 `InventoryCollector` 从 `InstanceManager` 采集所有实例信息，生成结构化库存数据，供北向管理平台（CCAE）消费：
 
-- **实例列表**：按角色（P/D/U）和状态（RUNNING/ERROR/INIT）分类
-- **DP 分组**：展示 P-D 配对关系，包含 NPU 信息、Server 信息
-- **模型状态**：HEALTHY（所有必需角色实例均运行） / SUB_HEALTHY（部分实例异常） / UNHEALTHY（某角色实例全部缺失）
+- **实例列表**：按角色（P/D/U）和状态（RUNNING/ERROR/INIT）分类。
+- **DP 分组**：展示 P-D 配对关系，包含 NPU 信息、Server 信息。
+- **模型状态**：HEALTHY（所有必需角色实例均运行） / SUB_HEALTHY（部分实例异常） / UNHEALTHY（某角色实例全部缺失）。
 
 库存数据通过 `GET /observability/inventory` 获取（需启用 `observability_enable`）。
 
@@ -768,7 +760,7 @@ main.on_config_updated()
 ```
 
 > [!NOTE] 说明
-> `ControllerAPI` 的运行时配置（端口、TLS）不支持热更新，需要重启 Pod 生效。其余模块均支持热更新。
+> `ControllerAPI` 的运行时配置（端口、TLS）不支持热更新，需要重启 Pod 生效，其余模块均支持热更新。
 
 ### 新增API路由
 
@@ -797,9 +789,9 @@ async def _my_metrics(self, request: Request):
 
 **探针接口约定**
 
-- `GET /startup`：启动探针，返回 `{"message": "Controller startup"}`
-- `GET /readiness`：就绪探针，检查所有模块 `is_alive()` + 主备角色
-- `GET /liveness`：存活探针，检查整体健康状态
+- `GET /startup`：启动探针，返回 `{"message": "Controller startup"}`。
+- `GET /readiness`：就绪探针，检查所有模块 `is_alive()` + 主备角色。
+- `GET /liveness`：存活探针，检查整体健康状态。
 
 ## 代码导航
 
@@ -807,7 +799,7 @@ async def _my_metrics(self, request: Request):
 
 | 文件 | 说明 |
 |------|------|
-| motor/controller/main.py` | 入口：模块初始化、主循环、主备回调 |
+| motor/controller/main.py | 入口：模块初始化、主循环、主备回调 |
 | motor/controller/core/instance_manager.py | 实例管理器：状态机、心跳、隔离/恢复、持久化 |
 | motor/controller/core/instance_assembler.py | 实例组装器：注册、组装、下发StartCmd |
 | motor/controller/core/event_pusher.py | 事件推送器：实例变更 → Coordinator |
@@ -820,7 +812,7 @@ async def _my_metrics(self, request: Request):
 | motor/controller/fault_tolerance/strategy/fast_recovery.py | 引擎快恢公共编排及三种恢复分支 |
 | motor/controller/fault_tolerance/k8s/resource_monitor.py | K8s ConfigMap + Node双重 Watch |
 | motor/controller/observability/observability.py | 可观测性门面 |
-| motor/controller/observability/inventory/inventory_collector.py` | 库存采集 |
+| motor/controller/observability/inventory/inventory_collector.py | 库存采集 |
 | motor/controller/observability/alarm/alarm_store.py | 告警存储 |
 | motor/controller/api_server/controller_api.py | HTTP API服务 |
 | motor/common/standby/standby_manager.py | 主备管理（通用模块） |

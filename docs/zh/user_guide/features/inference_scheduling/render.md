@@ -15,7 +15,7 @@ Rust 启动时先查找 vLLM 包内的 `vllm-rs`，找不到时使用 `PATH` 中
 
 两种后端都需要在 Render 所在环境准备可访问的模型配置、tokenizer、模板及所需的多模态处理文件。启动使用离线模式，不会自动下载文件；tokenizer、模板、预处理参数和服务模型名须与推理引擎配套。
 
-`enable_token_only_decode` 默认 `false`，仅启用分词能力时无需开启。需要使用 token-only Decode 或[数据混淆](../maintenance_testing_security/data_obfuscation.md)时，选择 `backend=python` 并设置 `enable_token_only_decode=true`；流式 Derender 要求 vLLM >= 0.27.0，当前仅python后端支持，Rust 后端开启此选项会在配置校验时报错。
+`enable_token_only_decode` 默认 `false`，仅启用分词能力时无需开启。需要使用 token-only Decode 或[数据混淆](../maintenance_testing_security/data_obfuscation.md)时，选择 `backend=python` 并设置 `enable_token_only_decode=true`；流式 Derender 要求 vLLM >= 0.27.0，当前仅 Python 后端支持，Rust 后端开启此选项会在配置校验时报错。
 
 ## 2. 按部署方式启用
 

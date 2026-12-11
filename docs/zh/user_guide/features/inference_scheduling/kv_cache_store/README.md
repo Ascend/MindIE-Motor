@@ -33,7 +33,7 @@ MindIE Motor 使用 `MultiConnector` 组合 P/D 传输 Connector 与 Store Conne
 
 > [!NOTE] 说明
 >
-> - MemCache 和 Mooncake 是 `AscendStoreConnector` 的 backend；UCM 是另一个 Store Connector，但仍属于 KV 池化能力。不要配置 `"backend": "ucm"`。
+> - MemCache 和 Mooncake 是 `AscendStoreConnector` 的 Backend；UCM 是另一个 Store Connector，但仍属于 KV 池化能力。不要配置 `"backend": "ucm"`。
 > - 此外，`MooncakeConnectorV1`、`MooncakeHybridConnector` 等负责 P/D 实时传输，与 `AscendStoreConnector` 的 Mooncake Backend 不是同一层配置。
 
 ### 约束与限制

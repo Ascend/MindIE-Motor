@@ -120,7 +120,7 @@ K8s 部署通常通过 Service 域名访问 ETCD；本例使用 `etcd_hosts` 填
 | ETCD 证书（仅开启 TLS 时） | 挂载到每个 Controller、Coordinator 容器 | 仅运行 NodeManager 和引擎时，无需 ETCD 证书挂载 |
 | 本机 IP、网卡、设备及引擎参数 | 按本机和所运行角色设置 | 按本机模型典配设置，不要求整份 JSON 与控制面相同 |
 
-目标端口从调用方本地 JSON 的 `motor_controller_config.api_config`、`motor_coordinator_config.api_config` 读取，不读取其他容器的文件。片段已显式填写所需端口并关闭自动端口避让；各调用方和服务端须保持一致。管理 API 的 TLS／鉴权也须一致，与 ETCD TLS 分别配置。
+目标端口从调用方本地 JSON 的 `motor_controller_config.api_config`、`motor_coordinator_config.api_config` 读取，不读取其他容器的文件。片段已显式填写所需端口并关闭自动端口分配；各调用方和服务端须保持一致。管理 API 的 TLS／鉴权也须一致，与 ETCD TLS 分别配置。
 
 若基础配置显式设置了 `controller_api_host` 或 `coordinator_api_host`，按实例所在节点修改，或删除以使用 `--pod-ip` 对应的默认监听地址。静态候选、端口、ETCD 地址修改后，需重启受影响的进程。
 
@@ -266,7 +266,7 @@ docker stop --time 10 "$TARGET_CONTAINER"
 | 主 Controller | 原备 Controller 返回 200；NodeManager 后续注册／心跳改向新主且成功；实际推理正常。推理可能始终成功，不能单凭推理成功判断 Controller 已接管 |
 | 主 Coordinator | 原备 Coordinator 返回 200 且 `ready=true`；将推理命令中的 IP 更新为新主后，请求成功。期间可能短暂无可用目标或请求失败 |
 
-主备切换期间可能出现请求失败。Motor 内部组件自动切换访问地址，外部推理客户端须自行更新 Coordinator 地址；已有请求不会迁移到新主，失败请求按客户端自己的策略处理。
+主备倒换期间可能出现请求失败。Motor 内部组件自动切换访问地址，外部推理客户端须自行更新 Coordinator 地址；已有请求不会迁移到新主，失败请求按客户端自己的策略处理。
 
 ### 5.3 恢复原实例
 

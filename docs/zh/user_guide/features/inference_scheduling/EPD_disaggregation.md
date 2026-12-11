@@ -53,7 +53,7 @@ MindIE Motor部署EPD分离特性支持`infer_service_set`和`multi_deployment`�
 | 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li></ul>  |
 | 部署场景 | <ul><li>支持`infer_service_set`和`multi_deployment`部署模式；</li><li>支持`CPCD`和`CDP`调度模式；</li><li>不支持`single_container`部署模式。</li></ul> |
 | 引擎 | 仅支持vLLM引擎（`ec-transfer-config`为vLLM Ascend EPD分离特有配置） |
-| 特性互斥 | 不支持与PD混部部署（`hybrid_instances_num`，union实例）组合使用；PD混部配置会拒绝P/D分离相关字段，且混部拓扑下Coordinator不会调度E实例执行编码。 |
+| 特性互斥 | 不支持与PD混部部署（`hybrid_instances_num`，union实例）组合使用；PD混部配置会拒绝PD分离相关字段，且混部拓扑下Coordinator不会调度E实例执行编码。 |
 | 软件依赖 | <ul><li>vLLM Ascend需支持EPD分离特性；</li><li>P/D实例间KV传输依赖Mooncake（MooncakeConnectorV1）；</li><li>使用`ECExampleConnector`时E实例与P实例需访问同一共享存储路径（shared_storage_path）。</li></ul> |
 | 其他限制 | <ul><li>部署EPD分离使用的模型权重需支持多模态理解能力；</li><li>当前vLLM Ascend的EPD分离特性支持两种connector；</li><li>E实例与P实例的`ec_connector`、`ec_connector_extra_config`配置必须一致。</li></ul> |
 

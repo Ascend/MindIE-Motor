@@ -369,7 +369,7 @@ conf 中填写了 `/dev/nvme0n1` 或 `/dev/loop0`，容器内 LocalService 找�
 
 **原因分析**
 
-`ubsio.disk.path` 是容器内路径。宿主机设备必须通过 `volumeDevices` 映射为 `/dev/memcache-ubsio0`。另外，本进程 `dram.size = 0GB` 时不会打开 SSD。Atlas 800I A3超节点服务器 standalone 下这是 worker 客户端的预期状态，SSD 是否打开要看 LocalService 加载的 standalone 文件。Atlas 800I A2推理服务器 若仍使用模板中的 `device_sdma`，协议与硬件不匹配。
+`ubsio.disk.path` 是容器内路径。宿主机设备必须通过 `volumeDevices` 映射为 `/dev/memcache-ubsio0`。另外，本进程 `dram.size = 0GB` 时不会打开 SSD。Atlas 800I A3超节点服务器 standalone 下这是 worker 客户端的预期状态，SSD 是否打开要看 LocalService 加载的 standalone 文件。Atlas 800I A2推理服务器若仍使用模板中的 `device_sdma`，协议与硬件不匹配。
 
 **解决步骤**
 
@@ -378,11 +378,11 @@ conf 中填写了 `/dev/nvme0n1` 或 `/dev/loop0`，容器内 LocalService 找�
 3. `deploy_mode` 使用 `multi_deployment`，避免 InferServiceSet 丢掉 `volumeDevices`。
 4. 块设备准备方式见 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM%20+%20SSD%20多级池化%20Kubernetes%20配置示例.md)。
 
-### 开启 MemCache 池化后，长序列请求把 Decode 实例打挂，报错 shm_crash
+### 开启 MemCache 池化后，长序列请求导致 Decode 崩溃并报 shm_crash 错误
 
 **问题描述**
 
-开启 MemCache 池化后，短请求可正常推理；长序列请求会把 Decode 实例打挂，日志出现 `shm_crash`。
+开启 MemCache 池化后，短请求可正常推理；长序列请求会导致 Decode 实例崩溃，日志出现 `shm_crash`。
 
 **原因分析**
 

@@ -1,5 +1,7 @@
 # 基于Docker的单容器服务部署
 
+本文档介绍基于Docker的单容器服务部署方法，涵盖镜像准备、部署脚本准备、服务化参数配置、启动服务与推理验证等操作步骤，适用于在单台服务器上部署MindIE Motor推理服务的用户。
+
 >[!NOTE] 说明
 >单容器部署中，Prefill与Decode在同1个容器、同1台机器上，不支持Ascend 950PR系列产品与Ascend 950DT系列产品混合组网。混合组网请使用[基于Docker的多容器PD分离服务部署](./host/pd_disaggregation_deployment.md#启动服务)，Prefill命令放到Ascend 950PR系列产品上，Decode命令放到Ascend 950DT系列产品上。
 
@@ -112,9 +114,9 @@
    }
    ```
 
-   **注意**：deploy_mode：必须为single_container。
+   **注意**：deploy_mode必须为single_container。
 
-   **说明**：如果需要开启render、kv亲和、池化等功能，直接参照对应文档修改配置文件即可，部署单容器服务时功能将自动生效。
+   **说明**：如果需要开启Render、kv亲和、池化等功能，直接参照对应文档修改配置文件即可，部署单容器服务时功能将自动生效。
 
    - render：[Render 分词能力部署](../../features/inference_scheduling/render.md)
    - kv亲和：[KV Cache 亲和性调度](../../features/inference_scheduling/kvcache_affinity.md)

@@ -45,7 +45,7 @@ Ascend 950PR&950DT系列产品的 Docker 部署按 `--devices` 映射物理 NPU 
 
 2. 准备配置文件。
 
-     MindIE Motor已提供常用模型（DeepSeek-V4-Flash、DeepSeek-V4-Por、GLM-5.1等）的[PD分离配置示例](../../../../../../model_configs/vllm/models/README.md)，基于模型和服务器类型选择配置示例，并**将配置文件拷贝至/home/examples/config目录**。
+     MindIE Motor已提供常用模型（DeepSeek-V4-Flash、DeepSeek-V4-Pro、GLM-5.1等）的[PD分离配置示例](../../../../../../model_configs/vllm/models/README.md)，基于模型和服务器类型选择配置示例，并**将配置文件拷贝至/home/examples/config目录**。
 
       <table>
         <tr><th style="font-size:18px" align="center" colspan="4">常用模型</th></tr>
@@ -53,7 +53,7 @@ Ascend 950PR&950DT系列产品的 Docker 部署按 `--devices` 映射物理 NPU 
           <th align="left">模型</th>
           <th align="center">Atlas 800I A2推理服务器</th>
           <th align="center">Atlas 800I A3超节点服务器</th>
-          <th align="center">Ascend 950PR&DT系列产品</th>
+          <th align="center">Ascend 950PR&950DT系列产品</th>
         </tr>
         <tr><td>DeepSeek-V4.1-Flash </td><td align="center">A2</td><td align="center">A3</td><td align="center">950</td></tr>
         <tr><td>GLM-5.3-Flash </td><td align="center">A2</td><td align="center">A3</td><td align="center">950</td></tr>

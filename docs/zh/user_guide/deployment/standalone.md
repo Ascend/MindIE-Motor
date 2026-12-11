@@ -1,6 +1,6 @@
 # Coordinator独立部署
 
-在物理机/虚拟机（无K8s）上单独部署MindIE Motor Coordinator，对接已存在的原生vLLM Prefill/Decode 引擎，支持多P D。Coordinator是纯CPU服务，不依赖NPU、Controller和Node Manager。
+在物理机/虚拟机（无K8s）上单独部署MindIE Motor Coordinator，对接已存在的原生vLLM Prefill/Decode引擎，支持多PD。Coordinator是纯CPU服务，不依赖NPU、Controller和Node Manager。
 
 ## Python 入口
 
@@ -26,7 +26,7 @@ python3 -m coord --config ./coordinator.json --host 10.0.0.5 \
 | 维度 | 要求 |
 |----|------|
 | 操作系统 | Linux（aarch64 / x86_64），与运行环境相同的glibc。 |
-| Python | `>= 3.11` |
+| Python | 大于等于 3.11。 |
 | 源码可编辑（方式一） | 已具备可用的Rust工具链（`cargo --version`成功），请自行获取Rust的安装步骤。 |
 | 自打包whl（方式二） | `curl`、C编译器（`build-essential` / `gcc`）；无cargo时`build.sh`会通过rustup安装。 |
 | 网络 | 可达各P/D引擎HTTP端口（常见：`8000` / `10000`）。 |
@@ -101,7 +101,7 @@ pip install -r requirements.txt
 
 ## 拉起 Coordinator
 
-在已安装 Motor 的环境中执行。脚本后台拉起 Coordinator 后立即返回，不安装依赖，也不注册 P/D，也不等待 `/liveness`。起来之后自行执行 `curl http://127.0.0.1:1026/liveness` 确认。此时 `/readiness` 仍为 false 是正常的。
+在已安装 Motor 的环境中执行。脚本后台启动 Coordinator 后立即返回，不安装依赖，也不注册 P/D，也不等待 `/liveness`。启动之后自行执行 `curl http://127.0.0.1:1026/liveness` 确认。此时 `/readiness` 仍为 false 是正常的。
 
 ```bash
 source /opt/motor-coord/venv/bin/activate
@@ -144,13 +144,13 @@ cp examples/deployer/coordinator-only.json.template /opt/motor-coord/coordinator
     --substitute-env
 ```
 
-- 开启 `--substitute-env` 时，上述 5 个变量缺任意一个都会报错并列出缺失项；
-- 未开启 `--substitute-env` 时配置文件按原样使用；若其中仍有 `${...}`，脚本打印 warning 提示；
-- 整值数值占位符（如 `"block_size": "${BLOCK_SIZE}"`）渲染为 JSON 数字，其余占位符渲染为字符串；
-- 未定义或为空的变量直接报错退出，不会把空值写入配置；
-- 模板把引擎 `block-size`、`kv_conductor_config.block_size` 和 Prefill 的 `kv-events-config.endpoint` 分别绑定到 `${BLOCK_SIZE}`、`${NPU_ENDPOINT}`，避免手动漏配导致亲和命中率为 0；
-- 渲染结果写入 `$MOTOR_LOG_PATH/coordinator.rendered.json`（权限 0600），不覆盖原模板；
-- `--env-file` 中的变量覆盖调用进程的同名环境变量；
+- 开启 `--substitute-env` 时，上述 5 个变量缺任意一个都会报错并列出缺失项。
+- 未开启 `--substitute-env` 时配置文件按原样使用；若其中仍有 `${...}`，脚本打印 warning 提示。
+- 整值数值占位符（如 `"block_size": "${BLOCK_SIZE}"`）渲染为 JSON 数字，其余占位符渲染为字符串。
+- 未定义或为空的变量直接报错退出，不会把空值写入配置。
+- 模板把引擎 `block-size`、`kv_conductor_config.block_size` 和 Prefill 的 `kv-events-config.endpoint` 分别绑定到 `${BLOCK_SIZE}`、`${NPU_ENDPOINT}`，避免手动漏配导致亲和命中率为 0。
+- 渲染结果写入 `$MOTOR_LOG_PATH/coordinator.rendered.json`（权限 0600），不覆盖原模板。
+- `--env-file` 中的变量覆盖调用进程的同名环境变量。
 - 不使用 `${...}` 且不传 `--env-file` 时，行为与原有部署一致。
 
 > `BLOCK_SIZE` 必须与 Prefill 引擎主注意力的 KV event block size 一致，`NPU_ENDPOINT` 必须与引擎 `--kv-events-config` 的监听地址一致，否则亲和命中率恒为 0。
@@ -159,8 +159,8 @@ cp examples/deployer/coordinator-only.json.template /opt/motor-coord/coordinator
 
 传入 `--prefill` / `--decode`（可重复），或使用 `PREFILL_ENDPOINTS` / `DECODE_ENDPOINTS`。每个 `;` 分隔的节点是一个实例，节点格式为 `IP:PORTS`：
 
-- `PORTS` 可以是单个端口、逗号列表或闭区间；
-- 端口连续时用 `-` 顺序展开（`7100-7103`），不连续时用 `,` 列举（`7100,7101,7102,7103`），也可混用（`7100-7102,7200`）；
+- `PORTS` 可以是单个端口、逗号列表或闭区间。
+- 端口连续时用 `-` 顺序展开（`7100-7103`），不连续时用 `,` 列举（`7100,7101,7102,7103`），也可混用（`7100-7102,7200`）。
 - 多个 IP 之间用 `;` 分隔。
 
 ```bash
@@ -174,11 +174,11 @@ cp examples/deployer/coordinator-only.json.template /opt/motor-coord/coordinator
 
 上例会把每个 IP 注册为一个实例，节点内的每个端口作为该实例的一个 DP endpoint；使用 `PREFILL_ENDPOINTS` 时整个值需加引号。
 
-- 注册命令参数解析失败（退出码 2）时立即停止。其他失败按 `REGISTER_RETRY_INTERVAL`（默认 10s）重试，最多 `REGISTER_MAX_RETRIES`（默认 36000 次），成功即停止；
-- 每次探测 Coordinator liveness 的超时由 `REGISTER_LIVENESS_TIMEOUT`（默认 5s）控制；
-- 全部重试失败时脚本以非零码退出，并停掉本次已拉起的进程；
-- `--no-register` 关闭自动注册，退回手工注册流程；
-- 配置了管理面 API Key 时，用 `MGMT_API_KEY_FILE` 传入密钥文件，`MODEL_NAME` 可显式指定注册的模型名；
+- 注册命令参数解析失败（退出码 2）时立即停止。其他失败按 `REGISTER_RETRY_INTERVAL`（默认 10s）重试，最多 `REGISTER_MAX_RETRIES`（默认 36000 次），成功即停止。
+- 每次探测 Coordinator liveness 的超时由 `REGISTER_LIVENESS_TIMEOUT`（默认 5s）控制。
+- 全部重试失败时脚本以非零码退出，并停掉本次已拉起的进程。
+- `--no-register` 关闭自动注册，退回手工注册流程。
+- 配置了管理面 API Key 时，用 `MGMT_API_KEY_FILE` 传入密钥文件，`MODEL_NAME` 可显式指定注册的模型名。
 - 注册日志写入 `$MOTOR_LOG_PATH/register.log`。
 
 ## 注册 P/D 实例
@@ -193,8 +193,7 @@ python3 -m motor.coordinator.register \
     --decode  "10.10.0.15:8000"
 ```
 
-对于以 `MooncakeConnectorV2` 启动的 vLLM 引擎，P/D 两端的 `use_layerwise` 均为 `true` 时，
-使用 CDP 注册，让 Decode 回调 Coordinator 的 worker 触发 Prefill。跨机时，Decode 必须能访问 worker 的回调地址和端口。
+对于以 `MooncakeConnectorV2` 启动的 vLLM 引擎，P/D 两端的 `use_layerwise` 均为 `true` 时，使用 CDP 注册，让 Decode 回调 Coordinator 的 worker 触发 Prefill。跨机时，Decode 必须能访问 worker 的回调地址和端口。
 
 ```bash
 python3 -m motor.coordinator.register set \
@@ -202,15 +201,14 @@ python3 -m motor.coordinator.register set \
     --dispatch-capability concurrent_engine_sync
 ```
 
-`register set/add` 和上节 Shell 自动注册使用同一个 `--dispatch-capability` 参数，对本次所有 P/D 实例生效。
-用 curl 提交外部拓扑时，在请求体顶层填写 `"dispatch_capabilities": "concurrent_engine_sync"`。
-两端 `use_layerwise` 均为 `false` 的 CPCD 部署可沿用原命令，也可显式指定 `prefill_handoff_decode`。
-该参数仅声明已启动引擎的调度方式。首次按默认 CPCD 注册时可以省略。
-对同一 vLLM 实例再次执行 `register set` 时，省略参数会沿用 `GET /instances` 返回的已登记能力。切换模式时请显式指定参数。
-旧版 Coordinator 若未返回此字段，更新已声明能力的实例时请显式指定原模式。重复 `add` 同一实例会保留原能力。
+- `register set/add` 和上节 Shell 自动注册使用同一个 `--dispatch-capability` 参数，对本次所有 P/D 实例生效。
+- 用 curl 提交外部拓扑时，在请求体顶层填写 `"dispatch_capabilities": "concurrent_engine_sync"`。
+- 两端 `use_layerwise` 均为 `false` 的 CPCD 部署可沿用原命令，也可显式指定 `prefill_handoff_decode`。
+- 该参数仅声明已启动引擎的调度方式。首次按默认 CPCD 注册时可以省略。
+- 对同一 vLLM 实例再次执行 `register set` 时，省略参数会沿用 `GET /instances` 返回的已登记能力，因此切换模式时请显式指定参数。
+- 旧版 Coordinator 若未返回此字段，更新已声明能力的实例时请显式指定原模式。重复 `add` 同一实例会保留原能力。
 
-SGLang 引擎注册时需 `--engine-type sglang`，并为**每个** `--prefill` 组指定该引擎
-`--disaggregation-bootstrap-port`（PD bootstrap 会合端口）：
+SGLang 引擎注册时需 `--engine-type sglang`，并为**每个** `--prefill` 组指定该引擎 `--disaggregation-bootstrap-port`（PD bootstrap 会合端口）：
 
 ```bash
 python3 -m motor.coordinator.register \
@@ -220,15 +218,11 @@ python3 -m motor.coordinator.register \
     --decode  "10.10.0.12:8000"
 ```
 
-原生 SGLang 引擎进程只暴露一个业务 HTTP 端口（`--port`），因此同 IP 上的两个独立
-Prefill 实例是**两个 `--prefill` 组**，必须使用不同的 bootstrap 端口——每个引擎进程
-都会各自绑定该监听端口，共用会导致引擎启动端口冲突。
+原生 SGLang 引擎进程只暴露一个业务 HTTP 端口（`--port`），因此同 IP 上的两个独立Prefill 实例是**两个 `--prefill` 组**，必须使用不同的 bootstrap 端口——每个引擎进程都会各自绑定该监听端口，共用会导致引擎启动端口冲突。
 
 **多 DP 限制（当前版本）**：SGLang `--dp-size > 1` 时多个 DP 共用一个业务 HTTP 端口。
-独立部署当前不登记实例级 `dp_size`，Conductor 的 KV 事件订阅只覆盖 rank 0；因此多 DP
-仅支持基础 PD 转发，不启用 KV 亲和。不要为同一进程的多个 DP 填写多个 HTTP 端口
-（引擎没有监听）。同组多 endpoint（逗号连接）仅在引擎确实为每个 DP 暴露独立 HTTP
-端口时使用。需要多 DP KV 亲和时，请每个 DP 使用独立进程/端口，或等待后续版本支持。
+
+独立部署当前不登记实例级 `dp_size`，Conductor 的 KV 事件订阅只覆盖 rank 0；因此多 DP 仅支持基础 PD 转发，不启用 KV 亲和。不要为同一进程的多个 DP 填写多个 HTTP 端口（引擎没有监听）。同组多 endpoint（逗号连接）仅在引擎确实为每个 DP 暴露独立 HTTP 端口时使用。需要多 DP KV 亲和时，请每个 DP 使用独立进程/端口，或等待后续版本支持。
 
 ```bash
 curl http://127.0.0.1:1026/instances   # 列出已登记实例
@@ -352,11 +346,9 @@ curl -X POST http://127.0.0.1:1026/instances/refresh \
 | instances[].endpoints | 实例 | 是 | 该实例可达的引擎 HTTP 端点，至少 1 个；当前独立部署按每原生实例一个 HTTP 端点登记，多 DP 的 KV 亲和暂不支持。 |
 | endpoints[].id | 端点 | 是 | 实例内 DP 序号，整数 ≥ 0；同一实例内不可重复。 |
 | endpoints[].address | 端点 | 是 | 引擎 `host:port`；IPv6 使用 `[addr]:port`（如 `"[2001:db8::1]:8200"`）。 |
-| endpoints[].bootstrap_port | 端点 | 否 | SGLang PD bootstrap 会合端口（引擎 `disaggregation-bootstrap-port`），1-65535；`engine_type=sglang` 时 prefill 实例每个 endpoint 必填；`set/add` 时 decode 实例不得携带（携带会被拒绝），`del` 时允许携带以参与身份匹配；非 sglang 引擎在 `set/add` 时不得携带（`del` 时同样允许携带用于身份匹配）。按端点删除时该端口参与身份匹配：缺失返回 400，与注册值不一致返回 409。 |
+| endpoints[].bootstrap_port | 端点 | 否 | SGLang PD bootstrap 会合端口（引擎 `disaggregation-bootstrap-port`），1-65535；`engine_type=sglang` 时 prefill 实例每个 endpoint 必填；`set/add` 时 decode 实例不得携带（携带会被拒绝），`del` 时允许携带以参与身份匹配；非 SGLang 引擎在 `set/add` 时不得携带（`del` 时同样允许携带用于身份匹配）。按端点删除时该端口参与身份匹配：缺失返回 400，与注册值不一致返回 409。 |
 
-`set` 全量替换纳管拓扑，`add` 增量加入纳管，`del` 增量踢出纳管。这些事件只改变
-Coordinator 的内存实例池，不会启动、停止或销毁 P/D 进程。Coordinator 重启后，
-External Deployer 必须重放完整 `set`。
+`set` 全量替换纳管拓扑，`add` 增量加入纳管，`del` 增量踢出纳管。这些事件只改变 Coordinator 的内存实例池，不会启动、停止或销毁 P/D 进程。Coordinator 重启后，External Deployer 必须重放完整 `set`。
 
 ## 端到端验证
 
@@ -442,13 +434,13 @@ curl http://127.0.0.1:1025/v1/completions \
   nohup python3 -m motor.kv_conductor --host 0.0.0.0 --port 13333 &
   ```
 
-本机 kv-conductor 不必单独敲 `nohup`。`conductor_service` 写成 `127.0.0.1` 后，直接执行：
+本机 kv-conductor 不必单独执行 `nohup`。`conductor_service` 写成 `127.0.0.1` 后，直接执行：
 
 ```bash
 ./examples/deployer/coordinator-only.sh --config /opt/motor-coord/coordinator.json
 ```
 
-脚本在进程仍运行时返回，不等待 `http://127.0.0.1:13333/health`。配置错误导致退出码 2 时，脚本报告该退出码并退出，不再重启。`conductor_service` 为空则不拉起。起来之后自行 curl 该地址的 `/health`，并 curl Coordinator 的 `/liveness`。同一长前缀发两次请求，热请求日志 `matched` 应大于 0。
+脚本在进程仍运行时返回，不等待 `http://127.0.0.1:13333/health`。配置错误导致退出码 2 时，脚本报告该退出码并退出，不再重启。`conductor_service` 为空则不拉起。启动之后自行 curl 该地址的 `/health`，并 curl Coordinator 的 `/liveness`。同一长前缀发两次请求，热请求日志 `matched` 应大于 0。
 
 ## 附录 C：实例增删查
 
@@ -494,7 +486,7 @@ python3 -m motor.coordinator.register del --engine-type sglang \
     --prefill "10.10.0.17:8000" --bootstrap-port 9100
 ```
 
-### 其它常用参数
+### 其他常用参数
 
 ```bash
 # 只打印将提交的 JSON，不真正注册
@@ -622,4 +614,4 @@ curl http://10.10.0.20:1026/instances \
     -H "X-Motor-Management-Key: $(< /opt/motor-coord/secrets/mgmt-api-key)"
 ```
 
-管理 API Key 保护实例查询、实例刷新和精度告警状态清理接口；启动、存活和就绪探针做认证。API Key 只做身份校验，不加密流量。跨主机访问管理端口时，还应配置 `mgmt_tls_config` 或由受信代理终止 TLS，并通过防火墙、容器网络或 NetworkPolicy 限制访问范围；不要把 `1026` 直接暴露到公网。
+管理面 API Key 保护实例查询、实例刷新和精度告警状态清理接口；启动、存活和就绪探针做认证。API Key 只做身份校验，不加密流量。跨主机访问管理端口时，还应配置 `mgmt_tls_config` 或由受信代理终止 TLS，并通过防火墙、容器网络或 NetworkPolicy 限制访问范围；不要把 `1026` 直接暴露到公网。

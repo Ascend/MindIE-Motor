@@ -39,7 +39,7 @@ MindIE Motor 是面向大语言模型分布式推理的请求调度框架，提�
 <img src="./docs/zh/imgs/MindIE-Motor-architecture-zh.png" alt="MindIE Motor 架构" width="100%"/>
 </a>
 
-## 🗺️ 路线图 (roadmap)
+## 🗺️ 路线图（roadmap）
 
 - 2026 Q3：[Issue链接](https://gitcode.com/Ascend/MindIE-Motor/issues/350) ✅（已完成）
 - 2026 Q4：[Issue链接](https://gitcode.com/Ascend/MindIE-Motor/issues/849) 🚧（开发中）
@@ -177,7 +177,7 @@ MindIE Motor 是面向大语言模型分布式推理的请求调度框架，提�
 
 ## 🤝 联系我们
 
-如有任何社区贡献想法（代码合入、Bug 反馈、issue进展跟踪、议题讨论等），欢迎加入社区交流群，或私聊社区管理员，我们将全程协助您完成贡献。
+如有任何社区贡献想法（代码合入、Bug 反馈、Issue进展跟踪、议题讨论等），欢迎加入社区交流群，或私聊社区管理员，我们将全程协助您完成贡献。
 
 <table>
   <tr>

@@ -77,7 +77,7 @@
 
 ### 配置获取
 
-   1. MindIE Motor已在下表中提供了常用模型的配置示例(DeepSeek-V4.1-Flash、GLM-5.3等)，**用户修改少量配置后可直接使用**。
+   1. MindIE Motor已在下表中提供了常用模型的配置示例（DeepSeek-V4.1-Flash、GLM-5.3等），**用户修改少量配置后可直接使用**。
 
 #### 常用模型
 
@@ -196,8 +196,10 @@ vim ./config/env.json
     bash delete.sh <namespace>
     ```
 
-如需查阅常用特性的开启方式，请参见[PD分离服务部署常用特性使用指导](./k8s/pd_disaggregation_deployment.md#特性配置)；
-若要查看 Motor 已支持的全部特性，请点击[motor特性支持](../features/supported_features.md)。
+>[!NOTE] 说明
+>
+>- 如需查阅常用特性的开启方式，请参见[PD分离服务部署常用特性使用指导](./k8s/pd_disaggregation_deployment.md#特性配置)。
+>- 若要查看 Motor 已支持的全部特性，请点击[Motor特性支持](../features/supported_features.md)。
 
 <a id="docker-pd-disaggregation"></a>
 
@@ -244,7 +246,7 @@ vim ./config/env.json
 
 2. 准备配置文件。
 
-     MindIE Motor已提供常用模型（DeepSeek-V4-Flash、DeepSeek-V4-Pro、GLM 5.1等）的[PD分离配置示例](../../../../model_configs/vllm/models/README.md)，基于模型和服务器类型选择配置示例，并**将配置文件拷贝至/home/examples/config目录**下。
+     MindIE Motor已提供常用模型（DeepSeek-V4-Flash、DeepSeek-V4-Pro、GLM-5.1等）的[PD分离配置示例](../../../../model_configs/vllm/models/README.md)，基于模型和服务器类型选择配置示例，并**将配置文件拷贝至/home/examples/config目录**下。
 
       <table>
         <tr><th style="font-size:18px" align="center" colspan="5">常用模型</th></tr>
@@ -410,7 +412,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
 
 完整部署流程：1. 获取镜像；2. 准备配置文件；3. 服务部署与验证。
 
-下面以 DeepSeek-V4-Flash 模型、Atlas 800I A3 超节点服务器为例，演示部署全流程。
+下面以 DeepSeek-V4-Flash 模型、Atlas 800I A3超节点服务器为例，演示部署全流程。
 
 ### 获取镜像
 

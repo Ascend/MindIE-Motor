@@ -1,4 +1,4 @@
-# Ascend 950PR&950DT系列产品超节点场景memcache池化后端服务部署指导
+# Ascend 950PR&950DT系列产品超节点场景MemCache池化后端服务部署指导
 
 本文按组网分成三章。节点名、IP、网口、卡号、hugepage 和 hixlep 目录都换成现场自己的值。MemCache 后端的特性说明见 [MemCache 后端特性](memcache.md)。
 

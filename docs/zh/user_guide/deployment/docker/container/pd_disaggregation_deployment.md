@@ -1,6 +1,6 @@
 # 基于云平台的PD分离服务部署
 
-本文档**专用于云平台场景（例如ModelArts平台）的Motor部署方案指导**，如果无需云平台进行容器管理，请参考[宿主机部署docker服务指导](../host/pd_disaggregation_deployment.md)。在云平台部署中，业务容器由用户自行创建，并在容器中启动Motor主进程。
+本文档**专用于云平台场景（例如ModelArts平台）的Motor部署方案指导**，如果无需云平台进行容器管理，请参考[宿主机部署Docker服务指导](../host/pd_disaggregation_deployment.md)。在云平台部署中，业务容器由用户自行创建，并在容器中启动Motor主进程。
 
 ## 准备镜像
 
@@ -41,11 +41,11 @@
 
 2. 准备配置文件。
 
-   MindIE Motor已在[常用模型配置连接](../../README.md#常用模型)中提供了常用模型的配置示例(deepseek_v4.1_flash、glm 5.2、glm 5.3等)，请选择与模型及硬件匹配的配置示例，修改少量配置后可直接使用。对于未提供典型配置的模型，可参考 [MindIE Motor 配置自动生成指导](../../../../../../model_configs/vllm/models/README.md)，自动生成配置文件 `user_config.json` 与 `env.json`。
+   MindIE Motor已在[常用模型配置链接](../../README.md#常用模型)中提供了常用模型的配置示例（deepseek_v4.1_flash、glm 5.2、glm 5.3等），请选择与模型及硬件匹配的配置示例，修改少量配置后可直接使用。对于未提供典型配置的模型，可参考 [MindIE Motor配置自动生成指导](../../../../../../model_configs/vllm/models/README.md)，自动生成配置文件 `user_config.json` 与 `env.json`。
 
    - 开启池化功能（可选）
 
-     请参考[KV池化能力](../../../features/inference_scheduling/kv_cache_store/README.md)文档来修改user_config.json配置文件。并在创建容器小节中额外部署一个KV_store容器。
+     请参考[KV池化能力](../../../features/inference_scheduling/kv_cache_store/README.md)文档来修改user_config.json配置文件，并在创建容器小节中额外部署一个kv_store容器。
 
    - 开启Render功能（可选）
 
@@ -67,7 +67,7 @@
 
    - 开启KV亲和功能（可选）
 
-     请参考 [KV Cache亲和性调度](../../../features/inference_scheduling/kvcache_affinity.md)文档来修改user_config.json配置文件。并在创建容器小节中额外部署一个KV Conductor容器。
+     请参考 [KV Cache亲和性调度](../../../features/inference_scheduling/kvcache_affinity.md)文档来修改user_config.json配置文件，并在创建容器小节中额外部署一个KV Conductor容器。
 
 3. 保存配置文件。
 
@@ -313,7 +313,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
 
 1. 创建容器。
 
-   在宿主机执行一次。这个容器挂上两个实例要用的卡。管理面仍单独创建一个容器，按[查看部署计划](#查看部署计划)的回显执行。
+   在宿主机执行一次。这个容器挂载两个实例要用的卡。管理面仍单独创建一个容器，按[查看部署计划](#查看部署计划)的回显执行。
 
    --devices：该容器挂载两个实例需要用的卡。
 

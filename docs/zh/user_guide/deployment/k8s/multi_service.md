@@ -1,8 +1,8 @@
 # 同一 namespace 部署多套服务
 
-本文说明如何在同一个 Kubernetes namespace 里部署多套互相独立的 Motor 服务。只适用于默认部署方式 `infer_service_set`。单套的拉起步骤仍按 [PD 分离服务部署](../README.md#k8s-pd-disaggregation) 或 [PD 混部服务部署](./pd_aggregation_deployment.md) 执行，本文只说明第二套怎么配、怎么访问、怎么卸载。
+本文说明如何在同一个 Kubernetes namespace 里部署多套互相独立的 Motor 服务，只适用于默认部署方式 `infer_service_set`。单套的拉起步骤仍按 [PD 分离服务部署](../README.md#k8s-pd-disaggregation) 或 [PD 混部服务部署](./pd_aggregation_deployment.md) 执行，本文只说明第二套怎么配、怎么访问、怎么卸载。
 
-`multi_deployment`、`single_container`、`rbg` 不分配服务序号，资源名与原来一致。这三种模式不能和另一种部署模式共用 namespace，同模式再次部署仍更新原来的资源；已有这类服务的 namespace 也不能再追加 `infer_service_set`。混用时部署器会在写入集群资源前报错。Docker 和 Slurm 不属于这里描述的 Kubernetes 多服务部署。
+此外 `multi_deployment`、`single_container`、`rbg` 这三种部署模式不分配服务序号，资源名与原来一致。这三种模式不能和另一种部署模式共用 namespace，同模式再次部署仍更新原来的资源；已有这类服务的 namespace 也不能再追加 `infer_service_set`。混用时部署器会在写入集群资源前报错。Docker 和 Slurm 不属于这里描述的 Kubernetes 多服务部署。
 
 ## 服务如何区分
 
@@ -16,7 +16,7 @@
 
 - 已经有一套不带 `serviceN` 的服务时，不能再打开开关部署另一套。
 - 已经有带编号的服务时，不能再关闭开关部署。要继续运维这套服务，配置里保持 `enable_multi_service` 为 `true`。
-- namespace 里没有存活服务时，开关可以开，也可以关。手动删除 InferServiceSet 之后留下的 `motor-config` 不算存活服务，不会拦住重新部署，也不会把下一个编号顶高。正在删除的 InferServiceSet 同样不算。
+- namespace 里没有存活服务时，开关可以开，也可以关。手动删除 InferServiceSet 之后留下的 `motor-config` 不算存活服务，不会阻止重新部署，也不会把下一个编号推高。正在删除的 InferServiceSet 同样不算。
 
 序号只在开关打开时出现，加在模板原名前，原名保留。默认模板的 InferServiceSet 名是 `vllm`，因此 Pod 形如：
 
@@ -38,15 +38,15 @@
 | 归属标签 | `motor.mindie.io/service=serviceN` |
 | 清单目录 | `examples/deployer/output_yamls/<namespace>/serviceN` |
 
-推理入口、配置和卸载都按这套名字收口。一套服务的入口不会选到另一套的 Pod。
+推理入口、配置和卸载都以这套名字为准。一套服务的入口不会选到另一套的 Pod。
 
 ## 部署下一套
 
-以下命令在 K8s 管理节点、`examples/deployer` 目录执行。第一套已经在 `mindie-motor` 中就绪，并且是打开 `enable_multi_service` 部署的。第一套若是关态，不能在它旁边再拉一套，需要先卸载，再打开开关重新部署。
+以下命令在 K8s 管理节点、`examples/deployer` 目录执行。第一套已经在 `mindie-motor` 中就绪，并且是打开 `enable_multi_service` 部署的。第一套若是关闭状态，不能在它旁边再拉一套，需要先卸载，再打开开关重新部署。
 
 1. 复制第一套的 `user_config.json` 到单独的目录，避免覆盖第一套正在使用的配置。`job_id` 保持为同一个 namespace，`enable_multi_service` 保持为 `true`。
 
-2. 为第二套填写三个互不相同的 NodePort。NodePort 在整个集群内不能重复，范围是 30000–32767。三个字段必须一起写；都不写时沿用模板端口 `31015`、`31017`、`31027`，第二套会和第一套冲突。
+2. 为第二套填写三个互不相同的 NodePort。NodePort 在整个集群内不能重复，范围是 30000-32767。三个字段必须一起写；都不写时沿用模板端口 `31015`、`31017`、`31027`，第二套会和第一套冲突。
 
     ```json
     "motor_deploy_config": {

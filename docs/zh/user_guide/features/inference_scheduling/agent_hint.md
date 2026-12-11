@@ -44,7 +44,7 @@ flowchart LR
 | 字段 | 说明 |
 | --- | --- |
 | session.session_id | 会话标识（稳定），用于亲和与父会话传播。 |
-| session.parent_session_id | 父会话标识，子 agent 复用父会话实例。 |
+| session.parent_session_id | 父会话标识，子 Agent 复用父会话实例。 |
 | session.epoch | 上下文版本（重写/压缩时递增），变更使旧 pin 失效。 |
 | priority.level / priority.reason | 软优先级等级与原因，进入 `prio=` / `reason=` 审计日志。 |
 | strict_priority.level | 硬优先级；仅在 `X-Strict-Priority-Token` 校验通过后生效。 |
@@ -55,13 +55,13 @@ flowchart LR
 
 | 功能 | 说明 |
 | --- | --- |
-| 会话亲和 | 键为 `(role, session_id)`，P/D 角色池互相隔离；epoch 失效感知（仅当存储与请求的 epoch 均存在且不一致时才失效，不带 epoch 的客户端不受影响）；父会话 pin 传播避免子会话重复 prefill。 |
-| 均衡放置 | `fresh/stale/epoch` 决策按（钉扎会话数，在途负载，单调计数）字典序选实例；`MOTOR_SESSION_AFFINITY_PLACEMENT=balanced` 开启。 |
+| 会话亲和 | 键为 `(role, session_id)`，PD 角色池互相隔离；epoch 失效感知（仅当存储与请求的 epoch 均存在且不一致时才失效，不带 epoch 的客户端不受影响）；父会话 pin 传播避免子会话重复 prefill。 |
+| 均衡放置 | `fresh/stale/epoch` 决策按（钉扎会话数、在途负载、单调计数）字典序选实例；`MOTOR_SESSION_AFFINITY_PLACEMENT=balanced` 开启。 |
 | 共享亲和表 | `MOTOR_SESSION_AFFINITY_SHARED=1` 时亲和表落 `/dev/shm`，多 worker 进程、重启后仍可见。 |
 | 优先级准入 | 限流预留 `rate_limit_config.priority_reserve_ratio` + 调度软负载门槛 `scheduler_config.priority_load_threshold`，`priority_admission_level` 为分界等级。 |
 | strict 信任门 | `X-Strict-Priority-Token` 命中 `strict_priority_config.tokens` 才可信；可信请求全局旁路限流、完全豁免软负载门槛。 |
 | agent_status 通道 | `POST /agent-status` 上报、`GET /agent-status?session_id=` 查询；finalize 释放会话亲和 pin。 |
-| cache_control 生命周期 | 仅显式 TTL 声明入账；到期条件释放、未到期触碰保活；`finalize` 协同不二次释放。 |
+| cache_control 生命周期 | 仅显式 TTL 声明入账；到期释放、未到期触碰保活；`finalize` 协同不二次释放。 |
 
 ### 约束与限制
 
@@ -104,7 +104,7 @@ Motor 侧只提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/a
 
 ### 使用场景
 
-- **多轮 / 多 Agent 会话粘滞**：同一会话多次调用、父子 agent 协作，期望复用实例侧 KV Cache，减少重复 prefill。
+- **多轮 / 多 Agent 会话粘滞**：同一会话多次调用、父子 Agent 协作，期望复用实例侧 KV Cache，减少重复 prefill。
 - **并发新建会话 burst**：短时间内大量新会话到达，常规策略无记忆导致落点倾斜，期望摊匀到各实例。
 - **过载下优先级准入**：服务接近容量上限时，期望关键请求可穿透预留额度、避开过载实例。
 - **会话生命周期管理**：Agent 框架希望会话结束时立即释放缓存亲和，而不是等待 LRU 自然淘汰。

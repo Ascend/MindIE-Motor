@@ -23,11 +23,9 @@ Coordinator 收到推理请求后，先完成 tokenization，再按以下规则�
 实际输出上限   = min(客户端请求的输出上限, 剩余上下文)
 ```
 
-`p_max_seqlen` 或 `d_max_seqlen` 只有一个有效正整数时，使用有效值；两者均有效时取较小值，
-确保请求同时满足 Prefill 和 Decode 实例的上下文约束。
+`p_max_seqlen` 或 `d_max_seqlen` 只有一个有效正整数时，使用有效值；两者均有效时取较小值，确保请求同时满足 Prefill 和 Decode 实例的上下文约束。
 
-例如，Prefill 和 Decode 的最大序列长度分别为 `131072` 和 `114688`，请求经 tokenizer 计算后
-包含 `100000` 个输入 token，客户端指定 `max_tokens: 20000`：
+例如，Prefill 和 Decode 的最大序列长度分别为 `131072` 和 `114688`，请求经 tokenizer 计算后包含 `100000` 个输入 token，客户端指定 `max_tokens: 20000`：
 
 ```text
 模型上下文上限 = min(131072, 114688) = 114688
@@ -50,8 +48,7 @@ Coordinator 会将该请求的 `max_tokens` 修改为 `14688` 后再进行调度
 
 **Token 计算**
 
-- Chat 请求使用模型的 chat template 计算 token，并包含 `messages`、`tools`、
-  `chat_template_kwargs`、`reasoning_effort` 等会影响引擎输入的字段。
+- Chat 请求使用模型的 chat template 计算 token，并包含 `messages`、`tools`、`chat_template_kwargs`、`reasoning_effort` 等会影响引擎输入的字段。
 - Completion 请求支持字符串 `prompt` 和 token ID 列表形式的 `prompt`。
 - 同一个请求计算得到的 token ID 会被复用，避免在上下文裁剪与 KV Cache 亲和调度之间重复计算。
 
@@ -70,8 +67,7 @@ Coordinator 会将该请求的 `max_tokens` 修改为 `14688` 后再进行调度
 
 ### 环境准备
 
-- Prefill（PD 分离）或 Union（PD 混部）引擎配置中的 `model` 必须指向 Coordinator
-  可访问的模型目录，用于加载与推理引擎一致的 tokenizer。
+- Prefill（PD 分离）或 Union（PD 混部）引擎配置中的 `model` 必须指向 Coordinator 可访问的模型目录，用于加载与推理引擎一致的 tokenizer。
 - 使用 `examples/deployer/deploy.py` 部署时，`motor_deploy_config.weight_mount_path` 会以相同容器路径挂载到 P/D（或 Union）引擎和 Coordinator。将它配置为包含`engine_config.model` 的宿主机目录，例如模型路径为 `/data/weights/model-a` 时可配置`weight_mount_path: "/data/weights"`。Coordinator至少需要具备对该模型目录中tokenizer文件的读取权限。为确保与推理引擎使用相同版本的tokenizer，建议以只读方式挂载完整的模型目录。
 - `weight_mount_path` 使用 Kubernetes `hostPath`。因此 Coordinator 可能被调度到的每一个节点上，都必须存在该宿主机路径及对应模型文件；若权重只存在于部分节点，应通过`coordinator_node_selector` 将 Coordinator 调度到可访问权重的节点。P/D（或 Union）引擎节点也需要满足同一条件。
 - 使用自定义 YAML、旧版部署产物或其他部署工具时，需要在 Coordinator Pod 中显式添加与`engine_config.model` 一致的模型目录挂载；仅将权重挂载到 P/D（或 Union）引擎 Pod 不足以启用该功能。
@@ -131,7 +127,7 @@ Coordinator 会将该请求的 `max_tokens` 修改为 `14688` 后再进行调度
 
 | 参数 | 类型 | 默认值 | 必填 | 取值范围 | 说明 |
 |-----|------|-------|------|---------|------|
-| motor_coordinator_config.context_budget_mode | string | off | 否 | `off`、`on` | <ul><li>off：不修改请求中的输出token上限；</li><li>on：按模型剩余上下文裁剪输出token上限。</li></ul> |
+| motor_coordinator_config.context_budget_mode | string | off | 否 | `off`、`on` | <ul><li>off：不修改请求中的输出token上限。</li><li>on：按模型剩余上下文裁剪输出token上限。</li></ul> |
 | Prefill或Union的engine_config.model | string | 无 | 是 | 模型目录 | Inference worker 中 TokenizerManager 加载 tokenizer 的路径 |
 | motor_engine_prefill_config.engine_config.max_model_len | int | 无 | 是 | 正整数 | Prefill 端最大序列长度 |
 | motor_engine_decode_config.engine_config.max_model_len | int | 无 | 是 | 正整数 | Decode 端最大序列长度 |

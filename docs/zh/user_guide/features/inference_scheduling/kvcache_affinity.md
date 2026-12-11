@@ -2,22 +2,18 @@
 
 ## 特性介绍
 
-KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选择推理 endpoint。KV Conductor 维护缓存索引，Coordinator 使用索引结果估计剩余 prefill 工作量并选择推理 endpoint。收益主要来自复用已有 KV、减少重复 prefill 计算；具体吞吐和时延收益取决于请求分布、缓存介质和负载。
+KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选择推理 Endpoint。KV Conductor 维护缓存索引，Coordinator 使用索引结果估计剩余 prefill 工作量并选择推理 Endpoint。收益主要来自复用已有 KV、减少重复 prefill 计算；具体吞吐和时延收益取决于请求分布、缓存介质和负载。
 
 - **KV Conductor**：订阅事件，维护 HBM 前缀树及 CPU/Disk 连续边索引，返回各 DP 的本地互斥命中块数与共享池全局命中。
 - **Coordinator**：获取请求 token IDs，对本地/全局命中按介质加权，结合当前负载计算调度分数。
 - **引擎及 KV Cache Store**：负责实际 KV 复用和数据传输。KV Conductor 只维护索引，不搬运 KV 数据。
 
-亲和调度适用于 PD 分离的 Prefill（P）角色和 PD 混部的 Union（U）角色。
-通过 `prefill_scheduler_type` 为 P/U 开启 `kv_cache_affinity`；Decode（D）通过
-`decode_scheduler_type` 选择负载均衡或轮询。两个配置项默认均为 `load_balance`。
-未显式配置 `render_config.enable` 时，vLLM 部署开启 `kv_cache_affinity` 会同时默认启用 Render，
-以复用一致的 prompt token ID；如需关闭，可显式设置 `render_config.enable=false`。
+亲和调度适用于 PD 分离的 Prefill（P）角色和 PD 混部的 Union（U）角色。通过 `prefill_scheduler_type` 为 P/U 开启 `kv_cache_affinity`；Decode（D）通过 `decode_scheduler_type` 选择负载均衡或轮询。两个配置项默认均为 `load_balance`。未显式配置 `render_config.enable` 时，vLLM 部署开启 `kv_cache_affinity` 会同时默认启用 Render，以复用一致的 prompt token ID；如需关闭，可显式设置 `render_config.enable=false`。
 
 | 子策略 | 初次选点行为 |
 |--------|--------------|
-| `unified`（默认） | 对所有可用候选融合加权缓存收益与负载，选择综合成本最低的endpoint。 |
-| `load_gated` | 先保留负载最低的 N 个 endpoint，再按加权前缀匹配长度择优，并列时优先低负载。 |
+| `unified`（默认） | 对所有可用候选融合加权缓存收益与负载，选择综合成本最低的Endpoint。 |
+| `load_gated` | 先保留负载最低的 N 个 Endpoint，再按加权前缀匹配长度择优，并列时优先低负载。 |
 
 两种策略均支持 `hit_rate_threshold`，配置方法见[参数说明](#note001)。调度评分、回退及并发分配的实现原理见 [KV Conductor 设计](../../../design/kv_conductor.md#coordinator-调度集成)。
 
@@ -125,22 +121,13 @@ KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选�
     }
     ```
 
-    `identity_mode` 可选 `legacy` 或 `v1`，未填写时保持 `legacy`。身份隔离不依赖 group 编号，
-    不需要配置主组，也不自动选组。Coordinator 与 Conductor 应使用同一份配置；切换模式后重新启动
-    Conductor，以重建内存索引。`v1` 查询只有收到 `X-KV-Identity-Protocol: 1` 才采纳缓存结果。
+    `identity_mode` 可选 `legacy` 或 `v1`，未填写时保持 `legacy`。身份隔离不依赖 group 编号，不需要配置主组，也不自动选组。Coordinator 与 Conductor 应使用同一份配置；切换模式后重新启动 Conductor，以重建内存索引。`v1` 查询只有收到 `X-KV-Identity-Protocol: 1` 才采纳缓存结果。
 
-    本版本支持已核对的普通文本事件；HBM 仍校验受支持的注意力类型
-    （FullAttention、MlaAttention、SinkFullAttention）、身份信息与对应 worker 注册一致的事件 block_size。
-    注册和查询的 block_size 一致性由既有部署与调用方保证，身份模式不建立全局布局绑定。
-    CPU offload 不携带 group 时，仅适用于已确认的单注意力组模型。
-    多组/混合注意力的这类 CPU 事件、缺少完整 tokens 或完整 engine hash 的格式不在支持范围。
-    多实例继续沿用现有索引对一致 engine hash 的要求：所有引擎使用相同哈希算法，并在启动环境中
-    显式设置相同的 `PYTHONHASHSEED`（例如 `0`）；Motor 继承环境，但不会自动设置此值。
-    LoRA 名称必须与实际加载名称一致，同名适配器须对应相同权重；更新权重时使用新名称。
+    本版本支持已核对的普通文本事件；HBM 仍校验受支持的注意力类型（FullAttention、MlaAttention、SinkFullAttention）、身份信息与对应 worker 注册一致的事件 block_size。注册和查询的 block_size 一致性由既有部署与调用方保证，身份模式不建立全局布局绑定。CPU offload 不携带 group 时，仅适用于已确认的单注意力组模型。多组/混合注意力的这类 CPU 事件、缺少完整 tokens 或完整 engine hash 的格式不在支持范围。
 
-    K8s 的独立 Deployment、InferServiceSet、RoleBasedGroup（RBG）及 Slurm 部署会将身份模式传入
-    `KV_CONDUCTOR_IDENTITY_MODE`。启动脚本仅在启用 `v1` 时追加 `--identity-mode v1`；
-    默认或显式配置 `legacy` 时沿用原启动参数。直接启动 `v1` 时使用：
+    多实例继续沿用现有索引对一致 engine hash 的要求：所有引擎使用相同哈希算法，并在启动环境中显式设置相同的 `PYTHONHASHSEED`（例如 `0`）；Motor 继承环境，但不会自动设置此值。LoRA 名称必须与实际加载名称一致，同名适配器须对应相同权重；更新权重时使用新名称。
+
+    K8s 的独立 Deployment、InferServiceSet、RoleBasedGroup（RBG）及 Slurm 部署会将身份模式传入 `KV_CONDUCTOR_IDENTITY_MODE`。启动脚本仅在启用 `v1` 时追加 `--identity-mode v1`；默认或显式配置 `legacy` 时沿用原启动参数。直接启动 `v1` 时使用：
 
     ```bash
     python -m motor.kv_conductor --identity-mode v1
@@ -164,7 +151,7 @@ KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选�
     |--------|----------|
     | scheduler_config.kv_affinity | 可省略整个对象，先使用默认 `unified` 策略与权重。<br>默认 `hit_rate_threshold=0`，不设置额外命中率门槛，`w_disk=0` 不计 Disk 亲和收益，`w_cpu_remote=0` / `w_disk_remote=0` 不计共享池跨节点命中；命中验证通过后再按[调优建议](#调优建议)调整。 |
     | scheduler_config.decode_scheduler_type<br>kv_conductor_config.query_encoding | 新配置可分别沿用默认 `load_balance`、`msgpack`。 |
-    | conductor_service<br>model_path<br>KV Conductor 侧 endpoint | 本文部署流程会注入服务地址，并从 P/U 引擎配置读取模型路径和事件地址，通常无需重复填写；Coordinator 仍须能访问该模型目录。 |
+    | conductor_service<br>model_path<br>KV Conductor 侧 Endpoint | 本文部署流程会注入服务地址，并从 P/U 引擎配置读取模型路径和事件地址，通常无需重复填写；Coordinator 仍须能访问该模型目录。 |
 
     **表 3** 特定场景再配置
 
@@ -371,17 +358,12 @@ curl --fail "$CONDUCTOR_URL/workers"
 
 共享池部署中，引擎可以从池内任意节点拉取前缀，Conductor 会同时返回两种口径：
 
-- **本地命中**：`cpu_blocks` / `disk_blocks`，表示当前 DP 所在节点持有这些块；
-- **全局命中**：实例级与每 DP 的 `cpu_global_hit` / `disk_global_hit`，表示整个共享 pool
-  能连续覆盖的范围（可跨节点拼接）。
+- **本地命中**：`cpu_blocks` / `disk_blocks`，表示当前 DP 所在节点持有这些块。
+- **全局命中**：实例级与每 DP 的 `cpu_global_hit` / `disk_global_hit`，表示整个共享 pool 能连续覆盖的范围（可跨节点拼接）。
 
-全局命中默认关闭（`kv_conductor_config.global_hit=false`），默认查询不执行全局走查。
-需要使用共享池远端评分时，显式设置 `global_hit=true`，并同时配置正数 `w_cpu_remote` /
-`w_disk_remote`；此时响应中的全局字段生效。若 `global_hit=false` 与任一正数远端权重
-同时出现，配置校验会报错，避免静默退化为纯本地评分。
+全局命中默认关闭（`kv_conductor_config.global_hit=false`），默认查询不执行全局走查。需要使用共享池远端评分时，显式设置 `global_hit=true`，并同时配置正数 `w_cpu_remote` / `w_disk_remote`；此时响应中的全局字段生效。若 `global_hit=false` 与任一正数远端权重同时出现，配置校验会报错，避免静默退化为纯本地评分。
 
-默认 `w_cpu_remote=0`、`w_disk_remote=0`，全局命中只出现在 `conductor query response`，
-不参与评分。确认同一服务的所有节点都能访问同一个池化后端后，可按介质启用跨节点命中：
+默认 `w_cpu_remote=0`、`w_disk_remote=0`，全局命中只出现在 `conductor query response`，不参与评分。确认同一服务的所有节点都能访问同一个池化后端后，可按介质启用跨节点命中：
 
 ```json
 {
@@ -396,12 +378,9 @@ curl --fail "$CONDUCTOR_URL/workers"
 }
 ```
 
-- 权重是相对本地复用的折扣：`1.0` 表示远端拉取与本地复用等价，`0` 表示不计分；
-  建议先用 `0.5` 左右验证，再结合跨节点带宽和尾部时延调整。
-- 远端权重也参与 `hit_rate_threshold` 和最终 `scheduled` 的 `matched`；日志里的
-  `hbm/cpu/disk` 仍显示本地覆盖，便于区分本地/远端。
-- 只有确认共享池对所有节点可达时才启用。节点隔离池（例如本地 SSD 不可跨节点读取）应
-  保持远端权重为 0，或只启用 CPU 远端权重、保持 `w_disk_remote=0`。
+- 权重是相对本地复用的折扣：`1.0` 表示远端拉取与本地复用等价，`0` 表示不计分；建议先用 `0.5` 左右验证，再结合跨节点带宽和尾部时延调整。
+- 远端权重也参与 `hit_rate_threshold` 和最终 `scheduled` 的 `matched`；日志里的 `hbm/cpu/disk` 仍显示本地覆盖，便于区分本地/远端。
+- 只有确认共享池对所有节点可达时才启用。节点隔离池（例如本地 SSD 不可跨节点读取）应保持远端权重为 0，或只启用 CPU 远端权重、保持 `w_disk_remote=0`。
 - 全局命中来自事件索引，不查询 pool 的实时可达性；租约、驱逐和网络故障仍可能造成偏差。
 
 <a id="pool-affinity-validation"></a>
@@ -410,7 +389,7 @@ curl --fail "$CONDUCTOR_URL/workers"
 
 1. 按[验证特性](#验证特性)检查 `/workers`：除 P/U HBM DP 外，MemCache/Mooncake 还应有对应中心 pool，YuanRong 应有节点池。注册成功后继续确认引擎 offload 与后端存储确认事件均已到达。
 2. 构造 **HBM 未覆盖、但 CPU 或 Disk 仍保留目标前缀**的请求，在 `conductor query response` 中检查目标 DP 的 `cpu_blocks` / `disk_blocks`（本地命中）以及 `cpu_global_hit` / `disk_global_hit`（共享池全局命中）。返回覆盖按 HBM → CPU → Disk 互斥计算，完全由 HBM 命中时，CPU/Disk 为零不能用于判定池化失败。
-3. 关联最终 `scheduled` 日志，检查实际 `policy`、`matched`、`hbm/cpu/disk` 和选中的 endpoint。结合介质权重、远端权重、命中率门槛及负载判断结果；索引命中仍需通过引擎日志或指标确认实际 KV 复用。
+3. 关联最终 `scheduled` 日志，检查实际 `policy`、`matched`、`hbm/cpu/disk` 和选中的 Endpoint。结合介质权重、远端权重、命中率门槛及负载判断结果；索引命中仍需通过引擎日志或指标确认实际 KV 复用。
 
 ## 调优建议
 
@@ -428,7 +407,7 @@ curl --fail "$CONDUCTOR_URL/workers"
 
 <a id="deepseek-v4"></a>
 
-### DeepSeek V4与混合KV Cache模型的block_size不匹配
+### DeepSeek-V4与混合KV Cache模型的block_size不匹配
 
 **问题描述**
 

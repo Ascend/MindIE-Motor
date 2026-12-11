@@ -209,9 +209,9 @@ motor_deploy_config字段下的参数主要用于部署与资源相关配置，�
 
 这里只叠加RBG专属字段。必须保留原配置中的`hardware_type`、`hybrid_pod_npu_num`、`single_hybrid_instance_pod_num`及引擎并行参数，不能统一改成示例值。省略`gang_scheduling`和`scheduler_name`时，首次部署默认启用Volcano Gang Scheduling。
 
-使用Atlas 800I A3超节点服务器（`800I_A3`）或Ascend 950PR&950DT系列产品（`Ascend950`）时，RBG会生成`sp-block`硬件调度注解，必须使用`scheduler_name: volcano`。当前不支持选择超节点亲和调度策略，Union角色也不提供自定义`nodeSelector`配置入口。A2可使用默认Volcano；如集群不使用Gang Scheduling，可显式配置`gang_scheduling: false`和`scheduler_name: default-scheduler`。
+使用Atlas 800I A3超节点服务器（`800I_A3`）或Ascend 950PR&950DT系列产品（`Ascend950`）时，RBG会生成`sp-block`硬件调度注解，必须使用`scheduler_name: volcano`。当前不支持选择超节点亲和调度策略，union角色也不提供自定义`nodeSelector`配置入口。A2可使用默认Volcano；如集群不使用Gang Scheduling，可显式配置`gang_scheduling: false`和`scheduler_name: default-scheduler`。
 
-`rbg_config.name`和`logical_service_name`必须是长度不超过63的Kubernetes DNS label，未配置时默认使用`vllm`。`hybrid_instances_num`映射为union Role的`replicas`，`single_hybrid_instance_pod_num`表示每个RoleInstance包含的Pod数量。
+`rbg_config.name`和`logical_service_name`必须是长度不超过63个字符的Kubernetes DNS label，未配置时默认使用`vllm`。`hybrid_instances_num`映射为union Role的`replicas`，`single_hybrid_instance_pod_num`表示每个RoleInstance包含的Pod数量。
 
 **motor_coordinator_config**
 
@@ -223,7 +223,7 @@ PD混部场景不需要配置Coordinator调度模式。Coordinator会根据运�
 "motor_coordinator_config": {}
 ```
 
-**配置示例（KV Cache亲和调度，可选）**：
+**配置示例（KV Cache亲和性调度，可选）**：
 
 启用KV Cache亲和调度时，在 model_configs/vllm/pd_hybrid/qwen3_8b/A3/user_config.json配置文件中按以下示例修改motor_coordinator_config、motor_engine_union_config字段，并增加 kv_conductor_config字段即可。详情请参考[KV Cache亲和性调度](../../features/inference_scheduling/kvcache_affinity.md)。
 
@@ -289,7 +289,7 @@ motor_engine_union_config字段用于配置PD混部原生引擎。其结构与PD
 | engine_config.enable_expert_parallel | bool | 是否启用EP。 |
 | engine_config.data_parallel_rpc_port | int | DP侧RPC端口。 |
 | engine_config.max_model_len | int | 最大模型上下文长度。 |
-| engine_config.kv-events-config | object | 启用KV Cache亲和时配置KV事件发布（请参考[KV Cache 亲和部署](../../features/inference_scheduling/kvcache_affinity.md)）。 |
+| engine_config.kv-events-config | object | 启用KV Cache亲和时配置KV事件发布（请参考[KV Cache 亲和性部署](../../features/inference_scheduling/kvcache_affinity.md)）。 |
 | engine_config.enable-prefix-caching | bool | 启用KV Cache亲和时建议开启前缀缓存。 |
 | 其它键 | - | 引擎原生参数，按所选引擎文档直接填写。 |
 
@@ -341,7 +341,7 @@ PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/qwen3_8b/A3/env.jso
 - 使用RBG后端时，已安装`RoleBasedGroup`、`RoleInstanceSet`、`RoleInstance`、`RoleBasedGroupScalingAdapter`和`CoordinatedPolicy` CRD及对应controller；启用默认Gang Scheduling时还须安装Volcano。具体预先安装准备参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。可执行以下命令确认资源已注册：
 
   ```bash
-  kubectl api-resources | grep -E 'rolebasedgroup|roleinstanceset|roleinstance|coordinatedpolic'
+  kubectl api-resources | grep -E 'rolebasedgroup|roleinstanceset|roleinstance|coordinatedpolicy'
   ```
 
 - 已创建与`job_id`同名的命名空间，示例如下：
