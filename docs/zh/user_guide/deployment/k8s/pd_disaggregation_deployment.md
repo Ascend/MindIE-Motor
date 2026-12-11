@@ -9,7 +9,7 @@
    - 使用RBG后端时，集群须预先安装`RoleBasedGroup`、`RoleInstanceSet`、`RoleInstance`、`RoleBasedGroupScalingAdapter`和`CoordinatedPolicy` CRD及对应controller。启用默认Gang Scheduling时还须安装Volcano。具体预先安装准备参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。可执行以下命令确认资源已注册：
 
      ```bash
-     kubectl api-resources | grep -E 'rolebasedgroup|roleinstanceset|roleinstance|coordinatedpolic'
+     kubectl api-resources | grep -E 'rolebasedgroup|roleinstanceset|roleinstance|coordinatedpolicy'
      ```
 
 2. 准备镜像。
@@ -60,7 +60,7 @@
 
 ## 配置获取
 
-   1. MindIE Motor已在下表中提供了常用模型的配置示例(deepseek_v4.1_flash、glm 5.2、glm 5.3等)，**用户修改少量配置后可直接使用**。
+   1. MindIE Motor已在下表中提供了常用模型的配置示例（deepseek_v4.1_flash、glm 5.2、glm 5.3等），**用户修改少量配置后可直接使用**。
 
       <table>
         <tr><th style="font-size:18px" align="center" colspan="4">常用模型</th></tr>
@@ -81,11 +81,11 @@
         <tr><td>Qwen3-235B</td><td align="center"><a href="../../../../../model_configs/vllm/models/qwen_235b/A2">A2</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/qwen_235b/A3">A3</a></td><td align="center">—</td></tr>
       </table>
 
-      对于未提供典型配置的模型，可参考 [MindIE Motor 配置自动生成指导](../../../../../model_configs/vllm/models/README.md)，自动生成配置文件 `user_config.json` 与 `env.json`。
+      对于未提供典型配置的模型，可参考 [MindIE Motor配置自动生成指导](../../../../../model_configs/vllm/models/README.md)，自动生成配置文件 `user_config.json` 与 `env.json`。
 
    2. 保存配置至服务器
 
-      进入examples目录下，将所选模型目录下的 user_config.json、env.json 粘贴到./config目录下，再修改后保存：
+      进入 examples 目录，将所选模型目录下的 user_config.json、env.json 粘贴到./config目录下，再修改后保存：
 
       ```bash
       cd /examples
@@ -164,7 +164,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
 
     >[!NOTE] 说明
     >
-    >- 启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请先参考[步骤 5](#step0001)，卸载集群后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../troubleshooting_guide.md)。
+    >- 启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请先参考[步骤5](#step0001)，卸载集群后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../troubleshooting_guide.md)。
     >- 若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](./README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
     部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
@@ -252,7 +252,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
 
 ## 特性配置
 
-[配置获取](#配置获取)中获取的user_config.json与env.json是基础部署配置。若要开启或调整主备倒换、异常实例重启、服务限流、KV 亲和性调度、KV 池化等能力，可参照本节内容做最小配置修改。
+[配置获取](#配置获取)中获取的user_config.json与env.json是基础部署配置。若要开启或调整主备倒换、异常实例重启、服务限流、KV Cache亲和调度、KV池化等能力，可参照本节内容做最小配置修改。
 
 ### 主备倒换
 
@@ -286,7 +286,8 @@ P/D实例出现异常时，重启推理实例，避免实例长时间处于异�
 
 **特性原理**
 
-推理主进程异常退出等情况时，Motor 自动重启对应实例。重启期间吞吐能力下降，重启后恢复正常。
+推理主进程异常退出等情况时，MindIE Motor自动重启对应实例。重启期间吞吐能力下降，重启后恢复正常。
+
 **开启特性**
 
 默认开启，无需额外操作。
@@ -331,7 +332,7 @@ NodeManager负责原生引擎的就绪探测、进程监管和虚推健康探测
 - **就绪探测**：轮询原生引擎业务端口的`/health`，在startup_timeout窗口内保持STARTING，成功后才允许调度。
 - **进程存活**：监管原生引擎进程组，主进程或工作进程异常退出时触发实例恢复。
 - **vLLM虚推**：对DP0实例发送轻量级推理请求，并结合AI Cube利用率识别静默故障；达到失败阈值后降级状态，但不直接终止进程。
-- **SGLang 健康探测**：使用SGLang原生生成式`GET /health`，不创建Motor虚推monitor。
+- **SGLang健康探测**：使用SGLang原生生成式`GET /health`，不创建Motor虚推monitor。
 - **软件故障**：引擎提供`/fault_tolerance/status`时，可由EngineFtManager补充软件故障上报。
 
 **开启特性**
@@ -356,7 +357,7 @@ NodeManager负责原生引擎的就绪探测、进程监管和虚推健康探测
 
 vLLM虚推仅允许在最终引擎环境ASCEND_GLOBAL_LOG_LEVEL=3（未配置时默认为ERROR）时开启。该特性详细文档请参考[虚拟推理健康探测](../../features/fault_tolerance/sim_inference.md)。
 
-### KV Cache亲和调度
+### KV Cache亲和性调度
 
 将具有相同前缀的请求调度到同一实例，复用已有KV Cache，减少Prefill耗时。
 

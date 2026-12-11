@@ -36,7 +36,7 @@ rpmbuild -ta slurm-25.05.2.tar.bz2
 
 RPM 生成在 `/root/rpmbuild/RPMS/$(uname -m)/`。
 
-**主节点：**
+主节点：
 
 ```bash
 dnf install -y \
@@ -53,7 +53,7 @@ dnf install -y \
 
 **分发到计算节点：**
 
-在构建机上将计算节点所需 RPM 拷到各节点 `/tmp`（主机名按实际替换，可对多节点循环执行）：
+在构建节点上将计算节点所需 RPM 拷到各节点 `/tmp`（主机名按实际替换，可对多节点循环执行）：
 
 ```bash
 ARCH=$(uname -m)
@@ -203,7 +203,7 @@ Name=npu File=/dev/davinci[0-7]
 
 ### 配置cgroup.conf
 
-所有节点`/etc/slurm/cgroup.conf`（cgroup v1）：
+所有节点 `/etc/slurm/cgroup.conf`（cgroup v1）：
 
 ```text
 CgroupPlugin=cgroup/v1
@@ -213,7 +213,7 @@ ConstrainRAMSpace=no
 ConstrainSwapSpace=no
 ```
 
-cgroup v2环境将`CgroupPlugin`改为`cgroup/v2`。
+cgroup v2环境将 `CgroupPlugin` 改为 `cgroup/v2`。
 
 ### 配置NPU设备权限
 
@@ -307,7 +307,7 @@ apptainer version
 使用非 SUID 包 `apptainer-1.3.6-1.<arch>.rpm`。将 RPM 分发到其余 Slurm 节点安装后：
 
 ```bash
-srun -N<节点数> -n<节点数> --ntasks-per-node=1 \
+srun -N <节点数> -n <节点数> --ntasks-per-node=1 \
     bash -c 'echo "$(hostname): $(apptainer version)"'
 ```
 

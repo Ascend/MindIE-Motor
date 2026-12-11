@@ -28,7 +28,7 @@
       <td>2</td>
       <td>Controller、Coordinator 或引擎 Pod 为 <code>0/1 ImagePullBackOff</code>，无法启动容器</td>
       <td>Kubernetes 镜像拉取</td>
-      <td><strong><a href="#deployer-missing-mindie-image">缺少 mindie 镜像</a></strong></td>
+      <td><strong><a href="#deployer-missing-mindie-image">缺少 MindIE 镜像</a></strong></td>
       <td>在所有可能调度到的节点准备相同镜像</td>
     </tr>
     <tr>
@@ -119,13 +119,13 @@ Motor 共 4 个组件：
 
 部署链路：Deployer → K8s Pod → Controller / Coordinator / NodeManager → vLLM（含权重加载到显存）。
 
-按阶段对照现象：k8s pod、k8s node、拉起界面、showlog、显存。
+按阶段对照现象：K8s pod、K8s node、部署界面、showlog、显存。
 
 ## 部署成功示例
 
 **部署成功（即服务已ready）以推理请求 curl 通为准。** Pod 状态码 `1/1` 没有代表性：引擎没有 readiness 探针，Coordinator `/readiness` 无实例时仍可能 HTTP 200。
 
-下面为部署成功可以看到的信息。所有 pod 状态码为 1/1 只是常见伴随现象，不是判据。
+下面为部署成功可以看到的信息。所有 Pod 状态码为 1/1 只是常见伴随现象，不是判据。
 
 ```bash
 [root@node-1 user]# kubectl get pods -A -owide | grep mindie-motor
@@ -135,9 +135,9 @@ mindie-motor              vllm-d0-7cddfd5f6d-xxxxx                    1/1     Ru
 mindie-motor              vllm-p0-8bb7795-xxxxx                       1/1     Running            0              9m40s   192.168.1.14    node-3                  <none>           <none>
 ```
 
-部署界面打印信息
+部署界面打印信息如下：
 
-```text
+```output
 2026-08-26 16:39:38,832 - INFO - all deploy end.
 2026-08-26 16:39:38,832 - INFO - Deploy complete.
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -147,9 +147,9 @@ mindie-motor              vllm-p0-8bb7795-xxxxx                       1/1     Ru
 [vllm-p0-8bb7795-xxxxx], line:[310], err:[0][_____]: 100%|██████████████████████████████████████████████████████████| 100/100 [03:39<00:00]
 ```
 
-对应npu显存加载完成
+对应NPU显存加载完成：
 
-```text
+```output
 +===========================+===============+======================================================================+
 +---------------------------+---------------+----------------------------------------------------------------------+
 | NPU     Chip              | Process id    | Process name       | Process memory(MB)    | Process id in container |
@@ -160,13 +160,13 @@ mindie-motor              vllm-p0-8bb7795-xxxxx                       1/1     Ru
 +===========================+===============+======================================================================+
 ```
 
-show_log中coordinator日志打印
+showlog 中 Coordinator 日志打印：
 
-```text
+```output
 (SchedulerServer pid=142) INFO 08-26 16:43:46 [domain][instance_manager.py:357] Refresh instances done: E=0, P=1, D=2, U=0
 ```
 
-推理请求 curl 通（成功判据）
+推理请求 curl 通（成功判据）：
 
 ```bash
 [root@node-1]# curl http://192.168.1.1:31015/v1/completions -H "Content-Type: application/json" -d '{"model":"qwen","prompt":"who are you?","max_tokens":32}'
@@ -184,7 +184,7 @@ show_log中coordinator日志打印
 
 部署界面打印：
 
-```text
+```output
 2026-08-26 19:52:45,447 - INFO - [NodePort] summary: infer=30105 coordinator_obs=30106 controller_obs=30104
 Traceback (most recent call last):
   File "/mnt/user/motor_deploy/deployer/deploy.py", line 489, in <module>
@@ -220,7 +220,7 @@ kubectl create ns mindie-motor
 
 user_config 中修改 job_id：
 
-```text
+```json
 "job_id": "mindie-motor",
 ```
 
@@ -230,7 +230,7 @@ user_config 中修改 job_id：
 
 **问题现象**
 
-k8s命令查询pods显示
+K8s命令查询Pods显示：
 
 ```bash
 [root@node-1 user]# kubectl get pods -A -owide | grep mindie-motor
@@ -247,7 +247,7 @@ Pod 所在节点拉不到 `user_config` 里配置的镜像。
 
 **解决方案**
 
-需要给集群所有跑到的机器全部都装上对应的同一镜像。
+需要给集群所有跑到的机器都装上对应的同一镜像。
 
 <a id="deployer-insufficient-resources"></a>
 
@@ -317,7 +317,7 @@ mindie-motor            vllm-p0-69b8846dd4-xxxxx                    0/1     Pend
 
 **定位思路/可能原因**
 
-此时 MindIE-Motor 未被实际执行。先按资源不足排查 npu、磁盘后，到对应 pending 的 pod 上 describe，确认是不是选错机器：
+此时 MindIE Motor 未被实际执行。先按资源不足排查 NPU、磁盘后，到对应 Pending 的 Pod 上 describe，确认是不是选错机器：
 
 ```bash
 kubectl describe pod -n mindie-motor vllm-p0-xxxxx
@@ -325,7 +325,7 @@ kubectl describe pod -n mindie-motor vllm-p0-xxxxx
 
 如果事件里出现类似下面内容，则是 nodeSelector 调度失败，不是 NPU 被占或磁盘满：
 
-```text
+```output
 0/3 nodes are available: 3 node(s) didn't match Pod's node affinity/selector.
 ```
 
@@ -345,7 +345,7 @@ kubectl get nodes --show-labels
 
 **问题现象**
 
-k8s 查询 pods 显示，仅 controller 异常，coordinator 与引擎仍为 1/1：
+K8s 查询 Pods 显示，仅 Controller 异常，Coordinator 与引擎仍为 1/1：
 
 ```bash
 [root@node-1 user]# kubectl get pods -A -owide | grep mindie-motor
@@ -357,7 +357,7 @@ mindie-motor                vllm-p0-65cc85fcc5-xxxxx                   1/1     R
 
 showlog 中 controller 打印：
 
-```text
+```output
 Current node role: ROLE=controller
 (MainProcess pid=30) INFO 08-28 17:58:05 [config][config_utils.py:414] Loading configuration file: /usr/local/Ascend/pyMotor/conf/user_config.json
 (MainProcess pid=30) INFO 08-28 17:58:05 [config][config_utils.py:416] Successfully loaded configuration file: /usr/local/Ascend/pyMotor/conf/user_config.json
@@ -401,7 +401,7 @@ OverflowError: bind(): port must be 0-65535.
 
 **问题现象**
 
-k8s 查询 pods 显示，仅 coordinator 异常，controller 与引擎仍为 1/1：
+K8s 查询 pods 显示，仅 coordinator 异常，controller 与引擎仍为 1/1：
 
 ```bash
 [root@node-1 user]# kubectl get pods -A -owide | grep mindie-motor
@@ -413,7 +413,7 @@ mindie-motor                vllm-p0-bb66b56f-xxxxx                      1/1     
 
 showlog 中 coordinator 打印：
 
-```text
+```output
 Current node role: ROLE=coordinator
 (MainProcess pid=128) INFO 08-28 19:56:06 [config][coordinator.py:480] Using encryption algorithm: PBKDF2_SHA256
 (MainProcess pid=128) ERROR 08-28 19:56:06 [config][coordinator.py:1026] Configuration validation failed:
@@ -459,7 +459,7 @@ ValueError: Configuration validation failed:
 
 **问题现象**
 
-k8s 查询 pods 显示全部 1/1，状态码没有代表性：
+K8s 查询 pods 显示全部 1/1，状态码没有代表性：
 
 ```bash
 [root@node-1 user]# kubectl get pods -A -owide | grep mindie-motor
@@ -471,7 +471,7 @@ mindie-motor             vllm-p0-7b856f59f8-xxxxx                    1/1     Run
 
 showlog 中引擎节点打印 ERROR 后仍继续启动，`Device Count` / `Endpoint Count` 为 0，Port Matrix 没有 NativeEngine 业务口，随后仍可能 `Register success`：
 
-```text
+```output
 Current node role: ROLE=decode
 (MainProcess pid=237) INFO 08-28 21:59:56 [config][node_manager.py:788] Using 1 devices from config for role decode
 (MainProcess pid=237) ERROR 08-28 21:59:56 [config][node_manager.py:692] Failed to get device count from config: Device count (1) must bigger than or equal to devices per dp (2) and dp must be bigger than 0
@@ -530,7 +530,7 @@ Current node role: ROLE=decode
 
 PD 分离下 Coordinator 需要同时有可用的 Prefill 与 Decode。只把 Prefill 配挂（Decode 保持正常）时，引擎 Pod 不会全部 CrashLoop：D 仍为 1/1，P 反复退出。Coordinator 进程也仍为 1/1（`/readiness` 无实例时仍可能 HTTP 200），但推理返回 503。
 
-k8s 查询 pods 显示仅 P 异常，D 与控制面仍为 1/1。重启瞬间可能是 Terminating 叠加 Pending：
+K8s 查询 pods 显示仅 P 异常，D 与控制面仍为 1/1。重启瞬间可能是 Terminating 叠加 Pending：
 
 ```bash
 [root@node-1 user]# kubectl get pods -A -owide | grep mindie-motor
@@ -553,7 +553,7 @@ mindie-motor             vllm-p0-7cd465bd7d-xxxxx                    1/1     Run
 
 P 节点 showlog 与「NodeManager 启动失败」相同，角色为 prefill：
 
-```text
+```output
 Current node role: ROLE=prefill
 (MainProcess pid=250) ERROR 08-28 21:42:40 [config][config_utils.py:434] Configuration validation failed:
 (MainProcess pid=250) ERROR 08-28 21:42:40 [config][config_utils.py:434]   - log_level must be one of: DEBUG, INFO, WARNING, ERROR
@@ -593,7 +593,7 @@ coordinator showlog 可以没有任何 ERROR。推理请求返回 503：
 
 **问题现象**
 
-k8s 查询 pods 显示 controller、coordinator 仍为 1/1，引擎 Pod 反复退出。抓到重启瞬间可能是 Terminating 叠加 Pending；引擎没有 readiness 探针，过一会儿也可能再次显示 1/1，此时看 AGE / RESTARTS，不要只看状态码。
+K8s 查询 pods 显示 controller、coordinator 仍为 1/1，引擎 Pod 反复退出。抓到重启瞬间可能是 Terminating 叠加 Pending；引擎没有 readiness 探针，过一会儿也可能再次显示 1/1，此时看 AGE / RESTARTS，不要只看状态码。
 
 ```bash
 [root@node-1 user]# kubectl get pods -A -owide | grep mindie-motor
@@ -607,7 +607,7 @@ mindie-motor             vllm-p0-74b8bddd94-xxxxx                   0/1     Pend
 
 showlog 中引擎节点（NodeManager）打印：
 
-```text
+```output
 Current node role: ROLE=decode
 (MainProcess pid=250) INFO 08-28 21:26:44 [config][node_manager.py:663] Role from environment: decode
 (MainProcess pid=250) INFO 08-28 21:26:44 [config][node_manager.py:664] Role from config: PDRole.ROLE_D
@@ -663,7 +663,7 @@ ValueError: Configuration validation failed:
 
 **问题现象**
 
-k8s 查询 pods 显示全部 1/1。引擎 Pod 默认没有 readiness 探针，`1/1` 只说明容器在跑，不等于实例已注册、不等于可以推理。
+K8s 查询 pods 显示全部 1/1。引擎 Pod 默认没有 readiness 探针，`1/1` 只说明容器在跑，不等于实例已注册、不等于可以推理。
 
 ```bash
 [root@node-1 user]# kubectl get pods -A -owide | grep mindie-motor
@@ -675,7 +675,7 @@ mindie-motor             vllm-p0-777dd6c7d-xxxxx                     1/1     Run
 
 部署界面会一直停在等待引擎 ready，进度不再往上走：
 
-```text
+```output
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   Waiting for pod running: [2/2]
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -768,7 +768,7 @@ user_config 中模型权重路径写错时，Deployer 仍能把 Pod 拉起来，
 
 showlog 中 P 节点打印：
 
-```text
+```output
 INFO 08-27 16:17:42 parsed arg_list: [..., '--model', '/wrong_weight_path/ExampleModel-70B-Instruct', ...]
 ERROR:    Traceback (most recent call last):
   File "/usr/local/python3.11.10/lib/python3.11/site-packages/transformers/utils/hub.py", line 422, in cached_files

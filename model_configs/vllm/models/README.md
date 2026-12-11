@@ -2,13 +2,13 @@
 
 MindIE Motor的一键部署工具可以实现“将vllm-ascend社区的部署脚本转换为Motor部署配置”，以降低操作成本并保证与下游推理引擎配置一致。
 
-**同级目录下已准备常用部署模型的配置示例**，例如：[deepseek v4 flash模型配置示例](./deepseek_v4_flash)
+**同级目录下已准备常用部署模型的配置示例**，例如：[deepseek v4 flash模型配置示例](./deepseek_v4_flash)。
 
 ## 目录简介
 
 配置生成脚本存放于[examples/deployer/config_tool/](../../../examples/deployer/config_tool/)目录下，各文件功能如下。
 
-```bash
+```text
 examples/deployer/config_tool/
 ├── vllm_to_motor.py                    # 配置转换脚本
 ├── run_dp_template_hybrid.sh           # 用户粘贴：vLLM-ascend 混部启动脚本
@@ -32,9 +32,9 @@ examples/deployer/config_tool/
       | single_d_instance_pod_num | int | ≥1 | 1 个 D 实例拆成几个 Pod。 |
       | p_pod_npu_num | int | ≥1，单 Pod 最大 16 卡 | 每个 P Pod 使用的 NPU 卡数。 |
       | d_pod_npu_num | int | ≥1，单 Pod 最大 16 卡 | 每个 D Pod 使用的 NPU 卡数。 |
-      | data_parallel_size | int | ≥1 | 数据并行（DP）数 |
-      | tensor_parallel_size | int | ≥1 | 张量并行（TP）数 |
-      | pipeline_parallel_size | int | ≥1 | 流水线并行（PP）数 |
+      | data_parallel_size | int | ≥1 | 数据并行（DP）数。 |
+      | tensor_parallel_size | int | ≥1 | 张量并行（TP）数。 |
+      | pipeline_parallel_size | int | ≥1 | 流水线并行（PP）数。 |
 
       - **单个 P 实例申请的 NPU 卡数** = `single_p_instance_pod_num` × `p_pod_npu_num`
       - **单个 P 实例运行所需的 NPU 卡数** = `data_parallel_size` × `tensor_parallel_size` × `pipeline_parallel_size`
@@ -43,10 +43,7 @@ examples/deployer/config_tool/
 
 3. 生成的Motor配置仅支撑基础推理服务成功部署，**Motor特性调整（例如：主备倒换、KV 亲和性调度、服务限流）需要用户手动修改配置**。
 4. 当前不支持单容器PD分离和单容器PD混部的场景。
-5. 使用 Docker 或 Kubernetes 部署时，若模型典配要求 `--ipc=host`（如 DeepSeek-V4.1-Flash A3），
-   在生成的 `env.json` 的 `motor_common_env` 中添加 `"MOTOR_ENABLE_IPC_HOST": 1`；
-   未配置时默认关闭，配置生成器不自动添加此字段。Slurm 部署无需配置此开关。具体说明见
-   [deployer 环境变量配置](../../../examples/deployer/README.md#envjson)。
+5. 使用 Docker 或 Kubernetes 部署时，若模型典配要求 `--ipc=host`（如 DeepSeek-V4.1-Flash A3），在生成的 `env.json` 的 `motor_common_env` 中添加 `"MOTOR_ENABLE_IPC_HOST": 1`；未配置时默认关闭，配置生成器不自动添加此字段。Slurm 部署无需配置此开关。具体说明见[deployer 环境变量配置](../../../examples/deployer/README.md#envjson)。
 
 ## 使用方法
 
@@ -58,7 +55,7 @@ examples/deployer/config_tool/
 
 2. 在vllm-ascend社区查找部署脚本。
 
-    进入[vllm-ascend模型部署指导网址](https://github.com/vllm-project/vllm-ascend/tree/main/docs/source/tutorials/models)，基于模型选择对应文档，在文档的`Online Service Deployment`小节（通常为第5小节）找到模型部署脚本（通常命名为`run_dp_template.sh`），重点关注：**pd混部部署脚本**（小标题名称为`Single-Node Online Deployment`）和**PD分离部署脚本**（小标题名称为`Multi-Node PD Separation Deployment`）。
+    进入[vllm-ascend模型部署指导网址](https://github.com/vllm-project/vllm-ascend/tree/main/docs/source/tutorials/models)，基于模型选择对应文档，在文档的“Online Service Deployment”小节（通常为第5小节）找到模型部署脚本（通常命名为`run_dp_template.sh`），重点关注：**PD混部部署脚本**（小标题名称为`Single-Node Online Deployment`）和**PD分离部署脚本**（小标题名称为`Multi-Node PD Separation Deployment`）。
 
     **举例**：
 
@@ -139,7 +136,7 @@ examples/deployer/config_tool/
 
     user_config.json文件的以下内容需要用户根据实际情况手动填写：
 
-    ```bash
+    ```json
     {
       "version": "v2.0",
       "motor_deploy_config": {

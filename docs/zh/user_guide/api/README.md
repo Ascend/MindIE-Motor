@@ -42,7 +42,7 @@ MindIE Motor提供下列管理接口：
 - [实例刷新接口](./management_interfaces.md#实例刷新接口)：`/instances/refresh`
 - [精度告警状态清理接口](./management_interfaces.md#精度告警状态清理接口)：`/precision/alarm_cleared`
 - [DP 扩容恢复接口](./management_interfaces.md#dp-扩容恢复接口)：`POST /controller/fault_tolerance/recover`
-- [三方引擎纳管接口](../deployment/third_party_engine_integration.md#3-纳管注册接口)：`POST /controller/adopt_instance`
+- [三方引擎纳管接口](../deployment/third_party_engine_integration.md#纳管注册接口)：`POST /controller/adopt_instance`
 - [根路径服务信息接口](./management_interfaces.md#根路径服务信息接口)：`/`
 - [健康状态查询接口](./management_interfaces.md#健康状态查询接口)：`/health`
 

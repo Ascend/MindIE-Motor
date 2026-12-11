@@ -1,5 +1,7 @@
 # Node Manager（节点管理器）
 
+本文档介绍Node Manager（节点管理器），说明其作为部署在推理节点上的管理进程如何连接Controller与本节点的原生vLLM/SGLang引擎，涵盖生命周期、HTTP API、原生引擎启动、配置说明、软件故障上报与容器快照等内容，适用于在推理节点上进行实例编排与节点管理的开发者。
+
 ## 功能介绍
 
 Node Manager 是部署在推理节点上的管理进程，负责连接 Controller 与本节点的原生 vLLM/SGLang 引擎。进程入口为 `motor/node_manager/main.py`，核心逻辑在 `motor/node_manager/node_manager.py`（`NodeManager` 类），继承自 `motor/common/app/application.py`（`Application` 基类）。主要职责如下：
@@ -14,12 +16,12 @@ Node Manager 是部署在推理节点上的管理进程，负责连接 Controlle
 
 | 对象 | 源码 | 职责 |
 |------|------|------|
-| Application | motor/common/app/application.py | 基类：模块管理、配置热更新传播、daemon loop、信号处理，封装 Controller / NodeManager 共享的 boilerplate |
+| Application | motor/common/app/application.py | 基类：模块管理、配置热更新传播、daemon loop、信号处理，封装 Controller / Node Manager 共享的 boilerplate |
 | NodeManager | motor/node_manager/node_manager.py | `Application` 子类：组装模块并运行 daemon loop，每 tick 检查自杀标志 |
 | NodeManagerConfig | motor/config/node_manager.py | 加载、校验和重载节点配置，推导 endpoint 数量与端口 |
 | NodeManagerAPI | motor/node_manager/api_server/node_manager_api.py | 在后台线程中运行 FastAPI/uvicorn，提供启动、停止和探针接口 |
 | Daemon | motor/node_manager/core/daemon.py | 服务编排器：根据配置发现并实例化原生 Engine 与 KV-store 服务，维护进程监控器与自杀仲裁线程，持有 EngineFtManager |
-| NativeEngineService | motor/node_manager/core/services/native_engine/service.py` | 原生引擎子进程生命周期管理：构造 `LaunchContext`、拉起/追踪/停止 vLLM/SGLang 进程组、重拉编排（`restart`）、`/health` 就绪等待（`wait_ready`） |
+| NativeEngineService | motor/node_manager/core/services/native_engine/service.py | 原生引擎子进程生命周期管理：构造 `LaunchContext`、拉起/追踪/停止 vLLM/SGLang 进程组、重拉编排（`restart`）、`/health` 就绪等待（`wait_ready`） |
 | 启动加速适配 | motor/node_manager/core/services/native_engine/startup_acceleration.py | 将 Motor 配置映射为 vLLM StartPlan/图复用环境变量与引擎覆盖项，并在拉起前完成 StartPlan 候选文件的 DFX 预检查 |
 | LocalService | motor/node_manager/core/services/memcache/lifecycle.py | memcache 后端生命周期管理：配置准备、子进程拉起（通过 `memcache/worker.py`）、健康检查与重启 |
 | RegisterManager | motor/node_manager/core/register_manager.py | 注册/重注册、校验启动命令、上报物理设备 ID、快照元数据、持久化引擎重拉参数 |
@@ -74,8 +76,8 @@ Node Manager API 默认监听 `api_config.pod_ip:api_config.node_manager_port`�
 | 方法 | 路径 | 响应 | 说明 |
 |------|------|----------|------|
 | POST | /node-manager/start | 200 {} | 校验启动命令并拉起原生引擎；快照恢复时执行恢复准备。 |
-| POST | /node-manager/stop | 200 {"message": "All engine processes stopped successfully."} | 停止全部原生引擎进程后延时 SIGTERM 自身（退出码 `-1` → k8s 重启 Pod），即 Controller 下发的「自杀」指令，用于实例拆除与跨机部分失联协同。 |
-| POST | /node-manager/engine-restart | 200 {"message": ...} | Controller 驱动的容器内引擎重拉：body `{"action": "restart"\|"abort", "instance_id"?}`。`restart` 整体委托 `Daemon.restart_engine`（Daemon 解析启动参数、冻结自杀仲裁、暂停/恢复 EngineFtManager、杀掉并重拉全部引擎，KV store 不动）；`abort` = 解冻自杀仲裁（重拉失败回退容器重启）。并发 409、快照恢复中 409、无启动记录 400、重拉失败 500 且解冻。 |
+| POST | /node-manager/stop | 200 {"message": "All engine processes stopped successfully."} | 停止全部原生引擎进程后延时 SIGTERM 自身（退出码 `-1` → K8s 重启 Pod），即 Controller 下发的「自杀」指令，用于实例拆除与跨机部分失联协同。 |
+| POST | /node-manager/engine-restart | 200 {"message": ...} | Controller 驱动的容器内引擎重拉：body `{"action": "restart"\|"abort", "instance_id"?}`。`restart` 整体委托 `Daemon.restart_engine`（Daemon 解析启动参数、冻结自杀仲裁、暂停/恢复 EngineFtManager、杀掉并重拉全部引擎，KV-store 不动）；`abort` = 解冻自杀仲裁（重拉失败回退容器重启）。并发 409、快照恢复中 409、无启动记录 400、重拉失败 500 且解冻。 |
 | POST | /node-manager/pause | 200 {"status":"ok", ...} | 将全部 endpoint 标记为 `PAUSED`，并返回非 headless 原生引擎的 `engine_metrics_targets`。 |
 | POST | /node-manager/resume | 200 {"status":"ok", ...} | 仅将 `PAUSED` endpoint 恢复为 `NORMAL`。 |
 | POST | /node-manager/fault-tolerance/status | 200 {...} | 查询显式 DP rank 的引擎 FT 状态；仅供 Controller 控制面调用。 |
@@ -122,11 +124,7 @@ Node Manager API 默认监听 `api_config.pod_ip:api_config.node_manager_port`�
 | Node Manager → Controller | POST /controller/heartbeat | 按 `heartbeat_interval_seconds` 上报各 endpoint 状态。 |
 | Node Manager → Controller | POST /controller/report_software_fault | 转发引擎已有的软件故障信号。 |
 
-注册消息携带 `physical_device_ids`：本 Pod 拥有的 NPU 设备号，顺序与原生引擎
-`ASCEND_RT_VISIBLE_DEVICES` 的切片一致（依次来自 `MOTOR_START_DEVICES`、调度分配注解、
-`/dev/davinci*`；单容器模式叠加 `device_offset`）。Controller 使用该字段构建设备归属。
-设备数量仍以配置的 `device_num` 为准；无法取得与 `device_num` 等长且去重的设备列表时，
-NM 不上报该字段并继续注册，不阻塞实例组装。
+注册消息携带 `physical_device_ids`：本 Pod 拥有的 NPU 设备号，顺序与原生引擎 `ASCEND_RT_VISIBLE_DEVICES` 的切片一致（依次来自 `MOTOR_START_DEVICES`、调度分配注解、`/dev/davinci*`；单容器模式叠加 `device_offset`）。Controller 使用该字段构建设备归属。设备数量仍以配置的 `device_num` 为准；无法取得与 `device_num` 等长且去重的设备列表时，NM 不上报该字段并继续注册，不阻塞实例组装。
 
 心跳使用长连接客户端，单次超时为 5 秒；TCP 请求失败时重建连接，并按 1 秒、2 秒退避重试两次。
 
@@ -144,11 +142,11 @@ NM 不上报该字段并继续注册，不阻塞实例组装。
 
 #### 虚拟推理
 
-启用虚推时（见 [虚推健康探测](../../user_guide/features/fault_tolerance/sim_inference.md)），`NativeEngineService` 每个实例维护**单个**虚推 monitor，**仅对 vLLM** 初始绑定 DP0，并在 DP 缩容提交后迁移到新的 DP Master（`TargetIdentity` 不可变，含 instance/endpoint/host/port/engine_type；`VirtualInferenceSpec` 含 role/model/TLS/阈值/超时）。NodeManager 在 pull 时保留本地 endpoint 的候选 spec；收到携带新 master rank 的 finalize 后，master 所在节点安装新 monitor，其他节点清理旧 monitor。SGLang 不创建 Motor 虚推 monitor/worker：由自身在 `GET /health` 中执行生成式健康检查（拉起时强制 `SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=true`），NodeManager/`ProcessSupervisor` 仅做现有 `/health` 心跳。`runtime_state(endpoint, instance_id)` 在 target 身份匹配且首次观察到原生 `/health` `READY` 后幂等启动 `VirtualInferenceWorker`（`motor/node_manager/core/services/native_engine/virtual_inference/`，由 Node Manager 直接执行，不依赖 Engine Server）：
+启用虚推时（见 [虚推健康探测](../../user_guide/features/fault_tolerance/sim_inference.md)），`NativeEngineService` 每个实例维护**单个**虚推 monitor，**仅对 vLLM** 初始绑定 DP0，并在 DP 缩容提交后迁移到新的 DP Master（`TargetIdentity` 不可变，含 instance/endpoint/host/port/engine_type；`VirtualInferenceSpec` 含 role/model/TLS/阈值/超时）。Node Manager 在 pull 时保留本地 endpoint 的候选 spec；收到携带新 master rank 的 finalize 后，master 所在节点安装新 monitor，其他节点清理旧 monitor。SGLang 不创建 Motor 虚推 monitor/worker：由自身在 `GET /health` 中执行生成式健康检查（拉起时强制 `SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=true`），NodeManager/`ProcessSupervisor` 仅做现有 `/health` 心跳。`runtime_state(endpoint, instance_id)` 在 target 身份匹配且首次观察到原生 `/health` `READY` 后幂等启动 `VirtualInferenceWorker`（`motor/node_manager/core/services/native_engine/virtual_inference/`，由 Node Manager 直接执行，不依赖 Engine Server）：
 
 - 虚推模块负责 vLLM 虚推请求（`POST /v1/completions`）、AI Cube 利用率采样与连续失败计数；`ProcessSupervisor` 仍只负责进程与 `/health`。
 - `runtime_state()` 合并二者：虚推标记 abnormal 时，`READY` 降级为 `UNHEALTHY`，心跳照常上报 `ABNORMAL`，连续 5 次后触发自杀重调度。
-- 虚推**只改变状态，不杀进程、不重启引擎**；`stop()` 与无有效 target 的 pull 会可靠清理 monitor 及其虚推线程、HTTP client。启动回滚仅在**本轮真正停止 monitor 目标进程**时清理该 monitor；若目标引擎仍存活（如 start 报 "different launch spec" 或仅非 DP0 endpoint 被回滚）则保留原 monitor 继续服务（`stop()` 与 `pull()` 通过 `_pull_lock` 串行）。
+- 虚推**只改变状态，不终止进程、不重启引擎**；`stop()` 与无有效 target 的 pull 会可靠清理 monitor 及其虚推线程、HTTP client。启动回滚仅在**本轮真正停止 monitor 目标进程**时清理该 monitor；若目标引擎仍存活（如 start 报 "different launch spec" 或仅非 DP0 endpoint 被回滚）则保留原 monitor 继续服务（`stop()` 与 `pull()` 通过 `_pull_lock` 串行）。
 
 ## 原生引擎启动
 
@@ -171,8 +169,7 @@ endpoint 的业务端口必须处于 `[1024, 65535]`，IP 必须是合法的 IPv
 
 ### vLLM StartPlan 与图复用启动加速
 
-角色对应的 `motor_nodemanger_config.vllm_startup_acceleration_config` 由 `NodeManagerConfig` 解析，并在
-`NativeEngineService.pull()` 拉起 endpoint 前转换为子进程环境变量和引擎配置覆盖项：
+角色对应的 `motor_nodemanger_config.vllm_startup_acceleration_config` 由 `NodeManagerConfig` 解析，并在 `NativeEngineService.pull()` 拉起 endpoint 前转换为子进程环境变量和引擎配置覆盖项：
 
 | Motor 配置 | vLLM 子进程环境变量/引擎覆盖项 | 行为 |
 |------------|---------------------------------|------|
@@ -182,12 +179,9 @@ endpoint 的业务端口必须处于 `[1024, 65535]`，IP 必须是合法的 IPv
 | `enable_graph_reuse=false` | `enable_npugraph_ex=false`、`enable_static_kernel=false` | 显式关闭后端完整图复用，不修改普通图捕获、`enforce_eager`、`cudagraph_mode` 或 AOT 行为 |
 | 所有 vLLM 启动 | `VLLM_CACHE_ROOT=<resolved-cache-root>` | StartPlan、AOT 和后端编译缓存共享同一个 vLLM 缓存根目录，如果为空则使用已有 `VLLM_CACHE_ROOT`、vLLM 默认目录（`${XDG_CACHE_HOME}/vllm` 或 `${HOME}/.cache/vllm`） |
 
-StartPlan 开启时，NodeManager 在每次 `pull()` 中只检查一次
-`<cache_root>/startup_plan/startup_plan_*.json`。目录应可读写，候选文件不能是符号链接，并且应是非空、
-大小不超过 1 MiB、根节点为对象的合法 JSON。
+StartPlan 开启时，Node Manager 在每次 `pull()` 中只检查一次 `<cache_root>/startup_plan/startup_plan_*.json`。目录应可读写，候选文件不能是符号链接，并且应是非空、大小不超过 1 MiB、根节点为对象的合法 JSON。
 
-StartPlan 的最终生成、指纹匹配、可用内存校验、加载和回退由配套 vLLM/vLLM-Ascend 实现；Motor 仅负责
-配置注入与启动前 DFX 检查。
+StartPlan 的最终生成、指纹匹配、可用内存校验、加载和回退由配套 vLLM/vLLM-Ascend 实现；Motor 仅负责配置注入与启动前 DFX 检查。
 
 ### 跨节点 PCP
 
@@ -340,10 +334,7 @@ registry.add_discovery_path("new_backend", "path.to.new_backend_module")
 
 ## 软件故障上报
 
-`EngineFtManager` 在 `fault_tolerance_config.enable_fault_tolerance` 显式开启，或归一化后的
-`basic_config.ft_capability.enabled` 为 `true` 时启用。后者由引擎配置中的
-`enable-fault-tolerance` / `enable_fault_tolerance` 推导。启用后在后台线程中按
-`poll_interval_sec` 间隔轮询每个 endpoint 的 FT 状态接口：
+`EngineFtManager` 在 `fault_tolerance_config.enable_fault_tolerance` 显式开启，或归一化后的 `basic_config.ft_capability.enabled` 为 `true` 时启用。后者由引擎配置中的 `enable-fault-tolerance` / `enable_fault_tolerance` 推导。启用后在后台线程中按 `poll_interval_sec` 间隔轮询每个 endpoint 的 FT 状态接口：
 
 ```text
 GET http://{endpoint.ip}:{endpoint.business_port}/fault_tolerance/status
@@ -369,14 +360,9 @@ GET http://{endpoint.ip}:{endpoint.business_port}/fault_tolerance/status
 
 ## 容器快照
 
-当前 Node Manager 直接拉起原生 vLLM/SGLang；显存快照的保存与恢复由引擎自闭环完成，
-仅支持提供快照能力的 vLLM 镜像。配置 `snapshot_config.enable_snapshot=true` 且引擎类型为
-SGLang 时，配置校验会明确失败。
+当前 Node Manager 直接拉起原生 vLLM/SGLang；显存快照的保存与恢复由引擎自闭环完成，仅支持提供快照能力的 vLLM 镜像。配置 `snapshot_config.enable_snapshot=true` 且引擎类型为 SGLang 时，配置校验会明确失败。
 
-启用容器快照后，Node Manager 只做框架侧编排：准备 `model_save_path` / `model_load_path` /
-`data_parallel_master_ip` 等元数据，快照恢复后刷新 `job_name`、Pod IP 与 Controller DNS，
-并通过引擎就绪状态和 Host 侧 `checkpoint` 标记感知保存/恢复是否完成。Node Manager 不调用
-引擎的 `/suspend`、`/device_unlock`、`/resume`。
+启用容器快照后，Node Manager 只做框架侧编排：准备 `model_save_path` / `model_load_path` / `data_parallel_master_ip` 等元数据，快照恢复后刷新 `job_name`、Pod IP 与 Controller DNS，并通过引擎就绪状态和 Host 侧 `checkpoint` 标记感知保存/恢复是否完成。Node Manager 不调用引擎的 `/suspend`、`/device_unlock`、`/resume`。
 
 ## 使用样例
 

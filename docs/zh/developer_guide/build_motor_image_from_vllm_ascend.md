@@ -1,6 +1,8 @@
-# 基于vllm-ascend安装MindIE Motor
+# 基于vLLM-Ascend安装MindIE Motor
 
-先打出带 `libmindie_workload_shm.so` 的 wheel 再灌进镜像。**首次打包依赖 Rust 工具链（rustc + cargo）**：`bash build.sh` 会自动探测已有 cargo，找不到且缺 `.so` 时则联网 rustup 安装（默认国内 rsproxy 镜像），详见下文「构建依赖：Rust 工具链」。已有 `lib/*.so` / `bin/kv-conductor` 则跳过对应 cargo；缺了才编。wheel 始终必须含 workload-shm；有 cargo + libzmq 且缺 conductor 二进制时再编 kv-conductor，缺 libzmq 时自动跳过（也可显式 `SKIP_KV_CONDUCTOR_BUILD=1 bash build.sh`）。改 `.rs` 后用 `SKIP_WORKLOAD_SHM_BUILD=0` / `SKIP_KV_CONDUCTOR_BUILD=0` 强制重编；离线用 `WORKLOAD_SHM_PREBUILT`。缺 `.so` 时 `build.sh` 拒绝出包。官方 Dockerfile 默认两个 SKIP 为 `0`，镜像内按目标 ABI 编译。
+本文档介绍基于vLLM-Ascend安装MindIE Motor的完整流程，涵盖源码打包wheel、构建开发测试镜像、容器内安装及镜像保存导出，适用于需要在vLLM-Ascend基础镜像上制作MindIE Motor镜像的用户。
+
+先打包出带 `libmindie_workload_shm.so` 的 wheel 包再注入镜像。**首次打包依赖 Rust 工具链（rustc + cargo）**：`bash build.sh` 会自动探测已有 cargo，找不到且缺 `.so` 时则联网 rustup 安装（默认国内 rsproxy 镜像），详见下文「构建依赖：Rust 工具链」。已有 `lib/*.so` / `bin/kv-conductor` 则跳过对应 cargo；缺了才编。wheel 始终必须含 workload-shm；有 cargo + libzmq 且缺 conductor 二进制时再编 kv-conductor，缺 libzmq 时自动跳过（也可显式 `SKIP_KV_CONDUCTOR_BUILD=1 bash build.sh`）。改 `.rs` 后用 `SKIP_WORKLOAD_SHM_BUILD=0` / `SKIP_KV_CONDUCTOR_BUILD=0` 强制重编；离线用 `WORKLOAD_SHM_PREBUILT`。缺 `.so` 时 `build.sh` 拒绝出包。官方 Dockerfile 默认两个 SKIP 为 `0`，镜像内按目标 ABI 编译。
 
 ## 构建开发测试镜像
 
@@ -19,7 +21,7 @@
 make build-pymotor-image
 ```
 
-该命令默认使用 Atlas 800I A2推理服务器 Ubuntu 基础镜像，构建 `linux/arm64` 镜像并通过 `type=docker` 加载为 `mindie-motor-vllm:master`。Atlas 800I A3超节点服务器 开发环境可以执行：
+该命令默认使用 Atlas 800I A2推理服务器 Ubuntu 基础镜像，构建 `linux/arm64` 镜像并通过 `type=docker` 加载为 `mindie-motor-vllm:master`。Atlas 800I A3超节点服务器开发环境可以执行：
 
 ```bash
 make build-pymotor-image \
@@ -85,7 +87,7 @@ Dockerfile 的构建过程包括：
 
 ### 构建依赖：Rust 工具链
 
-`bash build.sh` 会把 `libmindie_workload_shm.so` 打进 wheel（**必需**，Coordinator 没有 Python 账本回退，缺库直接拒绝出包）：已有 `lib/*.so` 则跳过 cargo，缺了才编。缺 `bin/kv-conductor` 且有 cargo + libzmq 时还会顺带编 kv-conductor（可选）。官方 Dockerfile 默认 `SKIP_WORKLOAD_SHM_BUILD=0` 与 `SKIP_KV_CONDUCTOR_BUILD=0`，镜像内始终按目标 ABI 编译。因此制作镜像的容器内需要 **Rust 工具链（rustc + cargo）**，以及编译所需的 C 工具链和依赖库：
+`bash build.sh` 会把 `libmindie_workload_shm.so` 打进 wheel（**必需**，Coordinator 没有 Python 账本回退，缺库直接拒绝出包）：已有 `lib/*.so` 则跳过 cargo，缺了才编。缺 `bin/kv-conductor` 且有 cargo + libzmq 时还会顺带编 kv-conductor（可选）。官方 Dockerfile 默认 `SKIP_WORKLOAD_SHM_BUILD=0` 与 `SKIP_KV_CONDUCTOR_BUILD=0`，镜像内始终按目标 ABI 编译。因此制作镜像的容器内需要 **Rust 工具链（rustc + cargo）**，以及编译所需的 C 工具链和依赖库。
 
 | 组件 | 用途 | 是否必需 |
 |---|---|---|
@@ -94,7 +96,7 @@ Dockerfile 的构建过程包括：
 | Rust（rustc + cargo，建议 stable） | 编译 `workload_shm_rs` 与 `kv_conductor` 两个 crate | 必需 |
 | libzmq 头文件 + pkg-config（Ubuntu: `libzmq3-dev pkg-config`；openEuler: `zeromq-devel pkgconf`） | 编译可选组件 `kv-conductor` | 仅打包 kv-conductor 时必需 |
 
-**在线安装 Rust（推荐国内 rsproxy 镜像）：**
+**在线安装 Rust（推荐国内 rsproxy 镜像）**
 
 ```bash
 export RUSTUP_DIST_SERVER=https://rsproxy.cn
@@ -107,7 +109,7 @@ rustup --version && rustc --version && cargo --version
 
 `build.sh` 自身也会做同样的探测/安装：先找 `PATH` / `$HOME/.cargo` / `CARGO_HOME` 下已有的 cargo（`scripts/ensure_rust.sh`），找不到才走上面的 rustup 安装（默认 rsproxy，可用 `RUSTUP_DIST_SERVER` / `RUSTUP_UPDATE_ROOT` / `RUSTUP_INIT_URL` 换其它镜像源）。因此制作镜像的容器只要能连网并装好 `curl` + C 编译器，直接执行 `bash build.sh` 即可自动装好 Rust，不必手动预装。
 
-**离线环境（容器不能联网、必须禁止 rustup 联网下载）：**
+**离线环境（容器不能联网、必须禁止 rustup 联网下载）**
 
 1. 在有网的机器上编译好 `.so`（需与运行镜像同一 OS/glibc），再用 `WORKLOAD_SHM_PREBUILT=/path/to/libmindie_workload_shm.so bash build.sh` 直接拷入；打包 kv-conductor 同理可用 `KV_CONDUCTOR_PREBUILT=/path/to/kv-conductor`。
 2. 或者提前把编好的 `.so` 放进 `motor/coordinator/workload_shm_rs/lib/`（`kv-conductor` 放进 `motor/kv_conductor/bin/`），执行 `SKIP_RUST_INSTALL=1 bash build.sh` 禁止联网装 rustup，`build.sh` 会直接复用已有产物。
@@ -124,7 +126,7 @@ rustup --version && rustc --version && cargo --version
 
 ### 下载pciutils
 
-```sh
+```bash
 mkdir -p /mnt/pciutils-offline
 cd /mnt/pciutils-offline
 
@@ -135,13 +137,13 @@ cd /mnt/
 tar -czvf pciutils-offline.tar.gz pciutils-offline
 ```
 
-将`/mnt/pciutils-offline.tar.gz`拷贝到制作镜像机器的`/mnt/`路径下
+将`/mnt/pciutils-offline.tar.gz`拷贝到制作镜像机器的`/mnt/`路径下。
 
 ### 下载Rust工具链（离线必需）
 
 下一步「构建MindIE Motor的whl包」要用 `bash build.sh` 编译 `libmindie_workload_shm.so`，制作镜像的机器如果不能联网，需要提前在有网环境下载好 rustup 安装包和 Rust 工具链离线包：
 
-```sh
+```bash
 mkdir -p /mnt/rust-offline
 cd /mnt/rust-offline
 
@@ -168,7 +170,7 @@ rustc --version && cargo --version
 
 ### 下载whl依赖
 
-下载MindIE Motor代码到`/mnt/`路径下
+下载MindIE Motor代码到`/mnt/`路径下：
 
 ```bash
 cd /mnt/
@@ -185,7 +187,7 @@ cd /mnt/
 tar -czvf packages-offline.tar.gz packages-offline
 ```
 
-将`/mnt/packages-offline.tar.gz`拷贝到制作镜像机器的`/mnt/`路径下
+将`/mnt/packages-offline.tar.gz`拷贝到制作镜像机器的`/mnt/`路径下。
 
 ### 构建MindIE Motor的whl包
 
@@ -254,7 +256,7 @@ apt-get update && apt-get install pciutils -y
 
 - 离线安装：
 
-```sh
+```bash
 cd /mnt/
 tar -xzvf pciutils-offline.tar.gz
 cd pciutils-offline
@@ -278,7 +280,7 @@ dpkg -i *.deb
 
     pip install -r requirements.txt
 
-    # 有 libzmq 时 bash build.sh 会打 kv-conductor；缺 zmq 自动跳过。显式跳过：
+    # 有 libzmq 时 bash build.sh 会打包 kv-conductor；缺 zmq 自动跳过。显式跳过：
     SKIP_KV_CONDUCTOR_BUILD=1 bash build.sh
     pip install --force-reinstall ./dist/motor-*.whl
 
@@ -289,7 +291,7 @@ dpkg -i *.deb
     exit
     ```
 
-- 离线安装
+- 离线安装：
 
     ```bash
     # 安装whl依赖
@@ -324,7 +326,7 @@ docker save -o /mnt/motor-vllm-ascend.tar mindie-motor-vllm:dev-800I-A3-py311-lt
 
 ### 导入带有MindIE Motor的镜像
 
-在非制作镜像的节点导入镜像
+在非制作镜像的节点导入镜像：
 
 ```bash
 docker load -i /mnt/motor-vllm-ascend.tar

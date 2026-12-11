@@ -1,6 +1,6 @@
 # 基于云平台的PD混部服务部署
 
-本文档**专用于云平台场景（例如ModelArts平台）的Motor部署方案指导**，如果无需云平台进行容器管理，请参考[宿主机部署docker服务指导](../host/pd_aggregation_deployment.md)。在云平台部署中，业务容器由用户自行创建，并在容器中启动Motor主进程。
+本文档**专用于云平台场景（例如ModelArts平台）的Motor部署方案指导**，如果无需云平台进行容器管理，请参考[宿主机部署Docker服务指导](../host/pd_aggregation_deployment.md)。在云平台部署中，业务容器由用户自行创建，并在容器中启动Motor主进程。
 
 ## 准备镜像
 
@@ -56,8 +56,8 @@
    >[!NOTE] 说明
    >上述Motor配置仅给出一种可行的模型切分示例，**用户可根据实际情况调整模型划分策略**，关注以下表中的参数即可，但必须满足以下公式的限制：
    >
-   > - **单个 混部 实例申请的 NPU 卡数** = `single_hybrid_instance_pod_num` × `hybrid_pod_npu_num`
-   > - **单个 混部 实例运行所需的 NPU 卡数** = `data_parallel_size` × `tensor_parallel_size` × `pipeline_parallel_size`
+   > - **单个混部实例申请的 NPU 卡数** = `single_hybrid_instance_pod_num` × `hybrid_pod_npu_num`
+   > - **单个混部实例运行所需的 NPU 卡数** = `data_parallel_size` × `tensor_parallel_size` × `pipeline_parallel_size`
    >
    > 申请的 NPU 卡数必须大于或等于运行所需的 NPU 卡数。
 
@@ -72,7 +72,7 @@
 
    - 开启池化功能（可选）
 
-     请参考[KV池化能力](../../../features/inference_scheduling/kv_cache_store/README.md)文档来修改user_config.json配置文件。并在创建容器小节中额外部署一个KV_store容器。
+     请参考[KV池化能力](../../../features/inference_scheduling/kv_cache_store/README.md)文档来修改user_config.json配置文件，并在创建容器小节中额外部署一个kv_store容器。
 
    - 开启Render功能（可选）
 
@@ -94,7 +94,7 @@
 
    - 开启KV亲和功能（可选）
 
-     请参考 [KV Cache亲和性调度](../../../features/inference_scheduling/kvcache_affinity.md)文档来修改user_config.json配置文件。并在创建容器小节中额外部署一个KV Conductor容器。
+     请参考 [KV Cache亲和性调度](../../../features/inference_scheduling/kvcache_affinity.md)文档来修改user_config.json配置文件，并在创建容器小节中额外部署一个KV Conductor容器。
 
 3. <a id="step0003"></a>同步启动脚本配置。
 

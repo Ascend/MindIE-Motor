@@ -1,5 +1,7 @@
 # Coordinator（协调器）
 
+本文档介绍Coordinator（协调器）的进程模型与职责、启动与停止顺序、主备模式下的进程行为、Obs进程、Router策略选型及配置与报错日志，适用于需要部署、配置和排查Coordinator的开发与运维人员。
+
 ## 功能介绍
 
 Coordinator 进程入口为 `motor/coordinator/main.py`：异步 `main()` 中构造 `CoordinatorConfig.from_json()`，按需 `reconfigure_logging`，再创建并运行 **`CoordinatorDaemon`**（`motor/coordinator/daemon/coordinator_daemon.py`）。
@@ -57,7 +59,7 @@ Coordinator 进程入口为 `motor/coordinator/main.py`：异步 `main()` 中构
 | _on_become_master() | 保持运行 | 调用 `start()`，已运行则保持 | 先写 master 角色，再确保推理进程已启动。 |
 | _on_become_standby() | 保持运行 | 按停止顺序停止，排除 Mgmt / Obs | 先写 standby 角色，撤销主节点服务资格。 |
 | _on_master_lock_unhealthy() | 保持运行 | 不在该回调中停止 | 写 isolated 角色，使 readiness 先失败。 |
-| _on_master_lock_healthy() | 保持运行 | 不在该回调中重建 | 写回 master 角色 |
+| _on_master_lock_healthy() | 保持运行 | 不在该回调中重建 | 写回 master 角色。 |
 | Daemon 退出 | 依次停止 Obs、Mgmt | 最先停止 | 停止 StandbyManager，最后清理角色共享内存。 |
 
 `_get_supervised_keys()` 在主备两侧都包含三类进程；进程监控与主角色 readiness 是不同机制。应结合管理端口的 `/readiness`、角色状态和进程日志判断流量归属，不能只检查 Obs `/health`。
@@ -93,7 +95,7 @@ Obs 端点与检查范围：
 
 | 请求 | 含义与注意事项 |
 |---|---|
-| GET /metrics | 默认返回完整 Prometheus 指标；查询参数 type、role、`format` 由采集器校验。 |
+| GET /metrics | 默认返回完整 Prometheus 指标；查询参数 `type`、`role`、`format` 由采集器校验。 |
 | GET /metrics?type=instance | 获取实例指标，替代旧 `/instance/metrics`。 |
 | GET /instances | 通过控制面向 Mgmt 查询权威实例状态；控制面不可用时返回 503；启用管理 API Key 时需携带 `X-Motor-Management-Key`。 |
 | GET /health | 返回 Obs HTTP 服务健康信息，不代表主角色就绪或推理端到端可用。 |
@@ -141,7 +143,7 @@ Trigger 回调使用每 Worker 独立的 metaserver 端口：默认 `12000 + wor
 - 配置来源：`CoordinatorConfig.from_json()`，通常来自挂载的 `user_config.json` 中 **`motor_coordinator_config`** 等合并结果，字段定义见 `motor/config/coordinator.py`。独立部署时入口只读环境变量 `USER_CONFIG_PATH`。
 - 部署与端口约定见 [user_config.json配置文件全量参数说明](../../user_guide/configuration/config_reference.md) 与 [接口说明](../../user_guide/api/README.md)。
 - 负载 SHM 需要 `libmindie_workload_shm.so`。`bash build.sh` 默认已有 `lib/*.so` 则跳过 cargo，缺了才编并**打进 wheel**（缺库禁止出包）。改 `.rs` 后设 `SKIP_WORKLOAD_SHM_BUILD=0`。有 cargo + libzmq 且缺 `bin/kv-conductor` 时同时打包 kv-conductor；缺 libzmq 时自动跳过（也可 `SKIP_KV_CONDUCTOR_BUILD=1 bash build.sh`）。缺失 `.so` 时启动响亮失败，不会回退到 Python 账本。
-- 不依赖 Controller / Node Manager 的拉起步骤见 [Coordinator 独立部署](../../user_guide/deployment/standalone.md)。
+- 不依赖 Controller / NodeManager 的拉起步骤见 [Coordinator 独立部署](../../user_guide/deployment/standalone.md)。
 
 ## 配置说明
 
@@ -150,7 +152,7 @@ Trigger 回调使用每 Worker 独立的 metaserver 端口：默认 `12000 + wor
 - `standby_config.enable_master_standby`：是否走主备与 Infer 启停分支。
 - `scheduler_config`：`prefill_scheduler_type`、`decode_scheduler_type` 及降级开关等。推理 Router 由当前实例角色与 `dispatch_capabilities` 动态选择，不再读取 `deploy_mode`（见 [Router 策略选型](#router策略选型)）。
 - `inference_workers_config.worker_metaserver_base_port`：vLLM layerwise/trigger 时每 Worker 独立 metaserver 端口；默认 `12000`，设为 `0` 关闭。监听地址优先 `POD_IP`，否则用 `coordinator_api_host`。端口冲突时推理口继续，Trigger 返回 503。
-- `api_config`：推理端口、管理端口等（与 `interface_description.md` 一致处为准）。
+- `api_config`：推理端口、管理端口等（以[接口说明](../../user_guide/api/README.md)为准）。
 
 ## 使用样例
 

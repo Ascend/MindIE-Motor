@@ -67,7 +67,7 @@ motor_deploy_config字段包含部署与资源配置，供部署工具和相关�
 
 | 配置项 | 类型 | 说明 |
 |--------|------|------|
-| name | string | RoleBasedGroup名称，用作Pod名前缀、RBG原生Headless Service前缀和`rbg.workloads.x-k8s.io/group-name`标签值。未配置时使用`logical_service_name`；两者均未配置时最终使用`vllm`。必须是长度不超过63的DNS label。|
+| name | string | RoleBasedGroup名称，用作Pod名前缀、RBG原生Headless Service前缀和`rbg.workloads.x-k8s.io/group-name`标签值。未配置时使用`logical_service_name`；两者均未配置时最终使用`vllm`。必须是长度不超过63个字符的DNS label。|
 | logical_service_name | string | 业务Service名称中缀，默认值为`vllm`；必须是长度不超过63的DNS label。|
 | gang_scheduling | bool | 是否启用组级Gang Scheduling，首次部署默认值为`true`。启用时必须使用Volcano；所有启用Role须使用相同scheduler和每实例硬件调度策略，且不能配置Role依赖。|
 | scheduler_name | string | 写入Pod模板的`schedulerName`，首次部署默认值为`volcano`。启用Gang Scheduling时必须为`volcano`；关闭Gang Scheduling且未使用昇腾硬件调度注解时可配置为`default-scheduler`。|
@@ -702,7 +702,7 @@ motor_coordinator_config字段配置样例如下所示：
 | base_timeout_s | float | 首次熔断时长（秒），也是熔断时长指数退避的基数；每次重新熔断/探活失败按 `2^(熔断次数-1)` 倍增长。默认值：`30.0`。 |
 | max_timeout_s | float | 熔断时长上限（秒）。默认值：`300.0`。 |
 | **scheduler_config字段** |-|-|
-| prefill_scheduler_type | string | Prefill / encode / union 实例的调度类型，默认值：load_balance。可选 `load_balance` / `round_robin` / `kv_cache_affinity` / `dynamic_bucket`。选择 `dynamic_bucket` 时，Prefill / Union 按输入 token 数分桶，Encode 回退为 `load_balance`。 |
+| prefill_scheduler_type | string | Prefill / Encode / Union 实例的调度类型，默认值：load_balance。可选 `load_balance` / `round_robin` / `kv_cache_affinity` / `dynamic_bucket`。选择 `dynamic_bucket` 时，Prefill / Union 按输入 token 数分桶，Encode 回退为 `load_balance`。 |
 | decode_scheduler_type | string | Decode 实例的调度类型，默认值：load_balance。可选 `load_balance` / `round_robin` / `dynamic_bucket`，动态分桶详见[动态分桶调度](../features/inference_scheduling/dynamic_bucket.md)。枚举也接受 `kv_cache_affinity`，但 Decode 实例仍按 load_balance 选择并在启动时打印 warning。 |
 | policy_plugin | list[object] | 可选的实例/endpoint 排序插件，默认 `[]`。按角色配置插件名称和参数；未配置或插件不可用时使用内置策略。配置方法和重启要求详见[自定义选点插件](../features/inference_scheduling/scheduler_policy_plugin.md)。 |
 | scheduler_type | string | **已废弃**。存量配置仍可使用，读取时把值迁移到未单独配置的 `prefill_scheduler_type` 和 `decode_scheduler_type` 并打 warning。建议分别配置 `prefill_scheduler_type` 和 `decode_scheduler_type`；历史 `scheduler_type=dynamic_bucket` 会为两个调度平面启用动态分桶。 |
@@ -712,7 +712,7 @@ motor_coordinator_config字段配置样例如下所示：
 | dynamic_bucket_load_scales | list[float] | 各桶负载因子的缩放系数列表。省略或为空时每个桶取 `4.0`；否则长度必须等于桶数，每项为大于 `0` 的有限数值。切换到桶 `j` 时使用第 `j` 项，并令向更长桶切换的负载比中点为 `1 / dynamic_bucket_load_scales[j]`。 |
 | dynamic_bucket_boundaries | list[int] | 桶上界（token），默认 `[32768]`，不能为空。长度加一即为桶数，要求严格递增且均为正整数；最后一个桶无上界。例如 `[32768, 65536, 131072]` 表示 `0-32K`、`32K-64K`、`64K-128K`、`128K+` 四个桶；只配置一个元素时即为 `0-32K` 与 `32K+` 两个桶。 |
 | dynamic_bucket_medians | list[int] | 各桶特征长度（token），默认 `[]`。长度必须等于桶数；每项必须大于对应桶下界且严格递增。省略时有界桶取区间中点，最后一个桶取“下界 + 2 × 前一桶宽度”；默认单一边界 `[32768]` 时为 `[16384, 98304]`。 |
-| dynamic_bucket_counts | list[int] | 各桶**实例**数量或比例权重，默认 `[]`。长度必须等于桶数，每项不小于 `0`。总和等于实例总数时按精确数量分配，否则按比例分配；全为 `0` 或省略时均分，余数优先给靠后的桶。同一实例的全部 endpoint 跟随该实例所在桶。隔离粒度是实例数而不是卡数 / DP rank；单实例多 endpoint 时无法拆到多个桶。详见[动态分桶调度](../features/inference_scheduling/dynamic_bucket.md)与[旧字段兼容](#scheduler_config-动态分桶旧字段兼容)。 |
+| dynamic_bucket_counts | list[int] | 各桶**实例**数量或比例权重，默认 `[]`。长度必须等于桶数，每项不小于 `0`。总和等于实例总数时按精确数量分配，否则按比例分配；全为 `0` 或省略时均分，余数优先给靠后的桶。同一实例的全部 Endpoint 跟随该实例所在桶。隔离粒度是实例数而不是卡数 / DP rank；单实例多 endpoint 时无法拆到多个桶。详见[动态分桶调度](../features/inference_scheduling/dynamic_bucket.md)与[旧字段兼容](#scheduler_config-动态分桶旧字段兼容)。 |
 | dp_stats_window | int | worker 0 周期性打印 per-DP 成功提交请求数与 SHM `active_tokens` 的窗口（秒），同一行输出（`dp_stats` 日志）。独立于 KV 亲和命中统计，所有部署与调度类型下均生效；默认 `60`；`0` 禁用。 |
 | kv_affinity | object | KV Cache 亲和性调度参数（见下表） |
 | **kv_affinity 字段** |-|-|
@@ -739,7 +739,7 @@ motor_coordinator_config字段配置样例如下所示：
 | timeout_seconds | float | Anthropic Count Tokens 从读取请求体到完成转发的总时限（秒），须为有限正数。默认值：`30.0`。 |
 | max_inflight | int | 每个 Inference Worker 同时处理的计数转发上限，须为正整数。默认值：`32`。达到上限时返回 HTTP 429。 |
 | **inference_workers_config字段** |-|-|
-| num_workers | int | Coordinator中业务面worker个数，默认值：4。 |
+| num_workers | int | Coordinator中业务面Worker个数，默认值：4。 |
 | worker_metaserver_base_port | int | vLLM layerwise/trigger PD 时每个 Inference Worker 的 metaserver 起始端口。默认值：`12000`。Worker `i` 监听 `base+i`，仅暴露 `POST /v1/metaserver`。设为 `0` 关闭。须保证 `base+num_workers-1 <= 65535`。同一集群不可混部 handoff 与 trigger。监听地址优先 `POD_IP`，否则用 `coordinator_api_host`（不绑 loopback）。`coordinator_api_host=0.0.0.0`/`::` 仍可启动；走 Trigger 时须有 `POD_IP` 或可达的 `coordinator_api_host`，否则该请求返回 503。端口占用或 metaserver 启动失败时推理口继续服务，该 Worker 的 Trigger 请求返回 503。 |
 | normalize_http_errors | bool | 是否统一推理接口的 HTTP 错误格式，格式见[HTTP 错误响应](../api/README.md#http-错误响应)。默认值：`true`。修改后须重启 Coordinator。 |
 | **count_tokens_config字段** |-|-|
@@ -802,7 +802,7 @@ motor_coordinator_config字段配置样例如下所示：
 | coordinator_api_infer_dns | string | Coordinator业务面 API 域名，默认值：mindie-motor-coordinator-service.mindie-motor.svc.cluster.local。 |
 | coordinator_api_obs_dns | string | Coordinator可观测性 API 域名，默认值：mindie-motor-coordinator-service.mindie-motor.svc.cluster.local。 |
 | coordinator_api_infer_port | int | 推理面端口。默认值：`1025`。 |
-| coordinator_api_mgmt_port | int | 管控面端口。默认值：`1026`。 |
+| coordinator_api_mgmt_port | int | 管理面端口。默认值：`1026`。 |
 | coordinator_obs_port | int | Observability 端口，承载 `/metrics` 等可观测性接口。默认值：`1027`。 |
 | **tracer_config字段** |-|-|
 | endpoint |string|链路追踪数据的上报地址或后端服务的接入点，默认值为空。|
@@ -814,14 +814,14 @@ motor_coordinator_config字段配置样例如下所示：
 | **scheduler_config.kv_conductor_config字段** |-|完整 `user_config.json` 推荐配置在顶层 `kv_conductor_config`，Coordinator 加载时合并至本节所列的运行时路径；deployer 启用服务仍要求顶层显式配置 `http_server_port`。旧 `prefill_kv_event_config` 仅保留部分字段兼容，见[自动推导与兼容](#kv_conductor_config-自动推导与兼容)。|
 | conductor_service |string|conductor服务IP或域名，默认为空。|
 | http_server_port |int|KV Conductor的HTTP服务端口，默认值：13333，取值范围：[1024,65535]。|
-| query_encoding |string|Conductor `/query` 请求编码，默认 `msgpack`，合法值为 `msgpack` / `json`。响应按服务器 Content-Type 解码，请求不自动降级。先升级 conductor 再升级 Coordinator；新 Coordinator 对接仅支持 JSON 的旧 conductor 时显式设为 `json`。不要写在旧 `prefill_kv_event_config` 下，该字段不在旧配置迁移列表中。|
+| query_encoding |string|Conductor `/query` 请求编码，默认 `msgpack`，合法值为 `msgpack` / `json`。响应按服务器 Content-Type 解码，请求不自动降级。先升级 Conductor 再升级 Coordinator；新 Coordinator 对接仅支持 JSON 的旧 conductor 时显式设为 `json`。不要写在旧 `prefill_kv_event_config` 下，该字段不在旧配置迁移列表中。|
 | global_hit |bool|是否在 `/query` 中计算共享池全局命中（`cpu_global_hit` / `disk_global_hit`）。默认 `false`，需要共享池全局评分时显式设为 `true`；此时 Coordinator 发送 `include_global=true`，Conductor 执行全局走查。设为 `false` 时响应全局字段为 0、默认查询不承担全局走查开销；若同时把任一远端权重设为正数，配置校验会报错。旧版 Conductor 不认识该查询字段，仍按自身行为处理。|
 | block_size |int|正整数，默认 `128`。必须对齐主注意力组 KV 事件的粒度；DeepSeek V4 / 混合 KV 不一定等于引擎 `--block-size`，也不固定为 512。各模型参考值见[常见模型的 block_size 参考](../features/inference_scheduling/kvcache_affinity.md#model-block-size)，排查步骤见[混合 KV 配置](../features/inference_scheduling/kvcache_affinity.md#deepseek-v4)。|
 | endpoint |string|HBM 事件端口的回退模式，默认为空；从 Prefill 或 Union 的 `kv-events-config.endpoint` 推导。格式 `tcp://*:<port>`，注册 HBM 时替换 IP 并加 DP 秩。|
 | replay_endpoint |string|引擎回放端口模式，默认为空；从 Prefill 或 Union 事件配置推导。格式 `tcp://*:<port>`，注册 HBM 时替换 IP 并加 DP 秩。回放受历史缓冲及首次实例注册限制，不保证每个 DP 自动恢复。|
 | engine_type |string|引擎类型，默认值：vLLM。|
 | model_path |string|Coordinator 本地 tokenizer 模型目录，默认空，可从引擎模型配置推导；中心 pool 注册也使用此值。P/U DP 的注册模型名取实例 `model_name`。|
-| store_backend |string|默认空，注册时按 `Mooncake` 处理；支持 `Mooncake` / `Memcache` / `YuanRong`。|
+| store_backend |string|默认空，注册时按 `Mooncake` 处理；支持 `Mooncake` / `MemCache` / `YuanRong`。|
 | pool_endpoint |string|Mooncake/Memcache 中心 pool 的 ZMQ 地址，默认空；`*` 用 `KVS_MASTER_SERVICE` 替换。|
 | npu_endpoint |string|HBM 事件端口覆盖模式，默认空；格式 `tcp://*:<port>`，端口加 DP 秩。旧别名 `xpu_endpoint` 在本项为空时使用。|
 | cpu_endpoint / disk_endpoint |string|YuanRong 节点级 CPU/Disk 事件端口，默认空。按 `(IP, model_name)` 注册，使用基础端口，不加 DP 秩；建议显式配置，避免回退到 HBM 事件端口。|
@@ -1322,15 +1322,10 @@ PD混部场景下，union 原生引擎的环境变量配置在 `env.json` 的 `m
 
 ### kv_conductor_config 自动推导与兼容
 
-Coordinator 的运行时入口为 `motor_coordinator_config.scheduler_config.kv_conductor_config`。
-完整部署配置推荐在 `user_config.json` 顶层配置 `kv_conductor_config`，由加载器合并。
-Deployer 只读取顶层配置决定 conductor 服务是否启用及服务端口，嵌套配置不能代替它。
+Coordinator 的运行时入口为 `motor_coordinator_config.scheduler_config.kv_conductor_config`。完整部署配置推荐在 `user_config.json` 顶层配置 `kv_conductor_config`，由加载器合并。Deployer 只读取顶层配置决定 conductor 服务是否启用及服务端口，嵌套配置不能代替它。
 
-同一字段建议只写一处。当前合并按嵌套配置 → 顶层配置 → 旧字段 → 引擎推导的顺序补齐；
-已有非空、非零值保留，空值或 0 会被后续来源补齐，不应依靠跨层重复配置表达覆盖关系。
-旧 `prefill_kv_event_config` 迁移仅覆盖 `conductor_service`、`http_server_port`、`engine_type`、
-`model_path`、`block_size`、`endpoint`、`replay_endpoint` 和 `re_register_interval_sec`，
-不包含 `query_encoding` 及介质端口等新增字段。
+同一字段建议只写一处。当前合并按嵌套配置 → 顶层配置 → 旧字段 → 引擎推导的顺序补齐；已有非空、非零值保留，空值或 0 会被后续来源补齐，不应依靠跨层重复配置表达覆盖关系。旧 `prefill_kv_event_config` 迁移仅覆盖 `conductor_service`、`http_server_port`、`engine_type`、`model_path`、`block_size`、`endpoint`、`replay_endpoint` 和 `re_register_interval_sec`，不包含 `query_encoding` 及介质端口等新增字段。
+
 Coordinator 会根据实例角色自动识别 P/D 分离或 union 混部拓扑，并根据 `engine_type` 选择 vLLM handoff 或 SGLang bootstrap Adapter。vLLM Connector 白名单、`MultiConnector` 取 `connectors[0]` 的规则，以及未知 Connector 在启动期 fail-closed 的处理，详情请参见[PD 分离特性说明](../../design/pd_disaggregation.md#vllm-connector-识别白名单)与[PD 分离服务部署](../deployment/README.md#k8s-pd-disaggregation)。
 
 **表8** kv_conductor_config 自动推导来源

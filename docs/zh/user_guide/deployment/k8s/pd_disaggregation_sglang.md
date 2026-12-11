@@ -17,14 +17,14 @@
   3、使用RBG后端时，集群须预先安装`RoleBasedGroup`、`RoleInstanceSet`、`RoleInstance`、`RoleBasedGroupScalingAdapter`和`CoordinatedPolicy` CRD及对应controller。启用默认Gang Scheduling时还须安装Volcano。具体预先安装准备参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。可执行以下命令确认资源已注册：
 
   ```bash
-  kubectl api-resources | grep -E 'rolebasedgroup|roleinstanceset|roleinstance|coordinatedpolic'
+  kubectl api-resources | grep -E 'rolebasedgroup|roleinstanceset|roleinstance|coordinatedpolicy'
   ```
 
 - 下载镜像
 
   1、进入[昇腾镜像仓库](https://www.hiascend.com/developer/ascendhub)，打开 **mindie-motor** 镜像仓。
 
-  2、打开**镜像下载**页签，在右侧搜索框搜索 `sglang` ，选择镜像版本：`3.2.0-sglang0.5.21-a3-ubuntu22.04-py3.12`。
+  2、打开**镜像下载**页签，在右侧搜索框搜索 `sglang`，选择镜像版本：`3.2.0-sglang0.5.21-a3-ubuntu22.04-py3.12`。
 
   3、按操作系统架构选择 ARM 或 x86 对应镜像并下载。
 
@@ -114,9 +114,9 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
 
    >[!NOTE] 说明
    >
-   >- 启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请先参考[步骤 6](#step0006)，卸载集群后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../troubleshooting_guide.md)。
+   >- 启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请先参考[步骤 6](#step0006)，执行终止服务操作后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../troubleshooting_guide.md)。
    >- 所有部署后端（含 RBG）在启动和 `--dry-run` 预览前均会执行安全预检。
-   >- 若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](./README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+   >- 若命令提示推理 TLS、API Key安全预检未通过，请参见[部署前安全预检](./README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
    部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 
@@ -165,7 +165,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
 
    **查看组件日志、诊断文件和缓存**
 
-   使用已有 `plog-path` hostPath 日志卷的标准模板部署时，计算 Pod 内各组件写入的日志文件、诊断文件和缓存默认位于其所在宿主机的 `<宿主机日志根>/<模型名>/<service_id>/<Pod名>/<容器名>/`。宿主机日志根默认与 `env.json` 中的 `motor_common_env.MOTOR_LOG_ROOT_PATH` 相同，未配置时为 `/root/ascend/log`；`multi_deployment` 可通过 `logging_config.host_log_dir` 指定宿主机日志根。`service_id` 在环境生成阶段按 `<job_id>_<北京时间YYYYMMDDhhmmss>` 生成。挂载适用范围、组件子目录及控制面目录见[日志与诊断文件目录](../../maintenance/log_directory.md)。
+   使用已有 `plog-path` hostPath 日志卷的标准模板部署时，Pod 内各组件写入的日志文件、诊断文件和缓存默认位于其所在宿主机的 `<宿主机日志根>/<模型名>/<service_id>/<Pod名>/<容器名>/`。宿主机日志根默认与 `env.json` 中的 `motor_common_env.MOTOR_LOG_ROOT_PATH` 相同，未配置时为 `/root/ascend/log`；`multi_deployment` 可通过 `logging_config.host_log_dir` 指定宿主机日志根。`service_id` 在环境生成阶段按 `<job_id>_<北京时间YYYYMMDDhhmmss>` 生成。挂载适用范围、组件子目录及控制面目录见[日志与诊断文件目录](../../maintenance/log_directory.md)。
 
 5. 验证服务。
 

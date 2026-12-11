@@ -32,7 +32,7 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
 
 | 硬件 | 依赖 | 说明 |
 |------|------|------|
-| Ascend 950PR系列产品 | <ul><li>HDK >= 25.6</li><li>mooncake >= v0.3.11</li><li>CANN >= 9.1.0</li></ul>  | 需根据实际通信协议配置 UBOE 或 UB 环境变量。 |
+| Ascend 950PR系列产品 | <ul><li>HDK >= 25.6</li><li>mooncake >= v0.3.11</li><li>CANN >= 9.1.0</li></ul>  | 需根据实际通信协议配置 UBoE 或 UB 环境变量。 |
 | Atlas 800I A3超节点服务器 | <ul><li>HDK >= 26.0 或（HDK >= 25.5 且 mooncake >= v0.3.11）</li><li>CANN >= 9.1.0</li><li>灵衢算力网络 >= 1.5</li></ul> | 推荐启用统一内存地址直传方案。 |
 | Atlas 800I A2推理服务器 | <ul><li>HDK >= 25.5</li><li>CANN >= 9.1.0</li></ul> | 无需额外环境变量，通用必配项即可。 |
 
@@ -64,13 +64,13 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
 | 环境变量 | 说明 |
 |------|------|
 | HCCL_INTRA_ROCE_ENABLE=1 | **必须**。<ul><li>HIXL 底层直连传输走 RoCE 协议，需显式使能才能建连，未配置会导致 KV 传输失败。</li><li>该变量需配在 motor_engine_prefill_env / motor_engine_decode_env 中并随部署下发到引擎 Pod，仅在部署节点 shell 中 export 不生效。</li></ul> |
-| ASCEND_LOCAL_COMM_RES={"version":"1.3"} | **必须**。<ul><li>使 ascend_transport 按 v1.3 格式生成本地通信资源，走 client-server 单边通信，ranktable 携带 `device_port`，所有硬件均需配置；</li><li>standalone 模式下缺失时，store 进程与引擎 worker 共用同一 NPU 会因合并 ranktable 出现重复 device_ip 报 `EI0014: IP is used repeatedly`，与 store 同卡的 worker（如 TP rank 0）block 入池失败。</li></ul> |
+| ASCEND_LOCAL_COMM_RES={"version":"1.3"} | **必须**。<ul><li>使 ascend_transport 按 v1.3 格式生成本地通信资源，走 client-server 单边通信，ranktable 携带 `device_port`，所有硬件均需配置。</li><li>standalone 模式下缺失时，store 进程与引擎 worker 共用同一 NPU 会因合并 ranktable 出现重复 device_ip 报 `EI0014: IP is used repeatedly`，与 store 同卡的 worker（如 TP rank 0）block 入池失败。</li></ul> |
 
 **表 3** 各硬件差异化环境变量配置
 
 | 硬件 | 环境变量 | 说明 |
 |------|-------|------|
-| Ascend 950PR系列产品 | <ul><li>使用 UBOE 协议时：ASCEND_GLOBAL_RESOURCE_CONFIG={"comm_resource_config.protocol_desc":["uboe:device"]}</li><li>使用 UB 协议时：ASCEND_LOCAL_COMM_RES={"version":"1.3"}</li></ul> | UBOE / UB 二选一，按实际使用的通信协议配置。 |
+| Ascend 950PR系列产品 | <ul><li>使用 UBoE 协议时：ASCEND_GLOBAL_RESOURCE_CONFIG={"comm_resource_config.protocol_desc":["uboe:device"]}</li><li>使用 UB 协议时：ASCEND_LOCAL_COMM_RES={"version":"1.3"}</li></ul> | UBoE / UB 二选一，按实际使用的通信协议配置。 |
 | Atlas 800I A3超节点服务器 | ASCEND_ENABLE_USE_FABRIC_MEM=1 | **推荐方案**。<br>启用统一内存地址直传方案。若开启 SSD offload，相关内存大小需按 1GB 对齐，详情请参见 [Fabric memory size alignment](https://docs.vllm.ai/projects/ascend/en/latest/user_guide/feature_guide/kv_cache_pool_ascend_store.html#issue-3-fabric-memory-misalignment-causing-allocation-failure)。 |
 | Atlas 800I A3超节点服务器 | ASCEND_BUFFER_POOL=4:8 | 当[表 1](#table001)依赖列软件版本不满足时，使用该方案。<br>配置 NPU Device 上用于聚合与 KV 传输的 buffer 个数与大小（例如 `4:8` 表示 4 个 8MB buffer）。 |
 | Atlas 800I A2推理服务器 | — | 无需额外环境变量，通用必配项即可。 |
@@ -244,7 +244,7 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
     | 字段 | 默认值 | 必填 | 说明 |
     |------|--------|------|------|
     | kv_connector | — | 是 | 需配置为： "MultiConnector" |
-    | kv_role | — | 是 | <ul><li>Prefill：配置为 "kv_producer"</li><li>Decode 配置为 "kv_consumer"</li></ul> |
+    | kv_role | — | 是 | <ul><li>Prefill：配置为 "kv_producer"</li><li>Decode：配置为 "kv_consumer"</li></ul> |
     | engine_id | — | 是 | 池化域标识，需配置且 P/D 保持一致 |
     | kv_port | — | 建议 | 建议显式指定（如 `"30001"`），避免多服务端口冲突 |
     | connectors[].MooncakeConnectorV1 | — | 是 | P2P 直传（prefill → decode 直接传 KV，不落池）；`prefill`/`decode` 拓扑需与部署一致 |
@@ -266,7 +266,7 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
     >[!NOTE] 说明
     >`<配置目录>` 为已按上文完成 Mooncake 配置的 `user_config.json`、`env.json` 所在目录，请替换为实际路径。
 
-    NodeManager 会自动拉起 mooncake_store_service 进程，自动生成 store 配置文件。
+    NodeManager 会自动启动 mooncake_store_service 进程，自动生成 store 配置文件。
     部署完成后：
 
     - 日志应出现 mooncake master 连接成功标志。
@@ -368,7 +368,7 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
    done
    ```
 
-2. 找到业务容器并查询PID。
+2. 查找业务容器并查询PID。
 
    在本机执行 `docker ps`，按容器名区分 pause 沙箱与推理业务容器。Docker 下 K8s 容器名大致为：
 
@@ -410,7 +410,7 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
    done
    ```
 
-5. 在 Pod netns 内开启 IPv6、拉起网卡并恢复地址。
+5. 在 Pod netns 内开启 IPv6、启用网卡并恢复地址。
 
    ```bash
    ip netns exec "$NS_NAME" sysctl -w net.ipv6.conf.all.disable_ipv6=0

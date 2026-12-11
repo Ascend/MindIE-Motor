@@ -1,28 +1,30 @@
-# MindIE-Motor + MemCache + K8s 全流程部署指导
+# MindIE Motor + MemCache + K8s 全流程部署指导
 
-> **关键词**：【场景-推理】【模型-DeepSeek-V4-Flash】【框架-VLLM_ASCEND】
+本文档介绍MindIE Motor搭配MemCache多级缓存的K8s全流程部署方案，涵盖硬件与软件版本要求、K8s与MindCluster前置环境安装、Motor+MemCache方案部署及推理服务验证，适用于在Atlas 800I A3超节点上构建大模型推理服务的部署人员。
+
+> **关键词**：【场景：推理】【模型：DeepSeek-V4-Flash】【框架：vLLM-Ascend】
 
 ## 目录
 
-- [1. 背景描述](#1-背景描述)
-  - [1.1 硬件环境](#11-硬件环境)
-  - [1.2 软件版本](#12-软件版本)
-  - [1.3 模型规格](#13-模型规格)
-  - [1.4 业务背景](#14-业务背景)
-  - [1.5 部署痛点](#15-部署痛点)
-- [2. 组件介绍](#2-组件介绍)
-  - [2.1 MindIE-Motor 介绍](#21-mindie-motor-介绍)
-  - [2.2 MemCache 介绍](#22-memcache-介绍)
-- [3. 版本要求](#3-版本要求)
-  - [3.1 MindIE-Motor+MemCache](#31-mindie-motormemcache)
-  - [3.2 MindCluster 版本](#32-mindcluster-版本)
-  - [3.3 K8s 版本](#33-k8s-版本)
-- [4. 手把手部署教学](#4-手把手部署教学)
-  - [4.1 前置环境-K8s 安装](#41-前置环境-k8s-安装)
-  - [4.2 前置环境-MindCluster 安装](#42-前置环境-mindcluster-安装)
-  - [4.3 Motor+MemCache 方案部署](#43-motormemcache-方案部署)
-
----
+- [MindIE Motor + MemCache + K8s 全流程部署指导](#mindie-motor--memcache--k8s-全流程部署指导)
+  - [目录](#目录)
+  - [1. 背景描述](#1-背景描述)
+    - [1.1 硬件环境](#11-硬件环境)
+    - [1.2 软件版本](#12-软件版本)
+    - [1.3 模型规格](#13-模型规格)
+    - [1.4 业务背景](#14-业务背景)
+    - [1.5 部署痛点](#15-部署痛点)
+  - [2. 组件介绍](#2-组件介绍)
+    - [2.1 MindIE Motor 介绍](#21-mindie-motor-介绍)
+    - [2.2 MemCache 介绍](#22-memcache-介绍)
+  - [3. 版本要求](#3-版本要求)
+    - [3.1 MindIE Motor+MemCache](#31-mindie-motormemcache)
+    - [3.2 MindCluster 版本](#32-mindcluster-版本)
+    - [3.3 K8s 版本](#33-k8s-版本)
+  - [4. 手把手部署教学](#4-手把手部署教学)
+    - [4.1 前置环境（K8s 安装）](#41-前置环境k8s-安装)
+    - [4.2 前置环境（MindCluster 安装）](#42-前置环境mindcluster-安装)
+    - [4.3 Motor+MemCache 方案部署](#43-motormemcache-方案部署)
 
 ## 1. 背景描述
 
@@ -30,7 +32,7 @@
 
 | 项目 | 配置 |
 | --- | --- |
-| 服务器型号 | Atlas 800I A3 超节点（910C） |
+| 服务器型号 | Atlas 800I A3超节点服务器 |
 | 服务器数量 | 2 台 |
 | 单台 NPU 卡数 | 8 卡 |
 | 总 NPU 卡数 | 16 卡 |
@@ -39,7 +41,7 @@
 
 | 软件名 | 版本 |
 | --- | --- |
-| vllm_ascend | v0.30.0RC2 |
+| vLLM-Ascend | v0.30.0RC2 |
 | HDK | Ascend HDK 25.5.3 |
 | CANN | 9.1.0 |
 
@@ -53,17 +55,17 @@
 
 客户基于 DeepSeek-V4-Flash 模型构建推理业务，采用 A3 双机部署架构，当前服务运行存在两大核心痛点：一是模型服务进程频繁异常 shutdown，且故障后无法自动恢复拉起，直接中断线上业务，严重影响业务连续性；二是模型推理性能偏弱、响应速度慢，无法满足业务侧的时延与吞吐要求。
 
-为解决上述稳定性与性能瓶颈，计划引入 MindIE-Motor 推理框架，搭配 MemCache 多级缓存方案对原有推理链路进行改造优化。一方面依托框架能力实现服务异常后的快速自动拉起，保障故障自愈；另一方面借助多级缓存机制复用推理 KV 缓存，降低算力重复开销，整体提升模型推理吞吐、降低响应时延，改善服务性能，支撑业务稳定高效运行。
+为解决上述稳定性与性能瓶颈，计划引入 MindIE Motor 推理框架，搭配 MemCache 多级缓存方案对原有推理链路进行改造优化。一方面依托框架能力实现服务异常后的快速自动拉起，保障故障自愈；另一方面借助多级缓存机制复用推理 KV 缓存，降低算力重复开销，整体提升模型推理吞吐、降低响应时延，改善服务性能，支撑业务稳定高效运行。
 
 ### 1.5 部署痛点
 
-当前 MindIE-Motor 整套方案的部署文档碎片化：Motor、K8s、MindCluster、MemCache 多级 KV 缓存部署指导相互独立分散，缺少端到端串联的统一落地手册。用户需要自行拼接多份文档、对齐版本依赖、梳理组件启动顺序，上手门槛高、落地周期长。
+当前 MindIE Motor 整套方案的部署文档碎片化：Motor、K8s、MindCluster、MemCache 多级 KV 缓存部署指导相互独立分散，缺少端到端串联的统一落地手册。用户需要自行拼接多份文档、对齐版本依赖、梳理组件启动顺序，上手门槛高、落地周期长。
 
 ## 2. 组件介绍
 
-### 2.1 MindIE-Motor 介绍
+### 2.1 MindIE Motor 介绍
 
-MindIE-Motor 是昇腾面向大模型推理的高性能调度框架，支持故障自愈、弹性调度，可结合 KV 多级缓存降低推理时延、提升服务稳定性与吞吐能力。
+MindIE Motor 是昇腾面向大模型推理的高性能调度框架，支持故障自愈、弹性调度，可结合 KV 多级缓存降低推理时延、提升服务稳定性与吞吐能力。
 
 | 组件 / 模块 | 定位与核心功能 | 关键特性 |
 | :--- | :--- | :--- |
@@ -91,24 +93,26 @@ MindIE-Motor 是昇腾面向大模型推理的高性能调度框架，支持故�
          Deployer / MindCluster
 ```
 
-官方链接：<https://gitcode.com/Ascend/MindIE-Motor>
+官方链接：[MindIE Motor 代码仓库](https://gitcode.com/Ascend/MindIE-Motor)
 
 ### 2.2 MemCache 介绍
 
-MemCache 是昇腾面向大模型推理打造的分布式 KV Cache 多级缓存引擎，底层依托 MemFabric 高速传输底座，支持 HBM、DDR、SSD 构建分层存储池，实现跨节点 KV 缓存共享、冷热数据自动调度、缓存淘汰与预取。MemCache 由 MetaService 和 LocalService 两大核心组件组成：
+MemCache 是昇腾面向大模型推理打造的分布式 KV Cache 多级缓存引擎，底层依托 MemFabric 高速传输底座，支持 HBM、DDR、SSD 构建分层存储池，实现跨节点 KV 缓存共享、冷热数据自动调度、缓存淘汰与预取。
 
-- **MetaService**：缓存集群元数据管理服务，负责缓存分片分配、节点上下线感知、缓存条目路由映射；
+MemCache 由 MetaService 和 LocalService 两大核心组件组成：
+
+- **MetaService**：缓存集群元数据管理服务，负责缓存分片分配、节点上下线感知、缓存条目路由映射。
 - **LocalService**：缓存数据承载节点，提供本地介质读写能力，存放真实 KV 缓存数据。
 
-官方链接：<https://gitcode.com/Ascend/memcache>
+官方链接：[MemCache 代码仓库](https://gitcode.com/Ascend/memcache)
 
 ## 3. 版本要求
 
-### 3.1 MindIE-Motor+MemCache
+### 3.1 MindIE Motor+MemCache
 
-使用 MindIE-Motor 官方发布镜像即可，镜像中已集成 Motor + VLLM-Ascend + MemCache 组件。
+使用 MindIE Motor 官方发布镜像即可，镜像中已集成 Motor + vLLM-Ascend + MemCache 组件。
 
-镜像链接：<https://quay.io/repository/ascend/mindie-motor?tab=tags>（选择需要的版本即可）
+镜像链接：[MindIE Motor 镜像 tags](https://quay.io/repository/ascend/mindie-motor?tab=tags)（选择需要的版本即可）
 
 ### 3.2 MindCluster 版本
 
@@ -122,16 +126,16 @@ MemCache 是昇腾面向大模型推理打造的分布式 KV Cache 多级缓存�
 
 ## 4. 手把手部署教学
 
-MindIE-Motor 的部署依赖 Kubernetes 与 MindCluster 作为前置底座环境：
+MindIE Motor 的部署依赖 Kubernetes 与 MindCluster 作为前置底座环境：
 
-- **Kubernetes**：提供容器编排、资源调度、服务生命周期管理与故障自愈能力，支撑推理实例、缓存组件的容器化部署与弹性管控；
+- **Kubernetes**：提供容器编排、资源调度、服务生命周期管理与故障自愈能力，支撑推理实例、缓存组件的容器化部署与弹性管控。
 - **MindCluster**：为昇腾集群提供 NPU 资源纳管、设备拓扑感知、通信链路管理、集群状态监控等硬件层能力。
 
-### 4.1 前置环境-K8s 安装
+### 4.1 前置环境（K8s 安装）
 
-RKE2 是 Rancher 推出的企业级 Kubernetes 发行版（RKE Government 的社区版），提供一键脚本快速部署 K8s 集群，兼顾安全合规、部署简单，支持 Linux 服务端、Linux 工作节点，基于 systemd 托管服务，内置 containerd 容器运行时，不需要依赖 Docker。
+RKE2 是 Rancher 推出的企业级 Kubernetes 发行版（RKE Government 的社区版），提供一键脚本快速部署 K8s 集群，兼顾安全合规、部署简单，支持 Linux 服务端、Linux 工作节点，基于 systemd 托管服务，内置 Containerd 容器运行时，不需要依赖 Docker。
 
-官方链接：<https://docs.rancher.cn/docs/rke2/install/quickstart>
+官方链接：[RKE2 快速入门](https://docs.rancher.cn/docs/rke2/install/quickstart)
 
 **0）关闭防火墙**
 
@@ -181,7 +185,8 @@ ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ""
 
 在 Node1 上汇总各节点的公钥，并分发合并后的 `authorized_keys` 到所有节点（执行前确保 Node1 可免密登录各节点）：
 
-> **注**：首次执行时 Node1 尚无法免密登录其他节点，汇总命令会提示输入各节点的 root 密码；也可先用 `ssh-copy-id` 分批完成首次公钥分发，之后重复执行上述命令即可免密。
+> [!NOTE] 说明
+> 首次执行时 Node1 尚无法免密登录其他节点，汇总命令会提示输入各节点的 root 密码；也可先用 `ssh-copy-id` 分批完成首次公钥分发，之后重复执行上述命令即可免密。
 
 ```bash
 ssh root@xx.xx.xx.02 "cat ~/.ssh/id_ed25519.pub" >> ~/.ssh/authorized_keys
@@ -196,7 +201,8 @@ scp ~/.ssh/authorized_keys root@xx.xx.xx.03:~/.ssh/
 scp ~/.ssh/authorized_keys root@xx.xx.xx.0n:~/.ssh/
 ```
 
-> **注**：`scp` 对同名文件为覆盖语义，会将目标节点原有的 `authorized_keys` 整体替换。若节点上已存在运维团队或云初始化注入的密钥，建议先在目标节点备份原文件（如 `cp ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak`）再执行分发。
+> [!NOTE] 说明
+> `scp` 对同名文件为覆盖语义，会将目标节点原有的 `authorized_keys` 整体替换。若节点上已存在运维团队或云初始化注入的密钥，建议先在目标节点备份原文件（如 `cp ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak`）再执行分发。
 
 所有节点上执行以下命令设置 `.ssh` 目录权限：
 
@@ -207,10 +213,10 @@ chmod 600 ~/.ssh/authorized_keys
 
 **4）划分 K8s 的 Master 节点和 Node 节点**
 
-> **注**：
+> [!NOTE] 说明
 >
-> 1. 如果没有额外的通算资源作为 Master 节点，则可以使用智算节点部署，建议 1~3 个节点作为 Master。例如总计 4 台智算资源，其中 3 台做 Master 节点（同时兼做 Node 节点），1 台仅做 Node 节点。
-> 2. rke2.zip 请通过可信渠道从部署实施方获取，建议先确认包内 `deploy-rke2.sh` 脚本内容后再以 root 执行；如条件允许，也可参考 [RKE2 Quickstart](https://docs.rancher.cn/docs/rke2/install/quickstart) 使用 RKE2 官方安装方式，安装版本与校验值以官方发布为准。
+> - 如果没有额外的通算资源作为 Master 节点，则可以使用智算节点部署，建议 1~3 个节点作为 Master。例如总计 4 台智算资源，其中 3 台做 Master 节点（同时兼做 Node 节点），1 台仅做 Node 节点。
+> - rke2.zip 请通过可信渠道从部署实施方获取，建议先确认包内 `deploy-rke2.sh` 脚本内容后再以 root 执行；如条件允许，也可参考 [RKE2 Quickstart](https://docs.rancher.cn/docs/rke2/install/quickstart) 使用 RKE2 官方安装方式，安装版本与校验值以官方发布为准。
 
 Node1（首个 Master 节点）上执行如下命令：
 
@@ -263,14 +269,18 @@ level=info msg="Running kube-apiserver --advertise-port=6443 ..."
 source ~/.bashrc
 ```
 
-> **注**：`source ~/.bashrc` 仅加载当前用户已有的环境变量配置，需提前在 `~/.bashrc` 中写入 kubectl 相关配置（如 `export KUBECONFIG=<kubeconfig路径>`、`export PATH=$PATH:<kubectl所在目录>`）后才会生效，路径以实际安装输出为准（通常为 `/etc/rancher/rke2/rke2.yaml` 与 `/var/lib/rancher/rke2/bin`）。
+> [!NOTE] 说明
+> `source ~/.bashrc` 仅加载当前用户已有的环境变量配置，需提前在 `~/.bashrc` 中写入 kubectl 相关配置（如 `export KUBECONFIG=<kubeconfig路径>`、`export PATH=$PATH:<kubectl所在目录>`）后才会生效，路径以实际安装输出为准（通常为 `/etc/rancher/rke2/rke2.yaml` 与 `/var/lib/rancher/rke2/bin`）。
 
 **检测 K8s 是否安装成功**
 
 ```bash
 kubectl get nodes
+```
 
-#返回结果
+返回结果如下所示：
+
+```output
 NAME            STATUS   ROLES                       AGE     VERSION
 rke2-server-1   Ready    control-plane,etcd,master   5h39m   v1.26.4+rke2r1
 ```
@@ -290,7 +300,7 @@ rm -rf /data-rke2/*
 pkill -f '/var/lib/rancher/rke2/bin/containerd'
 ```
 
-### 4.2 前置环境-MindCluster 安装
+### 4.2 前置环境（MindCluster 安装）
 
 以下是需要安装的组件列表：
 
@@ -304,7 +314,8 @@ pkill -f '/var/lib/rancher/rke2/bin/containerd'
 | NPU Exporter | `npu-exporter` | v26.0.0 | 计算节点 |
 | Ascend Device Plugin | `ascend-k8sdeviceplugin` | v26.0.0 | 计算节点 |
 
-> **注**：管理节点即 K8s 的 Master 节点，计算节点即 K8s 的 Node 节点。
+> [!NOTE] 说明
+> 管理节点即 K8s 的 Master 节点，计算节点即 K8s 的 Node 节点。
 
 **0）安装 Ascend Docker Runtime**
 
@@ -370,7 +381,7 @@ crictl images
 
 例如：
 
-```text
+```output
 swr.cn-south-1.myhuaweicloud.com/ascendhub/ascend-operator:v26.0.0
 swr.cn-south-1.myhuaweicloud.com/ascendhub/infer-operator:v26.0.0
 swr.cn-south-1.myhuaweicloud.com/ascendhub/clusterd:v26.0.0
@@ -402,21 +413,21 @@ kubectl create ns xxx                          # 创建命名空间
 
 **1）下载 Motor 部署脚本 + 所需镜像文件至服务器目录**
 
-- 部署脚本链接：<https://gitcode.com/Ascend/MindIE-Motor>
+- 部署脚本链接：[MindIE Motor 部署脚本仓库](https://gitcode.com/Ascend/MindIE-Motor)
 - 进入 `examples` 文件夹，下载当前目录。
 
-![下载 MindIE-Motor examples 目录](img/10-motor-examples-download.png)
+![下载 MindIE Motor examples 目录](img/10-motor-examples-download.png)
 
-- 镜像下载链接：<https://quay.io/repository/ascend/mindie-motor?tab=tags>（选择需要的版本即可）
+- 镜像下载链接：[MindIE Motor 镜像 tags](https://quay.io/repository/ascend/mindie-motor?tab=tags)（选择需要的版本即可）
 
 **2）使用 deployer 文件夹下的 deploy.py 生成 user_config.json 和 env.json**
 
 在 `examples/deployer/config_tool` 目录下：
 
-- `run_dp_template_prefill.sh`：prefill 节点启动脚本模板；
+- `run_dp_template_prefill.sh`：prefill 节点启动脚本模板。
 - `run_dp_template_decode.sh`：decode 节点启动脚本模板。
 
-用你实际使用的 Prefill/Decode 启动脚本内容（含 memcache 配置）替换上述两个模板文件的内容。
+用你实际使用的 Prefill/Decode 启动脚本内容（含 MemCache 配置）替换上述两个模板文件的内容。
 
 ![config_tool 目录下的 prefill/decode 模板文件](img/11-config-tool-templates.png)
 
@@ -493,7 +504,7 @@ curl -X POST "http://<coordinator_node_ip>:31015/v1/chat/completions" \
 
 **6）清理环境**
 
-如果模型服务部署失败，需要清理 motor 环境重新进行部署，则在 `examples/deployer` 目录下执行以下命令：
+如果模型服务部署失败，需要清理 Motor 环境重新进行部署，则在 `examples/deployer` 目录下执行以下命令：
 
 ```bash
 bash delete.sh xxx   # xxx 为部署模型服务的 namespace 名称

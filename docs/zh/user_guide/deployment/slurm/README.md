@@ -1,4 +1,4 @@
-# Slurm 部署
+# Slurm部署
 
 本文档介绍如何在Slurm集群上部署MindIE Motor。完整流程包括：准备集群软件、配置NPU资源、验证Slurm集群，以及使用`examples/deployer/slurm_deploy.py`启动Motor服务。
 
@@ -15,7 +15,7 @@
 
 ## 节点角色
 
-| 节点 | Slurm 服务 | 主要职责 |
+| 节点 | Slurm服务 | 主要职责 |
 |------|------------|----------|
 | 主节点（controller） | slurmctld | 管理集群状态并调度作业。 |
 | 计算节点（compute） | slurmd | 执行作业并提供NPU资源。 |
