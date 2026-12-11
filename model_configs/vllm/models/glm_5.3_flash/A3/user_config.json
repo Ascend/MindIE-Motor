@@ -10,152 +10,143 @@
     "image_name": "<请按实际情况填写镜像名称>",
     "job_id": "mindie-motor",
     "hardware_type": "800I_A3",
-    "weight_mount_path": "<请填写GLM-5.3-Flash-w8a8权重目录>"
+    "weight_mount_path": "<请按实际情况填写模型权重文件的访问路径>"
   },
   "motor_controller_config": {},
   "motor_coordinator_config": {},
   "motor_engine_prefill_config": {
     "engine_type": "vllm",
     "engine_config": {
-      "model": "<请填写GLM-5.3-Flash-w8a8权重目录>",
+      "data_parallel_size": 1,
+      "tensor_parallel_size": 1,
+      "pipeline_parallel_size": 1,
       "prefill-context-parallel-size": 16,
+      "data_parallel_rpc_port": 9000,
+      "served_model_name": "glm",
+      "model": "<请按实际情况填写模型权重文件的访问路径>",
+      "seed": 1024,
       "enable_expert_parallel": true,
       "enable-eplb": true,
       "eplb-config": {
-        "window_size": 3000,
-        "step_interval": 3000,
+        "window_size": 300,
+        "step_interval": 300,
         "num_redundant_experts": 0,
         "use_async": true,
         "policy": "stair",
         "communicator": "hixl"
       },
-      "seed": 1024,
-      "served_model_name": "glm",
-      "safetensors-load-strategy": "prefetch",
-      "max-num-seqs": 64,
       "max-model-len": 1048576,
       "max-num-batched-tokens": 16384,
+      "max-num-seqs": 64,
       "trust-remote-code": true,
-      "quantization": "ascend",
-      "limit-mm-per-prompt": {
-        "image": 1
-      },
-      "gpu_memory_utilization": 0.92,
-      "tool-call-parser": "glm47",
-      "reasoning-parser": "glm47",
-      "enable-auto-tool-choice": true,
-      "kv-cache-dtype": "int8",
-      "prefix-cache-retention-interval": "None",
       "enforce-eager": true,
       "enable-prefix-caching": true,
+      "prefix_cache_retention_interval": "None",
+      "gpu_memory_utilization": 0.92,
+      "quantization": "ascend",
+      "safetensors-load-strategy": "prefetch",
+      "tool-call-parser": "glm47",
+      "enable-auto-tool-choice": true,
+      "reasoning-parser": "glm47",
+      "limit-mm-per-prompt": {
+        "image": 7,
+        "video": 0
+      },
+      "kv-cache-dtype": "int8",
+      "use-replayssm": true,
       "mamba-ssm-cache-dtype": "bfloat16",
       "speculative-config": {
-        "num_speculative_tokens": 3,
+        "num_speculative_tokens": 5,
         "method": "deepseek_mtp",
         "enforce_eager": false
       },
-      "additional-config": {
+      "additional_config": {
         "enable_shared_expert_dp": true,
         "enable_fused_mc2": 2
       },
-      "data_parallel_size": 1,
-      "tensor_parallel_size": 1,
-      "pipeline_parallel_size": 1,
-      "data_parallel_rpc_port": 12325,
       "kv_transfer_config": {
-        "kv_connector": "MultiConnector",
+        "kv_connector": "MooncakeConnectorV2",
         "kv_role": "kv_producer",
+        "kv_port": "36680",
         "kv_connector_extra_config": {
-          "connectors": [
-            {
-              "kv_connector": "MooncakeConnectorV2",
-              "kv_role": "kv_producer",
-              "kv_port": "36680"
-            },
-            {
-              "kv_connector": "AscendStoreConnector",
-              "kv_role": "kv_producer",
-              "kv_connector_extra_config": {
-                "backend": "memcache",
-                "use_layerwise": false
-              }
-            }
-          ]
+          "prefill": {
+            "pcp_size": 16
+          },
+          "decode": {
+            "pcp_size": 1
+          }
         }
-      },
-      "enable-chunked-prefill": true
+      }
     }
   },
   "motor_engine_decode_config": {
     "engine_type": "vllm",
     "engine_config": {
-      "model": "<请填写GLM-5.3-Flash-w8a8权重目录>",
-      "enable_expert_parallel": true,
-      "seed": 1024,
+      "data_parallel_size": 16,
+      "tensor_parallel_size": 1,
+      "pipeline_parallel_size": 1,
+      "data_parallel_rpc_port": 9000,
       "served_model_name": "glm",
-      "safetensors-load-strategy": "prefetch",
-      "max-num-seqs": 40,
+      "model": "<请按实际情况填写模型权重文件的访问路径>",
+      "seed": 1024,
+      "enable_expert_parallel": true,
       "max-model-len": 1048576,
       "max-num-batched-tokens": 240,
+      "max-num-seqs": 40,
       "trust-remote-code": true,
-      "quantization": "ascend",
-      "limit-mm-per-prompt": {
-        "image": 1
-      },
-      "gpu_memory_utilization": 0.92,
+      "safetensors-load-strategy": "prefetch",
       "tool-call-parser": "glm47",
-      "reasoning-parser": "glm47",
       "enable-auto-tool-choice": true,
-      "kv-cache-dtype": "int8",
+      "reasoning-parser": "glm47",
+      "gpu_memory_utilization": 0.92,
+      "quantization": "ascend",
       "enable-prefix-caching": true,
+      "limit-mm-per-prompt": {
+        "image": 7,
+        "video": 0
+      },
+      "kv-cache-dtype": "int8",
+      "use-replayssm": true,
       "mamba-ssm-cache-dtype": "bfloat16",
       "compilation-config": {
         "cudagraph_mode": "FULL_DECODE_ONLY"
       },
       "speculative-config": {
-        "num_speculative_tokens": 3,
+        "num_speculative_tokens": 5,
         "method": "deepseek_mtp",
         "enforce_eager": false
       },
-      "additional-config": {
-        "multistream_overlap_shared_expert": true,
+      "additional_config": {
+        "multistream_overlap_shared_expert": false,
+        "enable_shared_expert_dp": true,
+        "enable_fused_mc2": 2,
+        "enable_flashcomm1": false,
         "scheduler_config": {
           "recompute_scheduler_enable": true
         },
-        "enable_shared_expert_dp": true,
-        "enable_flashcomm1": false
-      },
-      "data_parallel_size": 16,
-      "tensor_parallel_size": 1,
-      "pipeline_parallel_size": 1,
-      "data_parallel_rpc_port": 12325,
-      "kv_transfer_config": {
-        "kv_connector": "MultiConnector",
-        "kv_role": "kv_consumer",
-        "kv_connector_extra_config": {
-          "connectors": [
-            {
-              "kv_connector": "MooncakeConnectorV2",
-              "kv_role": "kv_consumer",
-              "kv_port": "36580"
-            },
-            {
-              "kv_connector": "AscendStoreConnector",
-              "kv_role": "kv_consumer",
-              "kv_connector_extra_config": {
-                "backend": "memcache",
-                "use_layerwise": false,
-                "enable_lookup": false
-              }
-            }
-          ]
+        "finegrained_tp_config": {
+          "qkv_iproj_tensor_parallel_size": 8,
+          "oproj_tensor_parallel_size": 1
+        },
+        "ascend_compilation_config": {
+          "enable_npugraph_ex": true,
+          "enable_static_kernel": false,
+          "enable_super_kernel": false
         }
       },
-      "enable-chunked-prefill": true
+      "kv_transfer_config": {
+        "kv_connector": "MooncakeConnectorV2",
+        "kv_role": "kv_consumer",
+        "kv_port": "36580",
+        "kv_connector_extra_config": {
+          "prefill": {
+            "pcp_size": 16
+          },
+          "decode": {
+            "pcp_size": 1
+          }
+        }
+      }
     }
-  },
-  "kv_cache_store_config": {
-    "backend": "memcache",
-    "local_service_mode": "standalone"
   }
 }

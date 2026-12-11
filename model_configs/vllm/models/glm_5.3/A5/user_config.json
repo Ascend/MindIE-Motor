@@ -20,6 +20,7 @@
   },
   "motor_engine_prefill_config": {
     "engine_type": "vllm",
+    "dispatch_profile": "trigger",
     "engine_config": {
       "model": "<请填写GLM-5.3-W8A8C8-mxfp8权重目录>",
       "distributed-executor-backend": "mp",
@@ -58,7 +59,11 @@
                 "use_ascend_direct": true,
                 "use_layerwise": true,
                 "prefill": {
-                  "pp_layer_partition": "42,36"
+                  "pp_layer_partition": "42,36",
+                  "pcp_size": 8
+                },
+                "decode": {
+                  "pcp_size": 1
                 }
               }
             },
@@ -67,7 +72,8 @@
               "kv_role": "kv_producer",
               "kv_connector_extra_config": {
                 "backend": "memcache",
-                "use_layerwise": true
+                "use_layerwise": true,
+                "layerwise_prefetch_layers": 4
               }
             }
           ]
@@ -93,6 +99,7 @@
   },
   "motor_engine_decode_config": {
     "engine_type": "vllm",
+    "dispatch_profile": "trigger",
     "engine_config": {
       "model": "<请填写GLM-5.3-W8A8C8-mxfp8权重目录>",
       "max-model-len": 135000,
@@ -130,7 +137,11 @@
                 "use_ascend_direct": true,
                 "use_layerwise": true,
                 "prefill": {
-                  "pp_layer_partition": "42,36"
+                  "pp_layer_partition": "42,36",
+                  "pcp_size": 8
+                },
+                "decode": {
+                  "pcp_size": 1
                 }
               },
               "kv_load_failure_policy": "fail"

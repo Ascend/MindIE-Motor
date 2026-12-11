@@ -10,18 +10,22 @@
     "image_name": "<请按实际情况填写镜像名称>",
     "job_id": "mindie-motor",
     "hardware_type": "Ascend950",
-    "weight_mount_path": "<请填写GLM-5.3-Flash-w8a8-mxfp8权重目录>"
+    "weight_mount_path": "<请按实际情况填写模型权重文件的访问路径>"
   },
   "motor_controller_config": {},
   "motor_coordinator_config": {},
   "motor_engine_prefill_config": {
     "engine_type": "vllm",
     "engine_config": {
-      "model": "<请填写GLM-5.3-Flash-w8a8-mxfp8权重目录>",
+      "data_parallel_size": 1,
+      "tensor_parallel_size": 1,
+      "pipeline_parallel_size": 1,
       "prefill-context-parallel-size": 8,
-      "enable_expert_parallel": true,
-      "seed": 1024,
+      "data_parallel_rpc_port": 9000,
       "served_model_name": "glm",
+      "model": "<请按实际情况填写模型权重文件的访问路径>",
+      "seed": 1024,
+      "enable_expert_parallel": true,
       "safetensors-load-strategy": "prefetch",
       "kv-cache-dtype": "fp8",
       "attention_config": {
@@ -47,48 +51,39 @@
         "num_speculative_tokens": 5,
         "method": "deepseek_mtp"
       },
-      "additional-config": {
+      "additional_config": {
         "enable_cpu_binding": true,
         "enable_flashcomm1": true,
         "enable_fused_mc2": 2,
         "enable_shared_expert_dp": true
       },
-      "data_parallel_size": 1,
-      "tensor_parallel_size": 1,
-      "pipeline_parallel_size": 1,
-      "data_parallel_rpc_port": 12325,
       "kv_transfer_config": {
-        "kv_connector": "MultiConnector",
+        "kv_connector": "MooncakeConnectorV2",
         "kv_role": "kv_producer",
+        "kv_port": "30100",
         "kv_connector_extra_config": {
-          "connectors": [
-            {
-              "kv_connector": "MooncakeConnectorV2",
-              "kv_role": "kv_producer",
-              "kv_port": "30100"
-            },
-            {
-              "kv_connector": "AscendStoreConnector",
-              "kv_role": "kv_producer",
-              "kv_connector_extra_config": {
-                "backend": "memcache",
-                "use_layerwise": true
-              }
-            }
-          ]
+          "prefill": {
+            "pcp_size": 8
+          },
+          "decode": {
+            "pcp_size": 1
+          }
         }
-      },
-      "enable-chunked-prefill": true
+      }
     }
   },
   "motor_engine_decode_config": {
     "engine_type": "vllm",
     "engine_config": {
-      "model": "<请填写GLM-5.3-Flash-w8a8-mxfp8权重目录>",
+      "data_parallel_size": 8,
+      "tensor_parallel_size": 1,
+      "pipeline_parallel_size": 1,
       "prefill-context-parallel-size": 1,
-      "enable_expert_parallel": true,
-      "seed": 1024,
+      "data_parallel_rpc_port": 9000,
       "served_model_name": "glm",
+      "model": "<请按实际情况填写模型权重文件的访问路径>",
+      "seed": 1024,
+      "enable_expert_parallel": true,
       "safetensors-load-strategy": "prefetch",
       "kv-cache-dtype": "fp8",
       "attention_config": {
@@ -116,7 +111,7 @@
         "num_speculative_tokens": 5,
         "method": "deepseek_mtp"
       },
-      "additional-config": {
+      "additional_config": {
         "enable_fused_mc2": 0,
         "multistream_overlap_shared_expert": true,
         "scheduler_config": {
@@ -128,37 +123,19 @@
           "enable_super_kernel": false
         }
       },
-      "data_parallel_size": 8,
-      "tensor_parallel_size": 1,
-      "pipeline_parallel_size": 1,
-      "data_parallel_rpc_port": 12325,
       "kv_transfer_config": {
-        "kv_connector": "MultiConnector",
+        "kv_connector": "MooncakeConnectorV2",
         "kv_role": "kv_consumer",
+        "kv_port": "30800",
         "kv_connector_extra_config": {
-          "connectors": [
-            {
-              "kv_connector": "MooncakeConnectorV2",
-              "kv_role": "kv_consumer",
-              "kv_port": "30800"
-            },
-            {
-              "kv_connector": "AscendStoreConnector",
-              "kv_role": "kv_consumer",
-              "kv_connector_extra_config": {
-                "backend": "memcache",
-                "use_layerwise": false,
-                "enable_lookup": false
-              }
-            }
-          ]
+          "prefill": {
+            "pcp_size": 8
+          },
+          "decode": {
+            "pcp_size": 1
+          }
         }
-      },
-      "enable-chunked-prefill": true
+      }
     }
-  },
-  "kv_cache_store_config": {
-    "backend": "memcache",
-    "local_service_mode": "inprocess"
   }
 }

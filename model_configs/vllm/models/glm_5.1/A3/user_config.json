@@ -64,7 +64,11 @@
         "kv_connector_extra_config": {
           "use_ascend_direct": true,
           "prefill": {
-            "pp_layer_partition": "41,37"
+            "pp_layer_partition": "41,37",
+            "pcp_size": 16
+          },
+          "decode": {
+            "pcp_size": 1
           }
         }
       },
@@ -124,7 +128,11 @@
         "kv_connector_extra_config": {
           "use_ascend_direct": true,
           "prefill": {
-            "pp_layer_partition": "41,37"
+            "pp_layer_partition": "41,37",
+            "pcp_size": 16
+          },
+          "decode": {
+            "pcp_size": 1
           }
         }
       },

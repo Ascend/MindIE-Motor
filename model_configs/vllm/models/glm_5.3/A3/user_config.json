@@ -20,6 +20,7 @@
   },
   "motor_engine_prefill_config": {
     "engine_type": "vllm",
+    "dispatch_profile": "trigger",
     "engine_config": {
       "model": "<请填写GLM-5.3-w8a8c8权重目录>",
       "enable_expert_parallel": true,
@@ -69,7 +70,11 @@
                 "use_ascend_direct": true,
                 "use_layerwise": true,
                 "prefill": {
-                  "pp_layer_partition": "41,37"
+                  "pp_layer_partition": "41,37",
+                  "pcp_size": 16
+                },
+                "decode": {
+                  "pcp_size": 1
                 }
               }
             },
@@ -94,6 +99,7 @@
   },
   "motor_engine_decode_config": {
     "engine_type": "vllm",
+    "dispatch_profile": "trigger",
     "engine_config": {
       "model": "<请填写GLM-5.3-w8a8c8权重目录>",
       "enable_expert_parallel": true,
@@ -144,7 +150,11 @@
                 "use_ascend_direct": true,
                 "use_layerwise": true,
                 "prefill": {
-                  "pp_layer_partition": "41,37"
+                  "pp_layer_partition": "41,37",
+                  "pcp_size": 16
+                },
+                "decode": {
+                  "pcp_size": 1
                 }
               }
             },
