@@ -52,8 +52,8 @@
 
 3. 请将如下声明文本放入每个源文件的头部注释中。
 
-Copyright (c) Huawei Technologies Co., Ltd. [Year of First Publication]-[Year of Latest Update]. All Rights Reserved.
-Motor is licensed under Mulan PSL v2.
+Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+MindIE-Motor is licensed under Mulan PSL v2.
 You can use this software according to the terms and conditions of the Mulan PSL v2.
 You may obtain a copy of Mulan PSL v2 at:
          http://license.coscl.org.cn/MulanPSL2
@@ -61,8 +61,6 @@ THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
 EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 See the Mulan PSL v2 for more details.
-
-注意：模板中的[Year of First Publication]、[Year of Latest Update]需要更改为贡献者首次创建年份和最近更新年份。
 
 Mulan Permissive Software License, Version 2
 
@@ -120,8 +118,8 @@ How to Apply the Mulan Permissive Software License, Version 2 (Mulan PSL v2) to 
 
    iii. Attach the statement to the appropriate annotated syntax at the beginning of each source file.
 
-Copyright (c) Huawei Technologies Co., Ltd. [Year of First Publication]-[Year of Latest Update]. All Rights Reserved.
-Motor is licensed under Mulan PSL v2.
+Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All Rights Reserved.
+MindIE-Motor is licensed under Mulan PSL v2.
 You can use this software according to the terms and conditions of the Mulan PSL v2.
 You may obtain a copy of Mulan PSL v2 at:
          http://license.coscl.org.cn/MulanPSL2
