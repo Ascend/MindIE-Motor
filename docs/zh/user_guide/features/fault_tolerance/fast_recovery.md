@@ -54,7 +54,7 @@
 
 快恢开关集中在 `motor_controller_config.fault_tolerance_config`：`enable_fast_recovery` 为总开关，默认关闭；开启后由 `enable_hbm_uce_recovery`、`enable_token_reinference`、`enable_no_fault_code_recovery` 分支开关决定允许的快恢类型（分支开关默认开启）。引擎侧须在对应角色的 `engine_config` 中开启 vLLM 原生 FT；vLLM 的 `enable_fault_tolerance` 默认为 `false`，必须显式配置为 `true`。
 
-**Prefill 与 Decode 两个角色都要配置**：HBM UCE 可能发生在 Prefill 或 Decode 任一角色；Token 重推只作用于 Decode 故障，但同一份 PD 配置通常同时承担 HBM UCE 快恢。引擎侧 `engine_config.fault_tolerance_config.engine_recovery_timeout_sec` 由 Motor 按快恢预算自动注入（默认约 870 秒，覆盖故障收集、两轮恢复与引擎重拉起），通常无需手工配置，手工配置更大值时保留用户值。请勿在引擎 `fault_tolerance_config` 中写入当前配套 vLLM 不支持的字段（例如 `request_failure_policy`），否则引擎会因未知配置项拒绝启动。
+**Prefill 与 Decode 两个角色都要配置**：HBM UCE 可能发生在 Prefill 或 Decode 任一角色；Token 重推只作用于 Decode 故障，但同一份 PD 配置通常同时承担 HBM UCE 快恢。引擎侧 `engine_config.fault_tolerance_config.engine_recovery_timeout_sec` 由 Motor 按快恢预算自动注入（默认约 990 秒，覆盖故障收集、两轮恢复与引擎重拉起），通常无需手工配置，手工配置更大值时保留用户值。请勿在引擎 `fault_tolerance_config` 中写入当前配套 vLLM 不支持的字段（例如 `request_failure_policy`），否则引擎会因未知配置项拒绝启动。
 
 以下示例仅保留快恢相关配置，`...` 表示沿用现有部署配置；`additional-config.npu_op_timeout_seconds` 与 `cpu_distributed_timeout_seconds` 一般配置为 30 秒。
 
@@ -171,7 +171,7 @@ Token 重推只作用于 Decode 的灵衢网络故障，但示例同时给出 Pr
 | enable_hbm_uce_recovery | HBM 分支开关，默认 `true`；对应 `0x80E01801` 故障。 |
 | enable_token_reinference | Token 重推分支开关，默认 `true`；对应灵衢 `0x00F1FEF5` / `0x08520003` 故障。 |
 | enable_no_fault_code_recovery | 无故障码分支开关，默认 `true`；未命中 HBM/灵衢专用码且无严重硬件阻断的软件 UNHEALTHY，复用 Token 重推的两轮恢复流程。 |
-| engine_config.fault_tolerance_config.engine_recovery_timeout_sec | 引擎侧（vLLM）等待 Motor 恢复指令的超时时间（秒）。启用快恢后由 Motor 按故障收集、两轮恢复与引擎重拉起预算自动注入（默认约 870 秒），手工配置更大值时保留用户值；无需配置 `request_failure_policy` 等当前配套 vLLM 不支持的字段。 |
+| engine_config.fault_tolerance_config.engine_recovery_timeout_sec | 引擎侧（vLLM）等待 Motor 恢复指令的超时时间（秒）。启用快恢后由 Motor 按故障收集、两轮恢复与引擎重拉起预算自动注入（默认约 990 秒），手工配置更大值时保留用户值；无需配置 `request_failure_policy` 等当前配套 vLLM 不支持的字段。 |
 | cpu_distributed_timeout_seconds | 引擎 CPU 分布式通信组超时时间（秒），快恢场景建议配置为 30。 |
 | additional-config.npu_op_timeout_seconds | NPU 算子执行超时时间（秒），并派生 `HCCL_EXEC_TIMEOUT` / `HCCL_EVENT_TIMEOUT`；仅开启引擎 FT 时生效，快恢场景建议配置为 30。 |
 | additional_labels | 为引擎 Pod 附加标签；`fault-scheduling: external-force-pod-failed` 使硬件故障不触发集群自动驱逐。Prefill 与 Decode 均按角色配置；使用 Deployer 时自动添加。 |

@@ -962,7 +962,7 @@ def test_config_engine_relaunch_defaults():
     assert ft.enable_token_reinference is True
     assert ft.enable_no_fault_code_recovery is True
     assert ft.hbm_uce_clearance_timeout_sec == 60
-    assert ft.recovery_round_timeout_sec == 60
+    assert ft.recovery_round_timeout_sec == 120
     assert ft.recovery_poll_interval_sec == 1.0
     assert ft.recovery_request_timeout_sec == 11.0
     assert ft.recovery_preparation_poll_interval_sec == 1.0

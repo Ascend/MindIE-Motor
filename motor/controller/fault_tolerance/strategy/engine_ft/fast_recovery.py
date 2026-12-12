@@ -99,7 +99,7 @@ class EngineFastRecoveryStrategy(StrategyBase):
         super().__init__()
         self.context: FastRecoveryRunContext | None = None
         self._round_deadline: float | None = None
-        self.round_timeout_sec = self._resolve_config("recovery_round_timeout_sec", 60)
+        self.round_timeout_sec = self._resolve_config("recovery_round_timeout_sec", 120)
         self.poll_interval_sec = self._resolve_config("recovery_poll_interval_sec", 1.0)
 
     @staticmethod

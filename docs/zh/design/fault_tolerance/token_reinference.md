@@ -207,7 +207,7 @@ Token 重推不主动清空前缀缓存。只有 Worker 明确要求清理（例
 
 `engine_config` 映射 vLLM 原生启动参数，上例对应 `--enable-fault-tolerance --cpu-distributed-timeout-seconds 30 --additional-config '{"npu_op_timeout_seconds":30}'`。续推行为由 Motor 下发的恢复命令控制：首轮 `retry` 省略 `abort`，引擎保留并重算在途请求。Controller 的同名 `fault_tolerance_config` 控制 Motor 恢复策略，NodeManager 的同名配置段控制引擎状态轮询。配置命名空间见[配置参考](../../user_guide/configuration/config_reference.md)。
 
-Motor 在部署时会把引擎的 `fault_tolerance_config.engine_recovery_timeout_sec` 自动提升到不低于整体保护预算（默认 870 秒），保证故障收集与两轮恢复期间 busy loop 不会提前退出；当前配套引擎不支持 `request_failure_policy`，请勿配置。预算构成见[引擎快恢执行策略](fast_recovery_strategy.md)。
+Motor 在部署时会把引擎的 `fault_tolerance_config.engine_recovery_timeout_sec` 自动提升到不低于整体保护预算（默认 990 秒），保证故障收集与两轮恢复期间 busy loop 不会提前退出；当前配套引擎不支持 `request_failure_policy`，请勿配置。预算构成见[引擎快恢执行策略](fast_recovery_strategy.md)。
 
 Controller 根据灵衢故障码 `0x00F1FEF5` / `0x08520003` 选择 Token 重推策略。Ascend 950PR&950DT系列产品自验环境中，DevicePlugin 无法感知灵衢故障码，因此根据引擎 UNHEALTHY 进入 `GenericFastRecoveryStrategy`，使用相同的请求恢复机制完成重推。
 
@@ -219,7 +219,7 @@ Controller 根据灵衢故障码 `0x00F1FEF5` / `0x08520003` 选择 Token 重推
 
 出现 DEAD、下发失败、失联或超时时，直接按配置转入引擎重拉起或实例重配置。执行期间若新增 L4 及以上硬件故障，框架在下发命令前及本轮结束时重新校验故障状态，判定快恢失败并转实例重配置。
 
-Token 重推与无故障码快恢以全部 DP HEALTHY 为引擎恢复成功条件，无需等待灵衢故障码清除。软件故障收集窗口默认 120 秒，单轮恢复等待默认 60 秒；连接超时需结合故障检测及恢复总耗时配置。
+Token 重推与无故障码快恢以全部 DP HEALTHY 为引擎恢复成功条件，无需等待灵衢故障码清除。软件故障收集窗口默认 120 秒，单轮恢复等待默认 120 秒；连接超时需结合故障检测及恢复总耗时配置。
 
 ## 验证方法
 
