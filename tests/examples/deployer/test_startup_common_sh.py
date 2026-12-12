@@ -8,7 +8,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""Script-level checks for ``gen_kv_store_config`` in ``startup/common.sh``.
+"""Script-level checks for ``startup/common.sh``.
 
 The single-container Pod runs the engine and ``mooncake_master`` together, so the legacy
 path must rewrite ``KVS_MASTER_SERVICE`` to ``POD_IP``; with an external master
@@ -64,3 +64,42 @@ def test_gen_kv_store_config_master_env(tmp_path, master_env, external, expected
     subprocess.run(["bash", str(script)], env=env, check=True, capture_output=True, text=True)
 
     assert record.read_text(encoding="utf-8") == expected
+
+
+@pytest.mark.parametrize(
+    ("visible", "runtime", "docker_ids", "expected"),
+    [
+        ("7,4,2,3,5,6,1,0", None, "", "0,1,2,3,4,5,6,7"),
+        ("10,2,12", "", "", "2,10,12"),
+        ("7, 4", None, "", "4,7"),
+        ("10, 2, ", None, "", "2,10"),
+        (",7,, 4", None, "", "4,7"),
+        ("4,2,4,04", None, "", "2,4"),
+        ("   ", None, "", "unset"),
+        (",,,", None, "", "unset"),
+        (" , ", None, "", "unset"),
+        ("all", None, "", "unset"),
+        ("0-3,5", None, "", "unset"),
+        ("1 0,2", None, "", "unset"),
+        ("7,2", "1", "", "1"),
+        ("7,2", None, "7,2", "unset"),
+        ("", None, "", "unset"),
+    ],
+)
+def test_a5_runtime_visible_devices_fallback(visible, runtime, docker_ids, expected):
+    env = {
+        **os.environ,
+        "ASCEND_VISIBLE_DEVICES": visible,
+        "MOTOR_A5_DOCKER_PHYSICAL_IDS": docker_ids,
+    }
+    if runtime is None:
+        env.pop("ASCEND_RT_VISIBLE_DEVICES", None)
+    else:
+        env["ASCEND_RT_VISIBLE_DEVICES"] = runtime
+    script = (
+        _function_text("set_a5_engine_env")
+        + "\nset_a5_engine_env >&2 || exit 1\n"
+        + """bash -c 'printf "%s\\n" "$ASCEND_VISIBLE_DEVICES" "${ASCEND_RT_VISIBLE_DEVICES-unset}"'"""
+    )
+    result = subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True, text=True)
+    assert result.stdout.splitlines() == [visible, expected]
