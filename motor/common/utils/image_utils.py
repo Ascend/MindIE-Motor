@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -16,7 +15,7 @@ from PIL import Image
 
 
 # Set of JPEG Start Of Frame (SOF) markers.
-# These markers indicate the beginning of the frame header, 
+# These markers indicate the beginning of the frame header,
 # which contains image dimensions (width and height).
 SOF_MARKERS = {
     0xC0,  # SOF0 (Baseline DCT)
@@ -39,13 +38,13 @@ def parse_jpeg_size(data: bytes):
     """
     Parses JPEG binary data to extract width and height by reading the SOF marker.
     This is faster than decoding the entire image as it only reads the header.
-    
+
     Args:
         data: Raw JPEG byte data.
-        
+
     Returns:
         A tuple (width, height).
-        
+
     Raises:
         ValueError: If the data is not a valid JPEG or SOF marker is not found.
     """
@@ -103,10 +102,10 @@ def parse_jpeg_size(data: bytes):
 def parse_png_size(data: bytes):
     """
     Parses PNG binary data to extract width and height from the IHDR chunk.
-    
+
     Args:
         data: Raw PNG byte data (must be at least 24 bytes).
-        
+
     Returns:
         A tuple (width, height).
     """
@@ -122,17 +121,17 @@ def fast_get_hw(b64_str: str):
     """
     Quickly extracts image dimensions from a Base64 encoded data URI using PIL.
     Note: While 'fast' compared to full processing, it still decodes the header via PIL.
-    
+
     Args:
         b64_str: A data URI string (e.g., "data:image/jpeg;base64,...").
-        
+
     Returns:
         A tuple (width, height).
     """
     # Split the data URI to get only the base64 encoded part
     # Assumes format: "data:<mime>;base64,<encoded_data>"
     img_bytes = base64.b64decode(b64_str.split(",")[1])
-    
+
     # Open image using PIL to get dimensions
     with io.BytesIO(img_bytes) as f:
         with Image.open(f) as img:
@@ -141,39 +140,32 @@ def fast_get_hw(b64_str: str):
 
 def get_hw_from_local(path: str):
     """
-    Reads the first 64KB of a local image file to determine dimensions.
-    Supports PNG and JPEG formats.
-    
+    Rejects local image sources.
+
+    ``image_url.url`` comes straight from the client request body, so a local path
+    here is attacker controlled and must never reach ``open()``: it allowed
+    arbitrary file reads (first 64KB) and, through the differing exception text,
+    host file/directory enumeration. Only inline ``data:image`` base64 URIs are
+    accepted as image sources.
+
     Args:
-        path: File path or file URI (starting with "file://").
-        
-    Returns:
-        A tuple (width, height).
+        path: The rejected client supplied reference (kept for call-site clarity).
+
+    Raises:
+        ValueError: Always, with a generic message that does not reveal whether
+            the target exists, is a directory, or is an unreadable file.
     """
-    # Remove file:// protocol prefix if present
-    if path.startswith("file://"):
-        path = path[7:]
-
-    # Read only the first 64KB, which is sufficient for headers of most images
-    with open(path, "rb") as f:
-        data = f.read(65536)
-
-    # Check PNG signature
-    if data.startswith(b"\x89PNG"):
-        return parse_png_size(data)
-    
-    # Assume JPEG if not PNG
-    return parse_jpeg_size(data)
+    raise ValueError("Local image paths are not supported")
 
 
 def get_mul_token(img_url: str) -> float:
     """
     Calculates a token multiplier based on image dimensions.
     The formula divides the image into 32x32 patches and counts them.
-    
+
     Args:
         img_url: A local file path, file URI, or base64 data URI.
-        
+
     Returns:
         The calculated multiplier (float).
     """
@@ -183,10 +175,10 @@ def get_mul_token(img_url: str) -> float:
     else:
         # Handle local file paths
         h, w = get_hw_from_local(img_url)
-    
+
     # Calculate number of 32x32 patches needed to cover the image
     # Note: The original code had a bug: 'mul_token' was used before assignment.
     # It should likely be 'mul_token = ...' or returned directly.
     mul_token = math.ceil(h / 32) * math.ceil(w / 32)
-    
+
     return mul_token

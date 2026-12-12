@@ -59,45 +59,51 @@ def test_fast_get_hw_with_base64():
     assert (got_w, got_h) == (w, h)
 
 
-def test_get_hw_from_local_png_and_file_uri():
-    """Test get_hw_from_local for PNG files and file:// URI paths."""
+def test_get_hw_from_local_rejects_any_local_path():
+    """Local image sources are rejected outright (arbitrary file read hardening)."""
     w, h = 31, 65
     data = _create_image_bytes("PNG", size=(w, h))
-    # write to a temp file
     fd, path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     try:
         with open(path, "wb") as f:
             f.write(data)
 
-        got_w, got_h = image_utils.get_hw_from_local(path)
-        assert (got_w, got_h) == (w, h)
-
-        # file:// scheme
-        got_w2, got_h2 = image_utils.get_hw_from_local("file://" + path)
-        assert (got_w2, got_h2) == (w, h)
+        for target in (path, "file://" + path, "/etc/passwd", "../../etc/passwd"):
+            with pytest.raises(ValueError):
+                image_utils.get_hw_from_local(target)
     finally:
         os.remove(path)
 
 
+def test_local_path_error_does_not_leak_target_state():
+    """Rejections are indistinguishable: no file existence/type oracle."""
+    messages = set()
+    for target in ("/etc/passwd", "/no/such/file", "/tmp"):
+        with pytest.raises(ValueError) as exc_info:
+            image_utils.get_hw_from_local(target)
+        messages.add(str(exc_info.value))
+    assert len(messages) == 1
+
+
 def test_get_mul_token_for_base64_and_local():
-    """Test get_mul_token for both base64 and local image inputs."""
+    """get_mul_token accepts data URIs and rejects local paths."""
     w, h = 100, 100
     data = _create_image_bytes("JPEG", size=(w, h))
     # base64
     b64 = base64.b64encode(data).decode("ascii")
     uri = f"data:image/jpeg;base64,{b64}"
     mul = image_utils.get_mul_token(uri)
-    expected = ( (h + 31) // 32 ) * ( (w + 31) // 32 )
+    expected = ((h + 31) // 32) * ((w + 31) // 32)
     assert mul == expected
 
-    # local file
+    # local file is rejected
     fd, path = tempfile.mkstemp(suffix=".jpg")
     os.close(fd)
     try:
         with open(path, "wb") as f:
             f.write(data)
-        mul2 = image_utils.get_mul_token(path)
-        assert mul2 == expected
+        with pytest.raises(ValueError):
+            image_utils.get_mul_token(path)
     finally:
         os.remove(path)
