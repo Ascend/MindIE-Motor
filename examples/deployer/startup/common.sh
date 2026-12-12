@@ -435,7 +435,19 @@ set_a5_engine_env() {
     # cards locally, so do not feed it physical IDs from the Docker allocation.
     if [ -z "${MOTOR_A5_DOCKER_PHYSICAL_IDS:-}" ] && [ -n "${ASCEND_VISIBLE_DEVICES:-}" ] && \
         [ -z "${ASCEND_RT_VISIBLE_DEVICES:-}" ]; then
-        export ASCEND_RT_VISIBLE_DEVICES="$ASCEND_VISIBLE_DEVICES"
+        # Sorting assumes plugin IDs match CANN logical IDs. For a Pod mounting physical
+        # 4..7 as logical 0..3, set RT explicitly using the container's actual mapping.
+        local sorted_devices
+        sorted_devices=$(python3 -c 'import sys
+fields = [field.strip() for field in sys.argv[1].split(",") if field.strip()]
+if all(field.isascii() and field.isdecimal() for field in fields):
+    print(",".join(map(str, sorted({int(field) for field in fields}))), end="")
+else:
+    print("Warning: ASCEND_VISIBLE_DEVICES is not a numeric ID list; skipping RT assignment", file=sys.stderr)
+' "$ASCEND_VISIBLE_DEVICES") || return 1
+        if [ -n "$sorted_devices" ]; then
+            export ASCEND_RT_VISIBLE_DEVICES="$sorted_devices"
+        fi
     fi
 }
 

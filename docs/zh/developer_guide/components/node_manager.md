@@ -160,6 +160,7 @@ python3 -m sglang.launch_server <native SGLang args...>
 
 统一上下文和环境规则：
 
+- A5 启动脚本自动补齐 `ASCEND_RT_VISIBLE_DEVICES` 的前提是设备插件给出的物理卡号与容器内 CANN 逻辑卡号一致。脚本会对数字卡号去重并按数值升序导出。若 Pod 只挂载物理卡 `4,5,6,7`，而 CANN 将它们映射为 `0,1,2,3`，请按容器实际映射显式配置 `ASCEND_RT_VISIBLE_DEVICES`。排序本身无法完成编号转换。
 - 多 endpoint 模式下，按 `local_world_size` 为每个进程计算 `ASCEND_RT_VISIBLE_DEVICES`；设备编号超出末尾时循环分配。
 - 单容器端口、D2D peer、角色、DP rank 和 node rank 先写入 `LaunchContext`，再由对应 Backend 映射为原生参数。
 - 环境中存在 `POD_IP` 且未设置 `VLLM_HOST_IP` 时，自动设置 `VLLM_HOST_IP=POD_IP`。

@@ -34,7 +34,7 @@ esac
 set_cann_env
 
 if is_a5_hardware; then
-    set_a5_engine_env
+    set_a5_engine_env || exit 1
 fi
 
 apply_patches || exit 1
