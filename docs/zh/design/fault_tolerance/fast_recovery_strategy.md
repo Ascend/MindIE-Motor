@@ -90,7 +90,7 @@ Motor 按故障码分类，不依赖最高故障等级的单个值猜测原因�
 1. **暂停调度**：首个软件 UNHEALTHY 时摘除实例路由，保留在途连接与 HTTP 流，不提前中断请求。
 2. **实时校验**：下发前再确认实例 ACTIVE、全部目标 DP 仍 UNHEALTHY、没有严重硬件阻断；状态变化则放弃本轮。
 3. **广播恢复命令**：每轮生成新的 `request_id`，向实例所有 NodeManager 并发下发，NodeManager 再透传给本地引擎。
-4. **轮询结果**：默认每秒查询一次，单轮最多等 60 秒；HEALTHY 若携带轮次标识，必须属于本轮。
+4. **轮询结果**：默认每秒查询一次，单轮最多等 120 秒；HEALTHY 若携带轮次标识，必须属于本轮。
 5. **判定**：全部 DP HEALTHY 为成功；出现 DEAD、部分下发失败、失联、超时或全 DP 明确失败为失败。Token 重推与无故障码快恢仅在“全 DP 明确失败”时允许发起第二轮恢复并终止在途请求，其他失败不追加轮次。
 
 ## 失败回退
@@ -129,12 +129,12 @@ NodeManager 通过部署模板注入的 `ASCEND_ALLOCATED_DEVICES`（Pod 注解 
 | `enable_token_reinference` | `true` | Token 重推分支开关 |
 | `enable_no_fault_code_recovery` | `true` | 无故障码分支开关 |
 | `fault_collection_timeout_seconds` | 120 秒 | 软件故障收集窗口 |
-| `recovery_round_timeout_sec` | 60 秒 | 单轮等待全部 DP HEALTHY |
+| `recovery_round_timeout_sec` | 120 秒 | 单轮等待全部 DP HEALTHY |
 | `hbm_uce_clearance_timeout_sec` | 60 秒 | HBM 分支清码等待，引擎恢复失败也等待 |
 | `recovery_poll_interval_sec` | 1 秒 | 状态轮询间隔 |
 | `engine_relaunch_stability_sec` | 60 秒 | 重拉起后的稳定观察期 |
 
-整体保护预算默认 870 秒（故障收集 120 + 分支最坏 120 + max(实例组装、引擎重拉起) 600 + 30 秒余量），用于在恢复期间抑制健康探测自杀，不是单轮等待超时。
+整体保护预算默认 990 秒（故障收集 120 + 分支最坏 240 + max(实例组装、引擎重拉起) 600 + 30 秒余量），用于在恢复期间抑制健康探测自杀，不是单轮等待超时。
 
 ## 相关设计
 

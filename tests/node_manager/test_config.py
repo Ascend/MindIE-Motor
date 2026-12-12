@@ -1511,7 +1511,7 @@ def test_fast_recovery_budget_is_derived_from_two_attempts_and_reassembly():
         "motor_engine_prefill_config": {"engine_type": "vllm", "engine_config": {}},
     }
     config_data = NodeManagerConfig._load_node_manager_config_data(user_config)
-    assert config_data["fault_tolerance_config"]["fast_recovery_budget_sec"] == 870
+    assert config_data["fault_tolerance_config"]["fast_recovery_budget_sec"] == 990
     assert config_data["fault_tolerance_config"]["enable_fast_recovery_proxy"] is True
     user_config["motor_controller_config"]["fault_tolerance_config"]["enable_fast_recovery"] = False
     config_data = NodeManagerConfig._load_node_manager_config_data(user_config)
@@ -1541,7 +1541,7 @@ def test_fast_recovery_budget_accepts_null_optional_sections(controller):
 
 @pytest.mark.parametrize("instance", [None, {"instance_assemble_timeout": None}])
 def test_fast_recovery_budget_uses_default_for_null_assembly(instance):
-    assert _recovery_budget({"enable_fast_recovery": True, "recovery_round_timeout_sec": None}, instance) == 870
+    assert _recovery_budget({"enable_fast_recovery": True, "recovery_round_timeout_sec": None}, instance) == 990
 
 
 @pytest.mark.parametrize(
@@ -1571,9 +1571,9 @@ def test_native_fast_recovery_budget_rejects_invalid_policy_explicitly(value):
     "hbm,no_fault_code,token,clearance,expected",
     [
         (False, False, False, 60, 0),
-        (False, False, True, 60, 870),
-        (False, True, False, 60, 870),
-        (True, False, False, 120, 930),
+        (False, False, True, 60, 990),
+        (False, True, False, 60, 990),
+        (True, False, False, 120, 990),
     ],
 )
 def test_fast_recovery_budget_covers_only_enabled_policies(hbm, no_fault_code, token, clearance, expected):
@@ -1597,9 +1597,9 @@ def test_fast_recovery_budget_includes_relaunch_without_hbm(policy):
         "engine_relaunch_complete_timeout_sec": 1200,
         policy: True,
     }
-    assert _recovery_budget(ft) == 1470
+    assert _recovery_budget(ft) == 1590
     ft["enable_engine_relaunch"] = False
-    assert _recovery_budget(ft) == 870
+    assert _recovery_budget(ft) == 990
     ft[policy] = False
     assert _recovery_budget(ft) == 0
 

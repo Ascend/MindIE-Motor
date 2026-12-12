@@ -517,7 +517,7 @@ def test_deploy_config_derives_render_enable_from_root(tmp_path, render_config, 
 
 
 @pytest.mark.parametrize("as_json", [False, True])
-@pytest.mark.parametrize("timeout,expected", [(None, 870), (120, 870), (2000, 2000)])
+@pytest.mark.parametrize("timeout,expected", [(None, 990), (120, 990), (2000, 2000)])
 def test_fast_recovery_extends_native_timeout_without_overriding_resume(tmp_path, timeout, expected, as_json):
     native_ft = {"resume_requests_after_recovery": False}
     native_ft["engine_recovery_timeout_sec"] = timeout

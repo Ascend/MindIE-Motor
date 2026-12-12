@@ -359,7 +359,7 @@ motor_controller_config字段配置样例如下所示：
 | enable_token_reinference | bool | 默认 true。灵衢 0x00F1FEF5 / 0x08520003 + 软件 UNHEALTHY；复用无故障码快恢两轮及 relaunch 回退，不等待清码。 |
 | enable_no_fault_code_recovery | bool | 默认 true。未命中 HBM/灵衢码且无严重硬件阻断的 UNHEALTHY；先无 abort，全 DP 明确失败后才携带 abort 再试一次；失败回退 relaunch。 |
 | hbm_uce_clearance_timeout_sec | int | HBM 快恢之后独立等待所在节点全部设备 1801 清除的期限，默认 60 秒，引擎恢复失败也检查。 |
-| recovery_round_timeout_sec | int | 每轮等待全部 DP HEALTHY 的超时，默认 60 秒，范围 10–3600。第一轮超时不补发第二轮；无故障码/token 转 relaunch，HBM 按清码结果回退。 |
+| recovery_round_timeout_sec | int | 每轮等待全部 DP HEALTHY 的超时，默认 120 秒，范围 10–3600。第一轮超时不补发第二轮；无故障码/token 转 relaunch，HBM 按清码结果回退。 |
 | recovery_poll_interval_sec | float | 状态轮询间隔，默认 1 秒，范围 0.1–60。 |
 | engine_relaunch_stability_sec | int | 无故障码/token relaunch 后连续 NORMAL 的观察窗口，默认 60 秒，范围 1–3600；窗口内复发转重配置。 |
 | scale_p2d_d_instance_reinit_wait_timeout |int|ScaleP2D执行抢占前，等待D实例自恢复（重初始化）的最长时间，单位：秒，默认值：60。<br>等待期间若D实例恢复为initial/active，则不再执行ScaleP2D；超时后若D实例仍处于inactive等可抢占状态，则继续后续P实例选择流程。|

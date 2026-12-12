@@ -114,14 +114,14 @@ KV cache 通过虚拟地址访问 HBM。UCE 发生后，引擎停止设备、查
 | `enable_hbm_uce_recovery` | `true` | HBM 分支开关 |
 | `hbm_uce_clearance_timeout_sec` | 60 秒 | 快恢结束后独立等待 1801 清除，引擎恢复失败也等待 |
 | `fault_collection_timeout_seconds` | 120 秒 | 软件故障收集窗口，状态到齐立即选择策略 |
-| `recovery_round_timeout_sec` | 每轮 60 秒 | 单轮等待全部 DP HEALTHY，清码单独计时 |
+| `recovery_round_timeout_sec` | 每轮 120 秒 | 单轮等待全部 DP HEALTHY，清码单独计时 |
 | `recovery_poll_interval_sec` | 1 秒 | 状态轮询间隔 |
 
 FaultManager 从首个 UNHEALTHY 或 DEAD 上报开始统一计时，后续上报不重置窗口。全部活动 DP 为 UNHEALTHY 时选择快恢；存在 DEAD 且其余活动 DP 全部 UNHEALTHY 时选择 DP 缩容（需开启）；120 秒内收不齐则回退重配置。快恢下发前只做一次实时校验，不再额外等待。
 
-HBM 终止在途请求并执行单轮恢复，最多等 60 秒；其后单独等清码，默认 60 秒。失败且清码成功才转引擎重拉起（需开启 `enable_engine_relaunch`），清码失败或重拉起失败则重配置。
+HBM 终止在途请求并执行单轮恢复，最多等 120 秒；其后单独等清码，默认 60 秒。失败且清码成功才转引擎重拉起（需开启 `enable_engine_relaunch`），清码失败或重拉起失败则重配置。
 
-Motor 按“收集窗口 + 启用分支最坏耗时 + max(实例组装、relaunch) + 30 秒余量”计算整体保护窗口，默认 870 秒。该窗口用于抑制恢复期间的健康探测自杀，不是单轮等待 HEALTHY 的超时，也不保证请求连接一定存活到窗口结束；部署时引擎的 `engine_recovery_timeout_sec` 会被提高到不低于该预算。
+Motor 按“收集窗口 + 启用分支最坏耗时 + max(实例组装、relaunch) + 30 秒余量”计算整体保护窗口，默认 990 秒。该窗口用于抑制恢复期间的健康探测自杀，不是单轮等待 HEALTHY 的超时，也不保证请求连接一定存活到窗口结束；部署时引擎的 `engine_recovery_timeout_sec` 会被提高到不低于该预算。
 
 ## 可观测性与验收
 

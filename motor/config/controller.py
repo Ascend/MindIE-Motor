@@ -147,7 +147,7 @@ class FaultToleranceConfig:
     # Compatibility field: fast recovery always preserves streams; configure continuation on the engine.
     resume_requests_after_recovery: bool = False
     #: Per-round engine recovery budget; no-fault-code and token_reinference policies permit a second abort round.
-    recovery_round_timeout_sec: int = 60
+    recovery_round_timeout_sec: int = 120
     hbm_uce_clearance_timeout_sec: int = 60  # Independent clearance stage, including after a failed recovery round
     #: Polling interval for recovery-round completion.
     recovery_poll_interval_sec: float = 1.0

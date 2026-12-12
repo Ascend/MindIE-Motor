@@ -197,7 +197,7 @@ scale_p2d()：选择一个 P 实例，释放其占用的节点资源
 
 无故障码快恢在当前协议里是“无专用快恢码、无严重硬件阻断的 UNHEALTHY”分类，不能仅凭这一状态证明异常一定是内存耗尽；该策略不限定具体软件异常原因。第二轮仍只接受所有 DP 对同一 request_id 明确报告 `ft_state=failed`，超时不代表上一轮 collective 已结束。
 
-每轮引擎恢复使用 `recovery_round_timeout_sec=60` 秒；HBM 独立清码阶段使用 `hbm_uce_clearance_timeout_sec=60` 秒，成功或失败均进入该阶段。HBM 清码成功后的 relaunch 复用已有引擎重拉策略；关闭 `enable_engine_relaunch` 时转重配置。默认整体保护预算仍为 870 秒，按启用分支的最坏耗时计算：收集 + max(无故障码快恢两轮、HBM 一轮+清码、灵衢两轮) + max(组装、relaunch) + 30 秒余量。
+每轮引擎恢复使用 `recovery_round_timeout_sec=120` 秒；HBM 独立清码阶段使用 `hbm_uce_clearance_timeout_sec=60` 秒，成功或失败均进入该阶段。HBM 清码成功后的 relaunch 复用已有引擎重拉策略；关闭 `enable_engine_relaunch` 时转重配置。默认整体保护预算为 990 秒，按启用分支的最坏耗时计算：收集 + max(无故障码快恢两轮、HBM 一轮+清码、灵衢两轮) + max(组装、relaunch) + 30 秒余量。
 
 无故障码快恢和 token 重推共用最多两轮恢复与引擎重拉起回退，保留独立入口和开关。
 关闭 `enable_engine_relaunch` 则失败直接重配置。relaunch 失败、加载期间或稳定观察期内再次软件报错
