@@ -32,6 +32,13 @@ MemCache 由集中式的 `MetaService`（管理全局元数据）和运行在各
 
 已完成基础 P/D 分离服务部署且运行正常（`memcache_hybrid` 已预装在 MindIE Motor 镜像中，无需额外安装）。
 
+若部署使用大页，在每个提供 DRAM 池的节点上按实际页大小核对容量：
+
+- **A2/A5（Linux HugeTLB）**：运行 `ls /sys/kernel/mm/hugepages` 查看支持的页大小。以 2 MiB 为例，在 `/sys/kernel/mm/hugepages/hugepages-2048kB/` 下读取 `nr_hugepages` 和 `free_hugepages`，分别核对总页数和空闲页数。空闲容量等于空闲页数乘以单页大小。
+- **A3（使用内存语义 HDK 时）**：运行 `ls /proc/ka/rsv_mem/` 查看驱动提供的页大小。以 1 GiB 为例，读取 `/proc/ka/rsv_mem/1GB_gran/allocated`，核对各 NUMA 节点及整机的实际分配块数和已用块数。
+
+调整预留容量的步骤见 [MemFabric 大页配置](https://memfabric-hybrid.readthedocs.io/zh-cn/latest/wiki/user_guide/memory_transport/大页配置/)。
+
 ### 使用样例
 
 在 P/D 分离服务部署基础上，先完成步骤 1～3，启用基础 DRAM 池化；根据需要完成步骤 4～6 的可选配置，最后按步骤 7 部署服务。

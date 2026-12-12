@@ -103,7 +103,7 @@ Host RoCE 场景使用 `device_rdma`。协议由用户配置，启动脚本不�
       ock.mmc.local_service.protocol = device_rdma
       ```
 
-  3. inprocess 模板里每个 worker 的 DRAM 从 `0GB` 改成现场池大小，当前以 `100GB` 为例。
+  3. 在 `mmc-local-inprocess.conf` 中保留 `ock.mmc.local_service.dram.size = 0GB`。启动脚本会将这个默认值替换为 `env.json` 中配置的每个 worker 的 DRAM 容量，见下文“修改 env.json 和 user_config.json”。
 
       >[!NOTE] 说明
       > `user_config.json` 里的 `kv_cache_store_config.port` 是池化服务的端口。memcache conf 里的 meta 服务端口要写成同一个数。只改其中一个时，引擎找不到池化服务。
@@ -238,16 +238,18 @@ Host RoCE 场景使用 `device_rdma`。协议由用户配置，启动脚本不�
 
 ### 修改 env.json 和 user_config.json
 
-现场目录是 `model_configs/vllm/dsv4_roce_pd/`。
+编辑本次传给 `deploy.py --config_dir` 的配置目录中的两个文件。
 
-  1. 打开 `env.json`，在公共项写入 `MMC_A5_INPROCESS_DRAM_SIZE=100GB`。
+  1. 打开 `env.json`，在 `motor_common_env` 中写入 `"MMC_A5_INPROCESS_DRAM_SIZE": "100GB"`，容量按现场池大小填写。
 
-  2. 只在 Prefill 写入下面三项，并保存。Decode 不配置这三项。
+  2. 将下面三项合并到 `motor_engine_prefill_env`：
 
-      ```text
-      MF_HYBM_RDMA_USE_HCOMM=1
-      MF_HYBM_RDMA_SWAP_SPACE_SIZE=2048
-      MF_HYBM_RDMA_FORCE_UNREGISTERED=1
+      ```json
+      {
+        "MF_HYBM_RDMA_USE_HCOMM": "1",
+        "MF_HYBM_RDMA_SWAP_SPACE_SIZE": "2048",
+        "MF_HYBM_RDMA_FORCE_UNREGISTERED": "1"
+      }
       ```
 
   3. 打开 `user_config.json`，按角色改 KV connector 和 hixlep 路径。
