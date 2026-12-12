@@ -104,7 +104,7 @@ KV cache 通过虚拟地址访问 HBM。UCE 发生后，引擎停止设备、查
 | 集群策略 | 恢复窗口内集群不会抢先驱逐业务 Pod | 先核对故障调度策略，不能靠隐藏故障码规避驱逐 |
 | 请求语义 | Motor 保留在途连接，是否终止或续推由引擎决定 | HBM 单轮 abort 会终止请求，不能承诺无损续推 |
 
-部署启用 FT 与快恢时，建议使用 `fault-scheduling: external-force-pod-failed` 协调集群与 Motor 的恢复顺序；测试中人为调整故障频次策略不属于生产能力前提。恢复期间 Motor 只暂停新调度，保留实例成员、工作量和 HTTP 流；是否续推由引擎的 `request_failure_policy="recompute"` 配置决定，检测到 HBM 污染时仍会终止在途请求。
+部署启用 FT 与快恢时，建议使用 `fault-scheduling: external-force-pod-failed` 协调集群与 Motor 的恢复顺序；测试中人为调整故障频次策略不属于生产能力前提。恢复期间 Motor 只暂停新调度，保留实例成员、工作量和 HTTP 流；HBM 分支的恢复命令携带 `abort=true`，检测到 HBM 污染时直接终止在途请求，不承诺续推。
 
 ## 超时与恢复边界
 

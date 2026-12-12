@@ -4,7 +4,7 @@
 
 Token 重推的核心不是保存 KV cache，而是保存请求的 token 序列。故障发生时，引擎把在途请求从运行队列抢占回等待队列，释放 KV block、计算进度和在途输出等派生状态，只保留请求对象中的输入 token 与已确认输出 token；设备与通信恢复后，调度器以这些 token 重新 prefill，重建 KV cache，并从原上下文的最后一个 token 继续采样。整个过程中引擎进程、请求对象和 HTTP 连接均保持存活，客户端无需重新提交请求，也不会收到重复 token。
 
-Token 重推与 [HBM UCE 快恢](hbm_uce_recover.md)共用故障感知、恢复编排和跨 DP 投票机制。Token 重推通过 `request_failure_policy="recompute"` 保留并重算在途请求；HBM UCE 快恢因 KV 污染终止在途请求，清理故障数据后恢复服务。策略选择与失败回退见[引擎快恢执行策略](fast_recovery_strategy.md)。
+Token 重推与 [HBM UCE 快恢](hbm_uce_recover.md)共用故障感知、恢复编排和跨 DP 投票机制。Token 重推由 Motor 首轮省略 `abort` 的恢复命令触发引擎保留并重算在途请求；HBM UCE 快恢因 KV 污染在恢复命令中携带 `abort=true`，终止在途请求，清理故障数据后恢复服务。策略选择与失败回退见[引擎快恢执行策略](fast_recovery_strategy.md)。
 
 ## 模块说明
 
@@ -85,7 +85,7 @@ busy_loop 恢复
 
 推理循环由 `fault_tolerant_wrapper` 包裹 `EngineCoreProc.busy_loop`。Ascend Worker 的设备调用由 `fault_barrier_wrapper` 保护，首次异常时把 Worker 置为 faulted 并丢弃固定设备张量的异常栈帧，随后异常继续抛到 busy loop。wrapper 捕获异常并调用 `EngineCoreSentinel.on_fault()`；`on_fault()` 首先清除 `resumed` 事件，使 busy loop 停在恢复等待点，最长等待 `engine_recovery_timeout_sec`。
 
-随后按 `request_failure_policy` 处理在途请求。启用 `recompute` 时，Scheduler 对 `running` 队列中的每个请求调用 `_preempt_request()`：
+随后引擎抢占并保留在途请求，Scheduler 对 `running` 队列中的每个请求调用 `_preempt_request()`：
 
 - 释放请求持有的 KV block 与 encoder cache。
 - 请求状态置为 `PREEMPTED`，`num_computed_tokens` 置 0，清空 `spec_token_ids`。
@@ -96,7 +96,7 @@ busy_loop 恢复
 
 抢占之前，`_clear_contaminated_blocks()` 会按请求在故障步骤中可能写入的 token 区间（`num_computed_tokens - num_in_flight_tokens` 到 `num_computed_tokens - 1`）反查 KV block，并从前缀缓存中驱逐。恢复后重算不会命中未写完或被故障污染的 block，更早的完整前缀仍可按正常规则复用。
 
-作为对比，`fail` 策略（默认）会在故障时直接 `finish_requests(None, FINISHED_ABORTED)` 并向客户端发送 abort 输出，不保留请求；Token 重推必须使用 `recompute`。
+需要终止请求的分支（例如 HBM UCE）由 Motor 在恢复命令中携带 `abort=true`；引擎在 `retry()` 时调用 `finish_requests(None, FINISHED_ABORTED)` 并向客户端发送 abort 输出，不保留请求。
 
 请求对象本身不会被销毁，故障时刻只重置由计算产生的派生状态：
 
@@ -172,33 +172,42 @@ Token 重推不主动清空前缀缓存。只有 Worker 明确要求清理（例
 | 条件 | 要求 |
 |------|------|
 | Motor 开关 | 开启 `enable_fault_tolerance`、`enable_fast_recovery`，以及对应的 `enable_token_reinference` 或 `enable_no_fault_code_recovery` |
-| vLLM 引擎配置 | 在对应角色的 `engine_config` 中设置 `enable_fault_tolerance=true` 和 `fault_tolerance_config.request_failure_policy="recompute"`，完整层级见下例 |
+| vLLM 引擎配置 | 在 Prefill 与 Decode 的 `engine_config` 中设置 `enable_fault_tolerance=true`，并配置 `cpu_distributed_timeout_seconds` 与 `additional-config.npu_op_timeout_seconds`，完整层级见下例 |
 | 执行状态 | 全部活动 DP 为 UNHEALTHY，引擎进程与控制通道可用，且无 L4 及以上硬件故障 |
 | 通信环境 | 底层链路及后端通信具备恢复条件 |
 | 连接超时 | 客户端、代理及 Coordinator 的超时覆盖故障检测与恢复窗口 |
 | 集群调度 | 恢复期间保持业务 Pod 存活，可通过 `fault-scheduling: external-force-pod-failed` 协调恢复顺序 |
 
-在 `user_config.json` 中，将以下配置合并到 Decode 的现有引擎配置中；Prefill 需要请求重推时，在 `motor_engine_prefill_config.engine_config` 下使用相同配置。
+在 `user_config.json` 中，将以下配置合并到 Prefill 与 Decode 的现有引擎配置中。Token 重推只作用于 Decode 的灵衢网络故障，但 Prefill 也必须开启引擎 FT，否则 Prefill 侧发生 HBM UCE 时无法原地快恢。
 
 ```json
 {
+  "motor_engine_prefill_config": {
+    "engine_type": "vllm",
+    "engine_config": {
+      "enable_fault_tolerance": true,
+      "cpu_distributed_timeout_seconds": 30,
+      "additional-config": {
+        "npu_op_timeout_seconds": 30
+      }
+    }
+  },
   "motor_engine_decode_config": {
     "engine_type": "vllm",
     "engine_config": {
       "enable_fault_tolerance": true,
-      "fault_tolerance_config": {
-        "request_failure_policy": "recompute"
+      "cpu_distributed_timeout_seconds": 30,
+      "additional-config": {
+        "npu_op_timeout_seconds": 30
       }
     }
   }
 }
 ```
 
-`engine_config` 映射 vLLM 原生启动参数，上例对应 `--enable-fault-tolerance --fault-tolerance-config '{"request_failure_policy":"recompute"}'`。这里的 `fault_tolerance_config` 属于 vLLM；Controller 的同名配置段控制 Motor 恢复策略，NodeManager 的同名配置段控制引擎状态轮询，两者均不接受请求重算策略配置。配置命名空间见[配置参考](../../user_guide/configuration/config_reference.md)。
+`engine_config` 映射 vLLM 原生启动参数，上例对应 `--enable-fault-tolerance --cpu-distributed-timeout-seconds 30 --additional-config '{"npu_op_timeout_seconds":30}'`。续推行为由 Motor 下发的恢复命令控制：首轮 `retry` 省略 `abort`，引擎保留并重算在途请求。Controller 的同名 `fault_tolerance_config` 控制 Motor 恢复策略，NodeManager 的同名配置段控制引擎状态轮询。配置命名空间见[配置参考](../../user_guide/configuration/config_reference.md)。
 
-`request_failure_policy` 默认值为 `fail`。使用默认值时，引擎在故障时刻直接 abort 在途请求，快恢只能恢复服务，不能续推；Token 重推必须显式配置 `recompute`。
-
-Motor 在部署时会把引擎的 `engine_recovery_timeout_sec` 提升到不低于整体保护预算（默认 870 秒），保证故障收集与两轮恢复期间 busy loop 不会提前退出。预算构成见[引擎快恢执行策略](fast_recovery_strategy.md)。
+Motor 在部署时会把引擎的 `fault_tolerance_config.engine_recovery_timeout_sec` 自动提升到不低于整体保护预算（默认 870 秒），保证故障收集与两轮恢复期间 busy loop 不会提前退出；当前配套引擎不支持 `request_failure_policy`，请勿配置。预算构成见[引擎快恢执行策略](fast_recovery_strategy.md)。
 
 Controller 根据灵衢故障码 `0x00F1FEF5` / `0x08520003` 选择 Token 重推策略。Ascend 950PR&950DT系列产品自验环境中，DevicePlugin 无法感知灵衢故障码，因此根据引擎 UNHEALTHY 进入 `GenericFastRecoveryStrategy`，使用相同的请求恢复机制完成重推。
 
@@ -206,7 +215,7 @@ Controller 根据灵衢故障码 `0x00F1FEF5` / `0x08520003` 选择 Token 重推
 
 ## 恢复轮次与失败处理
 
-第一轮恢复命令省略 `abort`，引擎按 `recompute` 策略恢复在途请求。只有全部 DP 对同一 `request_id` 明确报告 `ft_state=failed`，才发起第二轮恢复并设置 `abort=true`。第二轮先终止全部在途请求并向客户端返回 abort 输出，再执行设备与通信恢复，以恢复服务为目标。
+第一轮恢复命令省略 `abort`，引擎保留并重算在途请求。只有全部 DP 对同一 `request_id` 明确报告 `ft_state=failed`，才发起第二轮恢复并设置 `abort=true`。第二轮先终止全部在途请求并向客户端返回 abort 输出，再执行设备与通信恢复，以恢复服务为目标。
 
 出现 DEAD、下发失败、失联或超时时，直接按配置转入引擎重拉起或实例重配置。执行期间若新增 L4 及以上硬件故障，框架在下发命令前及本轮结束时重新校验故障状态，判定快恢失败并转实例重配置。
 
@@ -235,7 +244,7 @@ Token 重推与无故障码快恢以全部 DP HEALTHY 为引擎恢复成功条�
 - vLLM `vllm/v1/core/sched/scheduler.py`：`_preempt_request()`、`update_from_output()`、`finish_requests()`。
 - vLLM `vllm/v1/request.py`：输入与已确认输出 token 的存储、在途输出计数。
 - vLLM `vllm/v1/worker/sentinel/gpu_worker_sentinel.py`：Worker 侧 `retry()`、`_clean_worker_state()` 与 DP/TP 通信组重建。
-- vLLM `vllm/config/fault_tolerance.py`：`request_failure_policy` 配置。
+- vLLM `vllm/config/fault_tolerance.py`：`engine_recovery_timeout_sec` 配置（由 Motor 自动注入）。
 - vLLM-Ascend `vllm_ascend/worker/sentinel/npu_worker_sentinel.py`：Ascend 设备停止/重启、进程组重建与恢复隔离。
 - vLLM-Ascend `vllm_ascend/patch/platform/patch_engine_core_sentinel.py`：KV 传输收尾、deferred free fence 释放与前缀缓存清理条件。
 
