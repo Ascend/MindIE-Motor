@@ -1021,12 +1021,13 @@ Prefill 和 Decode 分别生成能力快照、独立通过 FtGate，不要求两
 `fault_tolerance_config.enable_fault_tolerance` 只是 NodeManager 引擎状态轮询开关，检测到
 `engine_config.enable_fault_tolerance=true` 时会自动开启，无需用户重复配置。
 
-Token 重推使用 vLLM 原生请求恢复策略：在
-`motor_engine_prefill_config.engine_config.fault_tolerance_config` 或
-`motor_engine_decode_config.engine_config.fault_tolerance_config` 中设置
-`"request_failure_policy": "recompute"`，并在对应 `engine_config` 中开启
-`enable_fault_tolerance`。该参数不属于 Controller 的 `fault_tolerance_config`，也不属于
-NodeManager 的故障轮询配置。完整示例见[Token 重推快恢设计](../../design/fault_tolerance/token_reinference.md)。
+Token 重推由 Motor 的首轮恢复命令控制：在
+`motor_engine_prefill_config.engine_config` 和
+`motor_engine_decode_config.engine_config` 中开启
+`enable_fault_tolerance`，并配置 `cpu_distributed_timeout_seconds` 与
+`additional-config.npu_op_timeout_seconds`；首轮 `retry` 省略 `abort`，引擎保留并重算在途请求。
+引擎 `fault_tolerance_config.engine_recovery_timeout_sec` 由 Motor 按快恢预算自动注入，无需手工配置；
+当前配套引擎不支持 `request_failure_policy`，请勿配置。完整示例见[引擎快恢用户指南](../features/fault_tolerance/fast_recovery.md)。
 
 ```json
 "motor_engine_prefill_config": {
@@ -1041,6 +1042,7 @@ NodeManager 的故障轮询配置。完整示例见[Token 重推快恢设计](..
     "data_parallel_rpc_port": 9000,
     "enable_expert_parallel": false,
     "enforce-eager": false,
+    "enable_fault_tolerance": true,
     "max_model_len": 2048,
     "kv_transfer_config": {
       "kv_connector": "MooncakeConnectorV1",
@@ -1092,7 +1094,7 @@ NodeManager 的故障轮询配置。完整示例见[Token 重推快恢设计](..
     "single_container_config": {...
     },
     "fault_tolerance_config": {
-      "enable_fault_tolerance": false,
+      "enable_fault_tolerance": true,
       "poll_interval_sec": 1.0,
       "poll_timeout_sec": 5.0,
       "max_poll_failures": 3
@@ -1124,6 +1126,7 @@ NodeManager 的故障轮询配置。完整示例见[Token 重推快恢设计](..
     "data_parallel_rpc_port": 9000,
     "enable_expert_parallel": false,
     "enforce-eager": false,
+    "enable_fault_tolerance": true,
     "max_model_len": 2048,
     "kv_transfer_config": {
       "kv_connector": "MooncakeConnectorV1",
@@ -1175,7 +1178,7 @@ NodeManager 的故障轮询配置。完整示例见[Token 重推快恢设计](..
     "single_container_config": {...
     },
     "fault_tolerance_config": {
-      "enable_fault_tolerance": false,
+      "enable_fault_tolerance": true,
       "poll_interval_sec": 1.0,
       "poll_timeout_sec": 5.0,
       "max_poll_failures": 3
