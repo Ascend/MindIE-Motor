@@ -83,10 +83,10 @@ def _batch_processor(client: AsyncMock, prompt_token_id: int, choice_index_offse
         pytest.param(RenderRequestError("Streaming Derender", 422), 422, id="request"),
         pytest.param(RenderUnsupportedError("unsupported"), 501, id="unsupported"),
         pytest.param(RenderUnavailableError("unavailable"), 502, id="unavailable"),
-        pytest.param(RenderTimeoutError("timeout"), 504, id="timeout"),
+        pytest.param(RenderTimeoutError("timeout", timeout_type="ReadTimeout"), 504, id="timeout"),
     ],
 )
-async def test_streaming_derender_maps_render_errors_to_http_errors(error, status_code):
+async def test_streaming_derender_maps_render_errors_to_http_errors(error, status_code, caplog):
     client = AsyncMock()
     client.derender_stream_chunk.side_effect = error
 
@@ -94,7 +94,9 @@ async def test_streaming_derender_maps_render_errors_to_http_errors(error, statu
         await _processor(client).process(b'data: {"choices":[{"index":0,"token_ids":[30]}]}\n\n')
 
     assert exc_info.value.status_code == status_code
-    client.derender_stream_chunk.assert_awaited_once()
+    assert client.derender_stream_chunk.await_args.kwargs["request_id"] == "request-1"
+    if status_code == 504:
+        assert "request_id=request-1 timeout_type=ReadTimeout" in caplog.text
 
 
 async def test_streaming_derender_maps_invalid_generate_chunk_to_bad_gateway():
@@ -187,7 +189,7 @@ async def test_merge_derender_streams_derenders_concurrently_and_preserves_choic
     started = 0
     both_started = asyncio.Event()
 
-    async def derender_concurrently(_api, _payload):
+    async def derender_concurrently(_api, _payload, *, request_id):
         nonlocal started
         started += 1
         if started == 2:

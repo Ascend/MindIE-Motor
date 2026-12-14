@@ -93,7 +93,7 @@
 | 2026-10-14 | observability | CCAE Reporter 非法日志级别静默回退 | [ccae-invalid-log-level.md](observability/ccae-invalid-log-level.md) | CCAE Reporter, CCAE_REPORTER_LOG_LEVEL, warning, identity, rotation |
 | 2026-11-24 | common | Resource message test used a field removed on master | [resource-message-merge-contract.md](common/resource-message-merge-contract.md) | resources, RegisterMsg, ranktable, pre-merge, schema drift |
 | 2026-09-17 | deployer | 容器快照部署进度条停在 90% | [snapshot-progress-wait2start.md](deployer/snapshot-progress-wait2start.md) | deployer, container snapshot, progress, WAIT2START, 90% |
-| 2026-09-18 | coordinator | Render HTTP 错误只留下状态码，400 原因不可见 | [render-http-error-body-dropped.md](coordinator/render-http-error-body-dropped.md) | render, HTTP 400, sidecar body, VLLMRenderClient, reason |
+| 2026-09-18 | coordinator | Render HTTP 诊断丢失响应错误原因或超时阶段 | [render-http-error-body-dropped.md](coordinator/render-http-error-body-dropped.md) | render, HTTP 400, VLLMRenderClient, HTTPX, PoolTimeout |
 | 2026-09-19 | coordinator | DP 统计遗漏非零 worker、相同窗口及退出尾部计数 | [dp-stats-worker-window-loss.md](coordinator/dp-stats-worker-window-loss.md) | dp_stats, worker-local Counter, repeated window, graceful disconnect |
 | 2026-09-20 | deployer | 引擎补丁入口跳过及 CPU 事件跨 TP 分片误报 | [pr1008-review-fixes.md](deployer/pr1008-review-fixes.md) | apply_patches, AscendStore, TP sharding, BlockStored, CPU grain |
 | 2026-09-21 | node_manager | 关闭 vLLM 启动加速仍覆盖原生引擎配置 | [disabled-startup-acceleration-overrides.md](node_manager/disabled-startup-acceleration-overrides.md) | NodeManager, vLLM startup acceleration, disabled feature, engine override |

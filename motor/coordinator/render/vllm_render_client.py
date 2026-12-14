@@ -46,6 +46,10 @@ class RenderUnavailableError(RenderClientError):
 class RenderTimeoutError(RenderUnavailableError):
     """Render endpoint exceeded its configured request timeout."""
 
+    def __init__(self, message: str, *, timeout_type: str | None = None) -> None:
+        super().__init__(message)
+        self.timeout_type = timeout_type
+
 
 class RenderUnsupportedError(RenderClientError):
     """Render cannot process the request API or payload."""
@@ -89,11 +93,17 @@ class VLLMRenderClient:
             self._open_circuit()
             return False
 
-    async def render(self, api: str, request_data: dict[str, Any]) -> list[TokenizedRequest]:
+    async def render(
+        self,
+        api: str,
+        request_data: dict[str, Any],
+        *,
+        request_id: str | None = None,
+    ) -> list[TokenizedRequest]:
         spec = get_render_api_spec(api)
         if spec is None:
             raise RenderUnsupportedError(f"unsupported Render API: {api}")
-        payload = await self._post_json(spec.render_path, request_data, "Render")
+        payload = await self._post_json(spec.render_path, request_data, "Render", request_id=request_id)
 
         render_items = payload if isinstance(payload, list) else [payload]
         if not render_items:
@@ -119,11 +129,13 @@ class VLLMRenderClient:
             raise RenderInvalidResponseError("Render response contains invalid GenerateRequest items") from e
         return results
 
-    async def derender(self, api: str, request_data: dict[str, Any]) -> dict[str, Any]:
+    async def derender(
+        self, api: str, request_data: dict[str, Any], *, request_id: str | None = None
+    ) -> dict[str, Any]:
         spec = get_render_api_spec(api)
         if spec is None or not spec.supports_derender:
             raise RenderUnsupportedError(f"unsupported Derender API: {api}")
-        payload = await self._post_json(spec.derender_path, request_data, "Derender")
+        payload = await self._post_json(spec.derender_path, request_data, "Derender", request_id=request_id)
         if not isinstance(payload, dict) or not isinstance(payload.get("choices"), list):
             self._open_circuit()
             raise RenderInvalidResponseError("Derender response contains invalid choices")
@@ -133,6 +145,8 @@ class VLLMRenderClient:
         self,
         api: str,
         request_data: dict[str, Any],
+        *,
+        request_id: str | None = None,
     ) -> DerenderedStreamChunk:
         """Derender one in-flight Generate stream chunk and return its next state."""
         spec = get_render_api_spec(api)
@@ -144,6 +158,7 @@ class VLLMRenderClient:
                 request_data,
                 "Streaming Derender",
                 update_circuit=False,
+                request_id=request_id,
             )
         except RenderUnavailableError:
             self._open_circuit()
@@ -162,10 +177,12 @@ class VLLMRenderClient:
         path: str,
         request_data: dict[str, Any],
         operation: str,
+        *,
+        request_id: str | None = None,
     ) -> Any:
         circuit_probe = self._enter_circuit(operation)
         try:
-            return await self._post_json_unchecked(path, request_data, operation)
+            return await self._post_json_unchecked(path, request_data, operation, request_id=request_id)
         finally:
             if circuit_probe:
                 self._circuit_probe_in_flight = False
@@ -177,13 +194,24 @@ class VLLMRenderClient:
         operation: str,
         *,
         update_circuit: bool = True,
+        request_id: str | None = None,
     ) -> Any:
+        headers = None
+        # A caller-supplied ID may be usable in application logs but invalid in HTTP headers.
+        if (
+            isinstance(request_id, str)
+            and request_id
+            and request_id.isascii()
+            and request_id.isprintable()
+            and " " not in request_id
+        ):
+            headers = {"X-Request-Id": request_id}
         try:
-            response = await self._client.post(path, json=request_data, timeout=self._timeout)
+            response = await self._client.post(path, json=request_data, timeout=self._timeout, headers=headers)
         except httpx.TimeoutException as e:
             if update_circuit:
                 self._open_circuit()
-            raise RenderTimeoutError(f"{operation} request timed out") from e
+            raise RenderTimeoutError(f"{operation} request timed out", timeout_type=type(e).__name__) from e
         except httpx.RequestError as e:
             if update_circuit:
                 self._open_circuit()

@@ -93,6 +93,11 @@ locally tokenized requests remain on the native path. Streaming Derender require
 Context-budget checks reuse Render IDs. KV affinity/Conductor still load the local tokenizer eagerly; other modes
 load it only after Render fallback.
 
+Render tokenization forwards valid printable ASCII request IDs in `X-Request-Id` without changing the JSON payload.
+The fallback warning includes the HTTPX timeout class in `timeout_type`. Transport timeouts retain their existing
+exception message, circuit-breaker behavior and Derender status mapping. Correlation with sidecar logs depends on the
+receiving side recording this header.
+
 With `token_obfuscation_config.enable=true`, each Worker initializes one `ai-asset-obfuscate` data permutation.
 Render token IDs remain the semantic IDs used by Derender, while `engine_prompt_token_ids` are the physical IDs sent
 to vLLM and KV Conductor. GenerateResponse token IDs are deobfuscated immediately before Derender. The protected path

@@ -75,6 +75,7 @@ async def test_render_maps_openai_path_and_normalizes_response(api, expected_pat
     request_data = {**request_data, "model": "sql@v1", "cache_salt": "session"}
 
     async def handler(request):
+        assert request.headers["x-request-id"] == "req-123"
         assert request.url.path == expected_path
         assert json.loads(request.content) == request_data
         return httpx.Response(
@@ -90,7 +91,7 @@ async def test_render_maps_openai_path_and_normalizes_response(api, expected_pat
         )
 
     async with _client(handler) as client:
-        result = await client.render(api, request_data)
+        result = await client.render(api, request_data, request_id="req-123")
     assert (result[0].prompt_token_ids, result[0].tokenizer_source) == (
         [10, 20],
         TokenizerSource.RENDER,
@@ -137,16 +138,32 @@ async def test_health_reports_response_and_transport_state():
     assert calls == 1
 
 
-async def test_render_converts_timeout_without_retrying():
+@pytest.mark.parametrize(
+    ("timeout_cls", "request_id", "expected_header"),
+    [
+        (httpx.PoolTimeout, "motor-request-123", "motor-request-123"),
+        (httpx.ConnectTimeout, "bad\nheader", None),
+        (httpx.WriteTimeout, "非 ASCII", None),
+        (httpx.ReadTimeout, "internal space", None),
+        (httpx.TimeoutException, 123, None),
+    ],
+)
+async def test_render_converts_timeout_without_retrying(timeout_cls, request_id, expected_header):
     calls = 0
 
     async def handler(request):
         nonlocal calls
         calls += 1
-        raise httpx.ReadTimeout("timeout", request=request)
+        assert request.headers.get("x-request-id") == expected_header
+        assert json.loads(request.content) == RENDER_ARGS[1]
+        raise timeout_cls("transport detail", request=request)
 
     async with _client(handler) as client:
-        with pytest.raises(RenderTimeoutError, match="Render"):
+        with pytest.raises(RenderTimeoutError, match="^Render request timed out$") as error:
+            await client.render(*RENDER_ARGS, request_id=request_id)
+        assert error.value.timeout_type == timeout_cls.__name__
+        assert isinstance(error.value.__cause__, timeout_cls)
+        with pytest.raises(RenderUnavailableError, match="circuit is open"):
             await client.render(*RENDER_ARGS)
     assert calls == 1
 
@@ -289,12 +306,13 @@ async def test_derender_maps_openai_path_and_returns_response(api, expected_path
     request_data = {"model": "test-model", "prompt_tokens": 2, **request_data}
 
     async def handler(request):
+        assert request.headers["x-request-id"] == "req-123"
         assert request.url.path == expected_path
         assert json.loads(request.content) == request_data
         return httpx.Response(200, json=response_data, request=request)
 
     async with _client(handler) as client:
-        response = await client.derender(api, request_data)
+        response = await client.derender(api, request_data, request_id="req-123")
     assert response == response_data
 
 
@@ -309,6 +327,7 @@ async def test_streaming_derender_bypasses_open_circuit_for_inflight_request():
     }
 
     async def handler(request):
+        assert request.headers["x-request-id"] == "req-123"
         assert request.url.path == "/v1/chat/completions/derender"
         assert json.loads(request.content) == request_data
         return httpx.Response(
@@ -322,7 +341,7 @@ async def test_streaming_derender_bypasses_open_circuit_for_inflight_request():
 
     async with _client(handler) as client:
         client._circuit_open_until = float("inf")
-        response = await client.derender_stream_chunk("v1/chat/completions", request_data)
+        response = await client.derender_stream_chunk("v1/chat/completions", request_data, request_id="req-123")
         assert client._circuit_open_until == float("inf")
 
     assert response == DerenderedStreamChunk(
