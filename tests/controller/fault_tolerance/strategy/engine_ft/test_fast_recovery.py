@@ -114,7 +114,9 @@ def test_recovery_payload_and_clearance_follow_policy(recovery, policy, params, 
     recovery.strategy = policy()
     recovery.strategy.execute(7)
     assert recovery.strategy.context.current_state == FastRecoveryState.SUCCESS
-    recovery.pause.assert_called_once_with(recovery.instance)
+    recovery.pause.assert_called_once()
+    assert recovery.pause.call_args.args == (recovery.instance,)
+    assert recovery.pause.call_args.kwargs["cancel_inflight"] == recovery.strategy.abort_rounds[0]
     payloads = [_command(call) for call in recovery.client.apply_engine_ft_instructions.call_args_list]
     assert len(payloads) == 2
     assert len({payload["request_id"] for payload in payloads}) == 1
@@ -212,7 +214,9 @@ def test_fast_recovery_requires_pause_ack_before_query_or_apply(recovery):
 def test_every_role_pauses_without_motor_resume_switch(recovery, role):
     recovery.instance.role = role
     recovery.strategy.execute(7)
-    recovery.pause.assert_called_once_with(recovery.instance)
+    recovery.pause.assert_called_once()
+    assert recovery.pause.call_args.args == (recovery.instance,)
+    assert recovery.pause.call_args.kwargs["cancel_inflight"] == recovery.strategy.abort_rounds[0]
     assert not recovery.strategy.is_failed()
 
 
@@ -551,3 +555,15 @@ def test_old_recovery_owner_cannot_dispatch_to_new_attempt(recovery):
     recovery.strategy.execute(7)
     assert recovery.strategy.is_failed()
     recovery.client.apply_engine_ft_instructions.assert_not_called()
+
+
+def test_abort_cancels_requests_before_sending_retry(recovery):
+    recovery.strategy = TokenReinferenceStrategy()
+    recovery.outcomes = ["failed", "healthy"]
+
+    def apply(_node, _ids, _instruction, params, *_args):
+        assert recovery.pause.call_args.kwargs["cancel_inflight"] == params.get("abort", False)
+
+    recovery.client.apply_engine_ft_instructions.side_effect = apply
+    recovery.strategy.execute(7)
+    assert not recovery.strategy.is_failed()

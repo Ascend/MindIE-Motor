@@ -773,11 +773,11 @@ class InstanceManager(ThreadSafeSingleton):
             # before FT evidence arrives; explicit separation follows its own DEL path.
             if (
                 from_state == InsStatus.ACTIVE
-                and self.enable_dp_scale_down
+                and (self.enable_dp_scale_down or self.enable_fast_recovery)
                 and instance.ft_capability.enabled
                 and instance.is_all_endpoints_heartbeat_fresh(ignored_endpoint_ids=committed_dp_ranks(instance.id))
             ):
-                instance.set_recovery_paused(True)
+                instance.set_recovery_paused(True, cancel_inflight=False)
             instance.update_instance_status(InsStatus.INACTIVE)
             self.notify(instance, ObserverEvent.INSTANCE_SEPARATED)
             return

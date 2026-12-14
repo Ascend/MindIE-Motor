@@ -1670,15 +1670,18 @@ def test_disabled_dp_scale_down_bypasses_all_partial_loss_runtime_hooks():
     mock_client_cls.stop.assert_called_once_with(reachable[0])
 
 
-def test_abnormal_before_ft_pauses_previously_ready_instance_without_forced_isolation():
+@pytest.mark.parametrize("fast_only", [False, True])
+def test_abnormal_before_ft_pauses_previously_ready_instance_without_forced_isolation(fast_only):
     manager = create_instance_manager_with_config()
-    manager.enable_dp_scale_down = True
+    manager.enable_dp_scale_down = not fast_only
+    manager.enable_fast_recovery = fast_only
     instance = create_test_instance(992, "pause-before-ft", ["10.0.0.1"])
     instance.status = InsStatus.ACTIVE
     instance.ft_capability.enabled = True
     manager._handle_inactive(InsStatus.ACTIVE, InsConditionEvent.INSTANCE_ABNORMAL, instance)
     assert instance.status == InsStatus.INACTIVE
     assert instance.recovery_paused
+    assert not instance.cancel_inflight
     assert instance.id not in manager.forced_separated_instances
 
 

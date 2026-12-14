@@ -57,6 +57,7 @@ class FtRuntime:
     pending_removed_ranks: list[int] = field(default_factory=list)
     fallback_strategy: str = ""
     recovery_paused: bool = False
+    cancel_inflight: bool = True
     serving_published: bool = True
     preserve_recovery_streams: bool = False
     reconfiguration_dispatched: bool = False
@@ -380,6 +381,7 @@ class FtRuntimeStore:
                 runtime.serving_published = True
                 if release_pause:
                     runtime.recovery_paused = False
+                    runtime.cancel_inflight = True
                 if release_pause or runtime.stage == "publication_pending":
                     runtime.stage = "completed"
                 if runtime.last_error:

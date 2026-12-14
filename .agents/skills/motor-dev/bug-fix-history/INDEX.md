@@ -51,6 +51,7 @@
 
 | 日期 | 模块 | 案例 | 文件 | 关键词 |
 |------|------|------|------|--------|
+| 2026-12-14 | controller | 故障收集暂停误取消 token 重推连接 | [recovery-pause-cancelled-token-continuation.md](controller/recovery-pause-cancelled-token-continuation.md) | recovery_paused, token 重推, Node fault, cancel_inflight |
 | 2026-12-08 | testing | 固定延时导致 Agent Hint 驱逐单测偶发失败 | [agent-hint-idle-evict-timing.md](testing/agent-hint-idle-evict-timing.md) | Agent Hint, asyncio.Event, idle evict, fixed sleep |
 | 2026-12-07 | common | Mooncake V2 逐层传输被误判为 Handoff | [mooncake-v2-layerwise-dispatch.md](common/mooncake-v2-layerwise-dispatch.md) | MooncakeConnectorV2, use_layerwise, TRIGGER |
 | 2026-12-07 | node_manager | A5 standalone 拒绝共享池的双协议配置 | [a5-standalone-mixed-transport.md](node_manager/a5-standalone-mixed-transport.md) | A5, MemCache, Device UB, host_shm, 准入 |

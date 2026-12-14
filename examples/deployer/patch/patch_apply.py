@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 # (applier script, description)
 APPLIERS = [
+    ("patch_apply_vllm_recompute.py", "vLLM 0.34.0 fault request recompute (PR #50265)"),
     ("patch_apply_shuffle_safetensors.py", "shuffle safetensors (weight loading)"),
     ("patch_apply_ascend_multi_connector.py", "AscendMultiConnector KV event proxy"),
     ("patch_apply_ascend_store_connector.py", "AscendStoreConnector unique-union KV events"),

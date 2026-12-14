@@ -26,7 +26,7 @@
 | -------- | ---- |
 | 硬件 | HBM UCE 快恢支持 **Atlas 800I A3超节点服务器** 与 **Ascend 950PR&950DT系列产品**（例如 Atlas 850风冷超节点、Atlas 850E风冷超节点、Atlas 950 SuperPoD液冷超节点、Atlas 950 SuperPoD Flex液冷超节点）。灵衢网络故障快恢暂不支持 **A5 Server 128P/96P 组网**。 |
 | 部署与角色 | HBM UCE 快恢可发生在 Prefill 或 Decode，对应角色的引擎均须开启 FT。灵衢网络故障快恢要求 **Decode 跨机部署**：一个 Decode 实例由两个 Pod 组成，且两个 Pod 分布在不同节点；仅支持 Decode 网络故障的 Token 重推。 |
-| 推理引擎 | 仅 **vLLM**（含 vLLM-Ascend）支持，SGLang 不支持。引擎侧须开启 `enable_fault_tolerance`；Token 重推的请求保留与重算由 Motor 首轮省略 `abort` 的恢复命令触发，引擎侧无需再配置请求策略字段。 |
+| 推理引擎 | 仅 **vLLM**（含 vLLM-Ascend）支持，SGLang 不支持。引擎侧须开启 `enable_fault_tolerance`；Token 重推的请求保留与重算由 Motor 首轮省略 `abort` 的恢复命令触发，vLLM 0.34.0 需应用 Deployer 的 recompute 补丁并配置 `request_failure_policy="recompute"`。 |
 | Motor 开关 | `motor_controller_config.fault_tolerance_config` 中 `enable_fault_tolerance` 与 `enable_fast_recovery` 须同时为 `true`，并按故障类型保留 `enable_hbm_uce_recovery`、`enable_token_reinference` 分支开关（默认均为 `true`）；未命中专用故障码的软件故障由 `enable_no_fault_code_recovery` 控制（默认 `true`）。关闭 `enable_fast_recovery` 时直接走常规恢复路径。 |
 | 部署方式 | 需要 K8s 部署：HBM 与灵衢故障码由 DevicePlugin 写入 ConfigMap，Docker 部署无法获取，HBM UCE 快恢与 Token 重推不可用。启用快恢后，Deployer 为推理 Pod 生成 `fault-scheduling: external-force-pod-failed`，硬件故障不触发集群自动驱逐，由 Motor 完成原地恢复。 |
 | 特性互斥 | Token 重推与[请求重调度](./request_rescheduler.md)冲突，不能同时开启；HBM UCE 快恢不受此限制。 |
@@ -54,7 +54,7 @@
 
 快恢开关集中在 `motor_controller_config.fault_tolerance_config`：`enable_fast_recovery` 为总开关，默认关闭；开启后由 `enable_hbm_uce_recovery`、`enable_token_reinference`、`enable_no_fault_code_recovery` 分支开关决定允许的快恢类型（分支开关默认开启）。引擎侧须在对应角色的 `engine_config` 中开启 vLLM 原生 FT；vLLM 的 `enable_fault_tolerance` 默认为 `false`，必须显式配置为 `true`。
 
-**Prefill 与 Decode 两个角色都要配置**：HBM UCE 可能发生在 Prefill 或 Decode 任一角色；Token 重推只作用于 Decode 故障，但同一份 PD 配置通常同时承担 HBM UCE 快恢。引擎侧 `engine_config.fault_tolerance_config.engine_recovery_timeout_sec` 由 Motor 按快恢预算自动注入（默认约 990 秒，覆盖故障收集、两轮恢复与引擎重拉起），通常无需手工配置，手工配置更大值时保留用户值。请勿在引擎 `fault_tolerance_config` 中写入当前配套 vLLM 不支持的字段（例如 `request_failure_policy`），否则引擎会因未知配置项拒绝启动。
+**Prefill 与 Decode 两个角色都要配置**：HBM UCE 可能发生在 Prefill 或 Decode 任一角色；Token 重推只作用于 Decode 故障，但同一份 PD 配置通常同时承担 HBM UCE 快恢。引擎侧 `engine_config.fault_tolerance_config.engine_recovery_timeout_sec` 由 Motor 按快恢预算自动注入（默认约 990 秒，覆盖故障收集、两轮恢复与引擎重拉起），通常无需手工配置，手工配置更大值时保留用户值。vLLM 0.34.0 由 Deployer 启动脚本应用 `patch/0.34.0/vllm_recompute.patch`，包含本地版本后缀（如 `0.34.0+empty`）的版本同样适用。需要续推时须显式设置引擎 `fault_tolerance_config.request_failure_policy="recompute"`；默认 `fail` 会在故障发生时提前终止请求。其他版本须先确认支持该字段，Motor 不自动注入请求策略。
 
 以下示例仅保留快恢相关配置，`...` 表示沿用现有部署配置；`additional-config.npu_op_timeout_seconds` 与 `cpu_distributed_timeout_seconds` 一般配置为 30 秒。
 
@@ -84,6 +84,7 @@ Token 重推只作用于 Decode 的灵衢网络故障，但示例同时给出 Pr
       "...": "...",
       "enable_fault_tolerance": true,
       "cpu_distributed_timeout_seconds": 30,
+      "fault_tolerance_config": {"request_failure_policy": "recompute"},
       "additional-config": {
         "...": "...",
         "npu_op_timeout_seconds": 30
@@ -99,6 +100,7 @@ Token 重推只作用于 Decode 的灵衢网络故障，但示例同时给出 Pr
       "...": "...",
       "enable_fault_tolerance": true,
       "cpu_distributed_timeout_seconds": 30,
+      "fault_tolerance_config": {"request_failure_policy": "recompute"},
       "additional-config": {
         "...": "...",
         "npu_op_timeout_seconds": 30
@@ -158,7 +160,7 @@ Token 重推只作用于 Decode 的灵衢网络故障，但示例同时给出 Pr
 }
 ```
 
-引擎侧 `engine_config.fault_tolerance_config.engine_recovery_timeout_sec` 由 Motor 按快恢预算自动注入，无需手工配置。续推行为由 Motor 下发的恢复命令控制：Token 重推首轮省略 `abort`，引擎保留并重算在途请求；HBM UCE 分支与第二轮恢复携带 `abort=true`，引擎终止在途请求。当前配套 vLLM 已不支持 `request_failure_policy`，配置该字段会导致引擎校验未知配置项失败。
+引擎侧 `engine_config.fault_tolerance_config.engine_recovery_timeout_sec` 由 Motor 按快恢预算自动注入，无需手工配置。续推行为由 Motor 下发的恢复命令控制：Token 重推首轮省略 `abort`，引擎保留并重算在途请求；HBM UCE 分支与第二轮恢复携带 `abort=true`，引擎终止在途请求。以上续推要求引擎已支持并配置 `request_failure_policy="recompute"`；省略 `abort` 不能挽回此前已被引擎终止的请求。
 
 示例中的 `additional_labels` 用于自定义部署清单；使用 Deployer 时，启用快恢后会自动为已开启引擎 FT 的角色 Pod 添加该标签。
 
@@ -171,7 +173,7 @@ Token 重推只作用于 Decode 的灵衢网络故障，但示例同时给出 Pr
 | enable_hbm_uce_recovery | HBM 分支开关，默认 `true`；对应 `0x80E01801` 故障。 |
 | enable_token_reinference | Token 重推分支开关，默认 `true`；对应灵衢 `0x00F1FEF5` / `0x08520003` 故障。 |
 | enable_no_fault_code_recovery | 无故障码分支开关，默认 `true`；未命中 HBM/灵衢专用码且无严重硬件阻断的软件 UNHEALTHY，复用 Token 重推的两轮恢复流程。 |
-| engine_config.fault_tolerance_config.engine_recovery_timeout_sec | 引擎侧（vLLM）等待 Motor 恢复指令的超时时间（秒）。启用快恢后由 Motor 按故障收集、两轮恢复与引擎重拉起预算自动注入（默认约 990 秒），手工配置更大值时保留用户值；无需配置 `request_failure_policy` 等当前配套 vLLM 不支持的字段。 |
+| engine_config.fault_tolerance_config.engine_recovery_timeout_sec | 引擎侧（vLLM）等待 Motor 恢复指令的超时时间（秒）。启用快恢后由 Motor 按故障收集、两轮恢复与引擎重拉起预算自动注入（默认约 990 秒），手工配置更大值时保留用户值；请求策略需按引擎能力另外配置。 |
 | cpu_distributed_timeout_seconds | 引擎 CPU 分布式通信组超时时间（秒），快恢场景建议配置为 30。 |
 | additional-config.npu_op_timeout_seconds | NPU 算子执行超时时间（秒），并派生 `HCCL_EXEC_TIMEOUT` / `HCCL_EVENT_TIMEOUT`；仅开启引擎 FT 时生效，快恢场景建议配置为 30。 |
 | additional_labels | 为引擎 Pod 附加标签；`fault-scheduling: external-force-pod-failed` 使硬件故障不触发集群自动驱逐。Prefill 与 Decode 均按角色配置；使用 Deployer 时自动添加。 |

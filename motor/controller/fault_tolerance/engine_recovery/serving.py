@@ -14,7 +14,7 @@ from collections.abc import Callable
 
 from motor.common.resources import EventType, InsEventMsg, InsStatus, Instance, ReadOnlyInstance
 from motor.controller.api_client.coordinator_api_client import CoordinatorApiClient
-from motor.controller.fault_tolerance.engine_recovery.runtime import FtPhase, get_ft_runtime_store
+from motor.controller.fault_tolerance.engine_recovery.runtime import FtPhase, StaleRecoveryOwner, get_ft_runtime_store
 
 
 class ServingOverlay:
@@ -79,6 +79,8 @@ class ServingOverlay:
         runtime = get_ft_runtime_store().get(snapshot.id)
         if runtime is not None:
             snapshot.recovery_paused = snapshot.recovery_paused or runtime.get("recovery_paused", False)
+            if runtime.get("recovery_paused") or runtime["phase"] in cls._PAUSED_PHASES:
+                snapshot.cancel_inflight = runtime.get("cancel_inflight", True)
         if runtime is None or (
             not runtime.get("recovery_paused")
             and runtime["phase"]
@@ -134,6 +136,7 @@ class ServingOverlay:
                 (
                     instance.id,
                     instance.recovery_paused,
+                    instance.cancel_inflight,
                     tuple(
                         sorted(
                             (endpoint.id, endpoint.ip, endpoint.business_port)
@@ -175,16 +178,36 @@ class ServingOverlay:
         get_ft_runtime_store().mark_serving_published(matched, expected_owners)
 
     @classmethod
-    def pause_for_recovery(cls, instance: Instance | ReadOnlyInstance) -> bool:
+    def pause_for_recovery(
+        cls,
+        instance: Instance | ReadOnlyInstance,
+        *,
+        cancel_inflight: bool = True,
+        expected_recovery_id: str | None = None,
+    ) -> bool:
         """Publish scheduling pause without changing the caller-owned recovery phase."""
         store = get_ft_runtime_store()
         runtime = store.get(instance.id) or {}
-        owner = runtime.get("recovery_id")
-        store.transition(instance.id, expected_recovery_id=owner or None, recovery_paused=True, serving_published=False)
+        owner = expected_recovery_id or runtime.get("recovery_id")
+        try:
+            store.transition(
+                instance.id,
+                expected_recovery_id=owner or None,
+                recovery_paused=True,
+                serving_published=False,
+                cancel_inflight=cancel_inflight,
+            )
+        except StaleRecoveryOwner:
+            return False
         with cls._publish_lock:
             projected = cls.project(instance)
             if projected is None:
-                return False
+                # Failed/withdrawn topology must still retire retained requests.
+                if not cancel_inflight:
+                    return False
+                return CoordinatorApiClient.send_instance_refresh(
+                    InsEventMsg(event=EventType.DEL, instances=[cls._copy(instance)])
+                )
             return CoordinatorApiClient.send_instance_refresh(
                 InsEventMsg(event=EventType.SET, instances=cls._restored_roster(projected))
             )
@@ -246,6 +269,7 @@ class ServingOverlay:
                 ):
                     return False
             projected.recovery_paused = False
+            projected.cancel_inflight = True
             if (
                 not CoordinatorApiClient.send_instance_refresh(
                     InsEventMsg(event=EventType.SET, instances=cls._restored_roster(projected))

@@ -1497,7 +1497,7 @@ class AsyncSchedulerClient:
         return demand
 
     async def _notify_instance_refreshed(self) -> None:
-        """Cancel paused attempts, then notify downstream of current HTTP client membership.
+        """Cancel destructive recovery attempts, then notify downstream of HTTP client membership.
 
         Always fires when a callback is registered -- an empty list is meaningful: a full drain
         must still notify downstream (e.g. so the HTTP client pool prunes clients for endpoints that
@@ -1507,7 +1507,7 @@ class AsyncSchedulerClient:
             (ep.ip, str(ep.business_port))
             for role in (PDRole.ROLE_E, PDRole.ROLE_P, PDRole.ROLE_D, PDRole.ROLE_U)
             for inst in self._cache.get_instances(role)
-            if inst.recovery_paused
+            if inst.recovery_paused and inst.cancel_inflight
             for pod_eps in inst.endpoints.values()
             for ep in pod_eps.values()
             if not ep.headless
