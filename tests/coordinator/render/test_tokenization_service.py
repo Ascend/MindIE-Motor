@@ -22,6 +22,7 @@ from motor.coordinator.render.tokenization_service import TokenizationService
 from motor.coordinator.render.vllm_render_client import (
     RenderRequestError,
     RenderTimeoutError,
+    RenderUnavailableError,
     RenderUnsupportedError,
     VLLMRenderClient,
 )
@@ -88,7 +89,7 @@ async def test_render_success_does_not_call_local_tokenizer(service_factory, ren
         await service_factory(context_budget_mode="off").tokenize("request-1", "v1/completions", request)
         == _render_result()
     )
-    render_client.render.assert_awaited_once_with("v1/completions", request)
+    render_client.render.assert_awaited_once_with("v1/completions", request, request_id="request-1")
     assert render_client.render.await_args.args[1] is request
     local.encode.assert_not_called()
 
@@ -99,7 +100,7 @@ async def test_streaming_request_uses_render_with_native_decode(service_factory,
     result = await service_factory().tokenize("request-stream", "v1/completions", request)
 
     assert result[0].tokenizer_source is TokenizerSource.RENDER
-    render_client.render.assert_awaited_once_with("v1/completions", request)
+    render_client.render.assert_awaited_once_with("v1/completions", request, request_id="request-stream")
     local.encode.assert_not_called()
 
 
@@ -229,8 +230,11 @@ def test_render_fallback_loads_local_tokenizer_lazily_without_conductor(tokenize
     load_tokenizer.assert_called_once_with("/path/to/model", trust_remote_code=True)
 
 
-async def test_render_failure_falls_back_to_local_chat_tokenizer(service_factory, render_client, local):
-    render_client.render.side_effect = RenderTimeoutError("timeout")
+@pytest.mark.parametrize(
+    "error", [RenderTimeoutError("timeout", timeout_type="PoolTimeout"), RenderUnavailableError("offline")]
+)
+async def test_render_failure_falls_back_to_local_chat_tokenizer(service_factory, render_client, local, caplog, error):
+    render_client.render.side_effect = error
     request = {
         "model": "model",
         "messages": [{"role": "user", "content": "hello"}],
@@ -244,6 +248,8 @@ async def test_render_failure_falls_back_to_local_chat_tokenizer(service_factory
     )
     assert request["max_completion_tokens"] == 10
     assert render_client.render.await_args.args[1]["max_completion_tokens"] == 1
+    assert "request_id=request-2" in caplog.text
+    assert f"timeout_type={getattr(error, 'timeout_type', None)}" in caplog.text
     local.apply_chat_template.assert_called_once_with(
         request["messages"],
         request["tools"],

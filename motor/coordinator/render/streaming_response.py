@@ -68,7 +68,7 @@ class StreamingDerenderProcessor:
         try:
             return await self._process(raw_chunk)
         except RenderClientError as error:
-            raise derender_http_exception(error) from error
+            raise derender_http_exception(error, self._request_id) from error
 
     async def _process(self, raw_chunk: bytes) -> bytes:
         generate_chunk = parse_stream_chunk_json(raw_chunk)
@@ -102,7 +102,7 @@ class StreamingDerenderProcessor:
             "prompt_tokens": len(self._prompt_token_ids),
             self._request_payload_field: self._request_data,
         }
-        result = await self._render_client.derender_stream_chunk(self._api, payload)
+        result = await self._render_client.derender_stream_chunk(self._api, payload, request_id=self._request_id)
         self._states[choice_index] = result.stream_state
         chunk = result.chunk
         chunk["id"] = self._request_id
@@ -301,7 +301,7 @@ async def merge_derender_streams(
                 continue
             if event == "error":
                 if isinstance(value, RenderClientError):
-                    raise derender_http_exception(value) from value
+                    raise derender_http_exception(value, request_id) from value
                 raise value
 
             if event == "usage":
@@ -318,7 +318,7 @@ async def merge_derender_streams(
                 rendered_json = parse_stream_chunk_json(rendered)
                 if rendered_json is None:
                     error = RenderInvalidResponseError("Derender stream chunk is not valid JSON")
-                    raise derender_http_exception(error) from error
+                    raise derender_http_exception(error, request_id) from error
                 prompt_ids: list[int] | list[list[int]]
                 if len(prompt_token_ids) == 1:
                     prompt_ids = list(prompt_token_ids[0])

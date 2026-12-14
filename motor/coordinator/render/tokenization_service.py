@@ -24,6 +24,7 @@ from motor.coordinator.render.token_obfuscation_service import TokenObfuscationE
 from motor.coordinator.render.vllm_render_client import (
     RenderClientError,
     RenderRequestError,
+    RenderTimeoutError,
     RenderUnavailableError,
     VLLMRenderClient,
 )
@@ -102,7 +103,7 @@ class TokenizationService:
                 self._apply_render_chat_template_defaults(request_data)
                 output_budget = self._select_output_budget(spec, request_data)
                 render_request = self._prepare_render_request(request_data, output_budget)
-                result = await self._render_client.render(api, render_request)
+                result = await self._render_client.render(api, render_request, request_id=request_id)
                 self._obfuscate(result)
                 obfuscated_images = self._obfuscate_images(result)
                 latency_ms = (time.perf_counter() - start) * 1000
@@ -125,10 +126,11 @@ class TokenizationService:
                 render_reason = str(e)
                 logger.warning(
                     "render unavailable, fallback local tokenizer request_id=%s model=%s "
-                    "reason=%s latency_ms=%.2f fallback=local_tokenizer",
+                    "reason=%s timeout_type=%s latency_ms=%.2f fallback=local_tokenizer",
                     request_id,
                     request_data.get(_MODEL, ""),
                     render_reason,
+                    e.timeout_type if isinstance(e, RenderTimeoutError) else None,
                     latency_ms,
                 )
                 if self._obfuscation_service is not None:

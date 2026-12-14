@@ -15,6 +15,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from motor.common.logger import get_logger
 from motor.coordinator.render.api_spec import get_render_api_spec
 from motor.coordinator.render.models import TokenizedRequest
 from motor.coordinator.render.vllm_render_client import (
@@ -26,8 +27,17 @@ from motor.coordinator.render.vllm_render_client import (
 )
 
 
-def derender_http_exception(error: RenderClientError) -> HTTPException:
+logger = get_logger(__name__)
+
+
+def derender_http_exception(error: RenderClientError, request_id: str) -> HTTPException:
     """Map a Render-side response failure without entering engine retry logic."""
+    logger.warning(
+        "Derender request failed: request_id=%s timeout_type=%s error_type=%s",
+        request_id,
+        error.timeout_type if isinstance(error, RenderTimeoutError) else None,
+        type(error).__name__,
+    )
     if isinstance(error, RenderRequestError):
         return HTTPException(status_code=error.status_code, detail=error.detail)
     if isinstance(error, RenderTimeoutError):
@@ -71,9 +81,9 @@ async def derender_response(
     }
 
     try:
-        response = await render_client.derender(api, payload)
+        response = await render_client.derender(api, payload, request_id=request_id)
     except RenderClientError as error:
-        raise derender_http_exception(error) from error
+        raise derender_http_exception(error, request_id) from error
 
     response["id"] = request_id
     response["prompt_token_ids"] = response_prompt_token_ids

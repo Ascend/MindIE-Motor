@@ -133,6 +133,8 @@ coordinator-only 使用本机或当前容器中的环境，不从 Prefill/Decode
 
 3. 结合 Coordinator 和 Render 日志确认本次请求调用 Render 成功。普通请求在 Render 不可用时可能回退本地 tokenizer，因此仅有推理响应不能证明 Render 已生效。
 
+   若 Coordinator 记录 Render 或 Derender 超时，可查看 Render 回退日志或 Derender 告警日志中的 `request_id` 和 `timeout_type`。常见类型为 `PoolTimeout`（等待连接池）、`ConnectTimeout`（建立连接）、`WriteTimeout`（发送请求）和 `ReadTimeout`（读取响应）。Render 和 Derender 请求会通过 `X-Request-Id` 转发仅由可打印、非空白 ASCII 字符组成的请求 ID。对端记录该请求头时，可以用同一 ID 关联日志。默认 Rust Render 访问日志可能不包含此字段。
+
 ## 5. 可选：调整线程数
 
 默认配置即可启动，无需手动设置线程数。只有需要控制 CPU 占用或调优时，再区分后端调整：
