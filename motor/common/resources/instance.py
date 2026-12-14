@@ -285,8 +285,9 @@ class Instance(BaseModel):
     nnodes: int = Field(default=1, ge=1, description="Cross-node PCP node count")
     status: InsStatus = Field(default=InsStatus.INITIAL, description="Instance status")
     recovery_paused: bool = Field(
-        default=False, description="Block new work without closing in-flight recovery streams"
+        default=False, description="Block new work during recovery; cancel_inflight controls existing requests"
     )
+    cancel_inflight: bool = Field(default=True, description="Cancel existing requests when recovery is paused")
     parallel_config: ParallelConfig | None = Field(None, description="Parallel configuration")
     enable_multi_endpoints: bool = Field(default=True, description="Whether to enable multi-endpoints mode")
     node_managers: list[NodeManagerInfo] = Field(default_factory=list, description="List of node manager info")
@@ -887,11 +888,12 @@ class Instance(BaseModel):
         """Public wrapper for the readiness endpoint/node expectation."""
         return self._get_expected_endpoint_count()
 
-    def set_recovery_paused(self, paused: bool) -> None:
+    def set_recovery_paused(self, paused: bool, *, cancel_inflight: bool = True) -> None:
         """Record a new pause decision, even when its boolean value is unchanged."""
         with self._lock:
             self._recovery_pause_token = object()
             self.recovery_paused = paused
+            self.cancel_inflight = cancel_inflight if paused else True
 
     def finish_recovery_pause(self, expected_token: object, confirm: Callable[[], bool]) -> bool:
         """Confirm publication and clear only the pause observed before it began.
@@ -904,6 +906,7 @@ class Instance(BaseModel):
             if self._recovery_pause_token is not expected_token or not confirm():
                 return False
             self.recovery_paused = False
+            self.cancel_inflight = True
             self._recovery_pause_token = object()
             return True
 
@@ -993,6 +996,7 @@ class ReadOnlyInstance:
         # Copy status and other attributes
         copied_instance.status = self._instance.status
         copied_instance.recovery_paused = self._instance.recovery_paused
+        copied_instance.cancel_inflight = self._instance.cancel_inflight
         copied_instance.parallel_config = copy.deepcopy(self._instance.parallel_config, memo)
 
         # Deep copy node managers
@@ -1039,6 +1043,7 @@ class ReadOnlyInstance:
         # Copy status and other attributes
         copied_instance.status = self._instance.status
         copied_instance.recovery_paused = self._instance.recovery_paused
+        copied_instance.cancel_inflight = self._instance.cancel_inflight
         copied_instance.parallel_config = copy.deepcopy(self._instance.parallel_config)
         copied_instance.ft_capability = copy.deepcopy(self._instance.ft_capability)
 

@@ -127,7 +127,11 @@ class EngineFastRecoveryStrategy(StrategyBase):
             if not self._can_recover_instance(instance_id):
                 return
             instance = self._get_instance_manager().get_instance(instance_id)
-            if instance is None or not ServingOverlay.pause_for_recovery(instance):
+            if instance is None or not ServingOverlay.pause_for_recovery(
+                instance,
+                cancel_inflight=self.abort_rounds[0],
+                expected_recovery_id=self.recovery_id,
+            ):
                 self._finish(FastRecoveryState.FAILED, "failed to pause new scheduling before fast recovery")
                 return
             from motor.controller.fault_tolerance.engine_recovery.runtime import FtPhase
@@ -154,6 +158,11 @@ class EngineFastRecoveryStrategy(StrategyBase):
             )
             self.context.targets = targets
             for attempt, abort in enumerate(self.abort_rounds):
+                if attempt and not ServingOverlay.pause_for_recovery(
+                    instance, cancel_inflight=abort, expected_recovery_id=self.recovery_id
+                ):
+                    self._complete_recovery(instance_id, "failed to cancel in-flight requests before abort")
+                    return
                 self._round_deadline = time.monotonic() + float(self.round_timeout_sec)
                 self.context.attempt = attempt + 1
                 self.context.all_ranks_failed = False

@@ -186,10 +186,26 @@ class EngineRecoveryStrategy(StrategyBase):
     def execute(self, instance_id: int) -> None:
         from motor.controller.core.instance_manager import InstanceManager
 
+        try:
+            self._execute(instance_id)
+        except Exception:
+            self.mark_failed()
+            raise
+        finally:
+            if self.is_failed():
+                instance = InstanceManager().get_instance(instance_id)
+                if instance is not None:
+                    ServingOverlay.pause_for_recovery(instance, expected_recovery_id=self.recovery_id)
+
+    def _execute(self, instance_id: int) -> None:
+        from motor.controller.core.instance_manager import InstanceManager
+
         plan_provider = self.plan_provider
         store = get_ft_runtime_store()
         instance = InstanceManager().get_instance(instance_id)
-        if instance is None or not ServingOverlay.pause_for_recovery(instance):
+        if instance is None or not ServingOverlay.pause_for_recovery(
+            instance, cancel_inflight=False, expected_recovery_id=self.recovery_id
+        ):
             self.mark_failed()
             return
         probed = False

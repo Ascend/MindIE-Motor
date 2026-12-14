@@ -26,6 +26,7 @@ from motor.controller.fault_tolerance.engine_recovery.contracts import (
 )
 from motor.controller.fault_tolerance.strategy import EngineRelaunchStrategy
 from motor.controller.fault_tolerance.engine_recovery.runner import EngineRecoveryStrategy
+from motor.controller.fault_tolerance.engine_recovery.serving import ServingOverlay
 from motor.controller.fault_tolerance.strategy.engine_ft.fast_recovery import (
     GenericFastRecoveryStrategy,
 )
@@ -95,6 +96,9 @@ def test_child_execution_shares_owner_and_forwards_result(owner):
     assert strategy.recovery_result == strategy.selected_strategy.recovery_result
     assert strategy.recovery_result.protect_relaunch
     assert strategy.recovery_result.advice == RecoveryAdvice.RELAUNCH
+    # The owner publishes cancellation once after the child has failed.
+    assert ServingOverlay.pause_for_recovery.call_count == 2
+    assert ServingOverlay.pause_for_recovery.call_args.kwargs.get("cancel_inflight", True)
 
 
 @pytest.mark.parametrize("hardware", [False, True])
@@ -155,6 +159,7 @@ def test_common_collection_does_not_read_shrink_tuning(owner):
     assert probe.call_args.args[2] == 4
     assert wait.call_count == 3
     assert all(call.args == (0.25,) for call in wait.call_args_list)
+    assert ServingOverlay.pause_for_recovery.call_args.kwargs.get("cancel_inflight", True)
 
 
 def test_owner_executes_renamed_shrink_through_declared_capabilities(owner):
@@ -200,3 +205,34 @@ def test_collection_self_clear_republishes_without_running_child(owner):
     assert not strategy.is_failed()
     assert strategy.consumed_evidence == {}
     assert get_ft_runtime_store().get(7)["phase"] == FtPhase.NORMAL
+
+
+def test_collection_preserves_requests_but_native_handoff_cancels_requests(owner):
+    strategy, _context = owner
+    with patch(
+        "motor.controller.fault_tolerance.engine_recovery.runner.ServingOverlay.pause_for_recovery",
+        return_value=True,
+    ) as pause:
+
+        def choose(snapshot):
+            assert not pause.call_args.kwargs["cancel_inflight"]
+            return RecoveryPlan(RecoverySource.SOFTWARE, EngineRelaunchStrategy, snapshot, None)
+
+        strategy.plan_provider = choose
+        strategy.execute(7)
+        assert pause.call_args.kwargs.get("cancel_inflight", True)
+        assert strategy.failure_fallback == "EngineRelaunchStrategy"
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_failed_collection_cancels_retained_requests(owner, raises):
+    strategy, context = owner
+    strategy.plan_provider = Mock(return_value=RecoveryPlan(RecoverySource.SOFTWARE, None, context, None))
+    if raises:
+        strategy.context_provider.side_effect = RuntimeError("collection failed")
+        with pytest.raises(RuntimeError, match="collection failed"):
+            strategy.execute(7)
+    else:
+        strategy.execute(7)
+    assert strategy.is_failed()
+    assert ServingOverlay.pause_for_recovery.call_args.kwargs == {"expected_recovery_id": "owner"}

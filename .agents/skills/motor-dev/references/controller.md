@@ -232,6 +232,17 @@ their existing cancellation rules. Cancellation reports its cause separately fro
   A handoff submits the next task only after the previous Future returns; cancellation is forwarded to the child.
   Submission logs retain the planned strategy and owner; child selection and completion log the concrete name
   and `recovery_id`. Repeated hardware-evidence snapshots are DEBUG, not per-poll INFO.
+- Recovery pause blocks new scheduling; `cancel_inflight` separately controls old requests.
+  Abnormal-heartbeat pause, queued preparation, collection and non-abort retry set it false.
+  HBM starts with abort; abort escalation, failed fast recovery, native handoff and scale-down
+  cancel old requests. Successful publication releases pause without cancelling retained requests.
+  Existing collection/round timeouts drive fallback; Coordinator adds no separate retention timer.
+  Policy changes share ServingOverlay publication and the existing recovery-owner check.
+  Only the recovery owner cancels retained requests on failed exit; child strategies report failure without
+  publishing cancellation again. This covers collection failure, interruption and child failure.
+  Failed/withdrawn topology publishes DEL instead of restoring endpoints; submission rollback restores both pause
+  and cancellation policy. vLLM 0.34.0 requires the Deployer recompute patch and explicit engine
+  `fault_tolerance_config.request_failure_policy="recompute"`; Motor does not inject this version-specific field.
 - Strategies declare `runs_under_recovery_owner` / `requires_recovery_preparation` for wrapping, binding and submission
   rollback. Common scheduling does not identify these behaviors through class-name strings.
 - `engine_recovery/planner.py` maps recovery causes to fast-recovery strategies, classified evidence scenes to
@@ -308,7 +319,7 @@ their existing cancellation rules. Cancellation reports its cause separately fro
 | `motor/controller/fault_tolerance/engine_recovery/runtime.py` | Shared FT phases/runtime, singleton store, atomic owner checks, persistence and lifecycle projections |
 | `motor/controller/fault_tolerance/engine_recovery/contracts.py` | Evidence, plans, admission results, behavioral outcomes and legacy-record decoding |
 | `motor/controller/fault_tolerance/engine_recovery/planner.py` | Static admission, initial strategy selection and failure handoff decisions |
-| `motor/controller/fault_tolerance/engine_recovery/runner.py` | Common task owner for collection, endpoint probing, child execution, cancellation and handoff |
+| `motor/controller/fault_tolerance/engine_recovery/runner.py` | Common task owner for collection, child execution, cancellation and handoff |
 | `motor/controller/fault_tolerance/strategy/engine_ft/dp_scaling/topology.py` | Fault-to-rank normalization and Pod-to-DP topology resolution |
 | `motor/controller/fault_tolerance/strategy/engine_ft/dp_scaling/strategy.py` | DP scale-down execution, pre-apply readiness, current-fault checks and guard renewal |
 | `motor/controller/fault_tolerance/pod_lifecycle.py` | One-shot Error-Pod stop dispatch; MindCluster owns subsequent recycling |

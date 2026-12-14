@@ -428,3 +428,70 @@ def test_periodic_paused_ack_retries_pending_topology_release(_instances):
         ServingOverlay.mark_published([pending], {7: "owner"})
     assert not store.get(7)["recovery_paused"]
     assert store.get(7)["serving_published"]
+
+
+@patch(
+    "motor.controller.fault_tolerance.engine_recovery.serving.CoordinatorApiClient.send_instance_refresh",
+    return_value=True,
+)
+def test_preserve_requests_until_abort_or_resume(refresh):
+    import copy
+
+    instance = _instance()
+    store = get_ft_runtime_store()
+    store.transition(instance.id, recovery_id="owner")
+    assert ServingOverlay.pause_for_recovery(instance, cancel_inflight=False)
+    preserved = refresh.call_args.args[0].instances[0]
+    assert preserved.recovery_paused and not preserved.cancel_inflight
+    for copied in (ReadOnlyInstance(preserved).to_instance(), copy.deepcopy(ReadOnlyInstance(preserved))):
+        assert copied.recovery_paused and not copied.cancel_inflight
+    fingerprint = ServingOverlay.fingerprint([preserved])
+    assert ServingOverlay.pause_for_recovery(instance)
+    aborted = refresh.call_args.args[0].instances[0]
+    assert aborted.recovery_paused and aborted.cancel_inflight
+    assert ServingOverlay.fingerprint([aborted]) != fingerprint
+    assert ServingOverlay.publish(instance)
+    assert not refresh.call_args.args[0].instances[0].recovery_paused
+    assert store.get(instance.id)["cancel_inflight"]
+
+
+def test_old_recovery_owner_cannot_cancel_new_recovery_requests():
+    instance = _instance()
+    store = get_ft_runtime_store()
+    store.transition(instance.id, recovery_id="new", recovery_paused=True, cancel_inflight=False)
+    assert not ServingOverlay.pause_for_recovery(instance, expected_recovery_id="old")
+    assert not store.get(instance.id)["cancel_inflight"]
+
+
+@pytest.mark.parametrize("stale", [False, True])
+@patch(
+    "motor.controller.fault_tolerance.engine_recovery.serving.CoordinatorApiClient.send_instance_refresh",
+    return_value=True,
+)
+def test_failed_topology_cancels_requests_without_reviving_endpoints(refresh, stale):
+    instance = _instance()
+    store = get_ft_runtime_store()
+    store.transition(
+        7,
+        recovery_id="new" if stale else "owner",
+        phase=FtPhase.SCALING_DOWN,
+        stage="failed",
+        recovery_paused=True,
+        cancel_inflight=False,
+    )
+    assert ServingOverlay.pause_for_recovery(instance, expected_recovery_id="owner") is (not stale)
+    if stale:
+        refresh.assert_not_called()
+        assert not store.get(7)["cancel_inflight"]
+    else:
+        assert refresh.call_args.args[0].event == EventType.DEL
+        assert refresh.call_args.args[0].instances[0].id == 7
+        assert store.get(7)["cancel_inflight"]
+
+
+def test_phase_pause_uses_runtime_cancellation_policy():
+    instance = _instance()
+    instance.cancel_inflight = False
+    get_ft_runtime_store().transition(7, phase=FtPhase.SCALING_DOWN, recovery_paused=False, cancel_inflight=True)
+    projected = ServingOverlay.project(instance)
+    assert projected.recovery_paused and projected.cancel_inflight

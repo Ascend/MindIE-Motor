@@ -56,6 +56,17 @@ def _endpoint_identity(
     )
 
 
+def _update_recovery_policy(existing: Instance, new: Instance) -> bool:
+    """Publish policy-only changes without resetting endpoint workload or circuit state."""
+    changed = False
+    for name in ("recovery_paused", "cancel_inflight"):
+        value = getattr(new, name)
+        if getattr(existing, name) != value:
+            setattr(existing, name, value)
+            changed = True
+    return changed
+
+
 def _same_add_identity(existing: Instance, new: Instance) -> bool:
     return (
         existing.role == new.role
@@ -586,8 +597,7 @@ class InstanceManager:
             if existing_by_id is not None:
                 if not _same_add_identity(existing_by_id, instance):
                     raise InstanceIdConflictError(f"instance ID {instance.id} already belongs to another instance")
-                if existing_by_id.recovery_paused != instance.recovery_paused:
-                    existing_by_id.recovery_paused = instance.recovery_paused
+                if _update_recovery_policy(existing_by_id, instance):
                     modified = True
                 logger.warning(
                     "Instance ID %d (role: %s, job_name: %s) already exists in instance pool, cannot add again",
@@ -808,8 +818,7 @@ class InstanceManager:
         pause_changed = False
         for instance in instances:
             existing = self._find_instance_by_id(instance.id)
-            if existing is not None and existing.recovery_paused != instance.recovery_paused:
-                existing.recovery_paused = instance.recovery_paused
+            if existing is not None and _update_recovery_policy(existing, instance):
                 pause_changed = True
         to_add, to_remove = self._compute_set_diff(instances)
         new_ids = {inst.id for inst in instances}
@@ -861,7 +870,7 @@ class InstanceManager:
                 self._register_kv_instance([old], False)
                 old.endpoints = endpoints
                 old.invalidate_endpoints_cache()
-                old.recovery_paused = new.recovery_paused
+                _update_recovery_policy(old, new)
                 self._endpoint_id_cache.pop(old.id, None)
                 self._register_kv_instance([old])
                 in_place.append(old.id)

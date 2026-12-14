@@ -94,6 +94,14 @@ class TestInstanceManager:
         changed, removed = await manager.refresh_instances(EventType.SET, [paused])
         assert not changed and not removed
         assert manager.get_available_instances(role)[instance.id].recovery_paused
+        retained = instance.model_copy(update={"cancel_inflight": False})
+        changed, removed = await manager.refresh_instances(EventType.SET, [retained])
+        assert changed and not removed
+        assert not instance.cancel_inflight
+        cancelled = retained.model_copy(update={"cancel_inflight": True})
+        changed, _ = await manager.refresh_instances(EventType.ADD, [cancelled])
+        assert changed and instance.cancel_inflight
+        assert self.endpoint.workload.active_tokens == 123
         resumed = instance.model_copy(update={"recovery_paused": False})
         changed, removed = await manager.refresh_instances(EventType.SET, [resumed])
         assert changed and not removed

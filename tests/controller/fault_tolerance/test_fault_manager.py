@@ -4253,6 +4253,7 @@ def test_renamed_policy_keeps_preparation_and_submission_rollback(fault_manager_
             assert runtime is None
         else:
             assert not runtime["recovery_paused"]
+            assert runtime["cancel_inflight"]
     else:
         assert isinstance(metadata.strategy, expected_owner)
         assert metadata.strategy_future is not None
@@ -4428,3 +4429,10 @@ def test_cleared_failed_recovery_publishes_only_when_no_reconfiguration_is_requi
         assert metadata.strategy is None
         assert get_ft_runtime_store().get(1)["phase"] == (FtPhase.SCALED_DOWN_RUNNING if retired else FtPhase.NORMAL)
     im.separate_instance.assert_not_called()
+
+
+def test_queued_recovery_preserves_requests_before_runner_starts(fault_manager):
+    fault_manager._prepare_recovery_task(1, EngineRecoveryStrategy(), {})
+    status = get_ft_runtime_store().get(1)
+    assert status["recovery_paused"]
+    assert not status["cancel_inflight"]

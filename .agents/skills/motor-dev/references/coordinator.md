@@ -590,9 +590,12 @@ batch caller can fix the right entry. Role validity is not checked for DEL or PA
 only participates in the DEL identity comparison). `_resume_instances` also restores the entry to the paused pool when
 the re-insert fails, so a failed RESUME never leaves an instance in none of the pools.
 
-Recovery pause blocks new scheduling and cancels old attempts through cached HTTP clients without closing them.
-Instance refresh handles both PUB and SHM refresh paths; retries and Token continuation retain their existing gates.
-Controller FT retry remains independent; resume allows new attempts and never revives cancelled attempts.
+Recovery pause always blocks new scheduling. `cancel_inflight=False` preserves existing
+HTTP attempts during collection and non-abort retry; the default True keeps destructive
+recovery cancellation. Policy-only ADD/SET changes propagate without resetting workload.
+Scheduler cancels only paused instances whose policy allows cancellation, without closing
+the reusable client. Resume preserves retained requests; endpoint removal still closes clients.
+PUB and SHM membership refresh both apply this policy. Existing Controller timeouts drive fallback.
 
 The foreground standalone entry point `python3 -m motor.coord` accepts one instance per repeated
 `--prefill` / `--decode` flag, formatted as `IPv4:PORT[,PORT...][;IPv4:PORT...]`. The launcher
