@@ -115,8 +115,8 @@ stages:
     name: 镜像制作
     select: selected_by_default
     jobs:
-      Build_nightly_image:
-        name: Build_nightly_image
+      Nightly_mindie_motor_vllm_image:
+        name: Nightly_mindie_motor_vllm_image
         select: selected_by_default
         permissions:
           repository: read

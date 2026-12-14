@@ -97,7 +97,7 @@ on:
         default: "https://mindie.obs.cn-north-4.myhuaweicloud.com"
 jobs:
   JOB_build:
-    name: JOB_build
+    name: Build_${{ inputs.runs_on_arch }}
     select: selected_by_default
     runs-on: [ self-hosted, "${{ inputs.runs_on_arch }}",cpu=16 ]
     container:
@@ -150,7 +150,7 @@ jobs:
           fi
           echo "HEAD: $(git rev-parse HEAD) $(git log -1 --pretty=%s)"
 
-      - name: build motor and ccae_reporter wheels
+      - name: Build_and_package_wheels
         run: |
           set -euo pipefail
           cd "${ATOMGIT_WORKSPACE}"

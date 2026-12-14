@@ -1,4 +1,4 @@
-name: Build_Nightly_Image
+name: Nightly_Mindie_Motor_Vllm_Image
 
 on:
   workflow_call:
@@ -64,8 +64,8 @@ on:
 #   repo = swr.cn-north-4.myhuaweicloud.com/images_sync/vllm-ascend
 #   tag  = v0.30.0[-a3|-a5][-openeuler]
 jobs:
-  Build_910b_ubuntu_arm:
-    name: Build_910b_ubuntu_arm
+  Image_mindie_motor_vllm_910b_ubuntu_arm:
+    name: Image_910b_ubuntu_arm
     select: selected_by_default
     permissions:
       repository: read
@@ -113,10 +113,10 @@ jobs:
         run: |
           cd "${ATOMGIT_WORKSPACE}"
           bash .gitcode/workflows/scripts/build_image.sh
-  Build_910b_ubuntu_x86:
-    name: Build_910b_ubuntu_x86
+  Image_mindie_motor_vllm_910b_ubuntu_x86:
+    name: Image_910b_ubuntu_x86
     select: selected_by_default
-    needs: [Build_910b_ubuntu_arm]
+    needs: [Image_mindie_motor_vllm_910b_ubuntu_arm]
     permissions:
       repository: read
       id-token: write
@@ -163,8 +163,8 @@ jobs:
         run: |
           cd "${ATOMGIT_WORKSPACE}"
           bash .gitcode/workflows/scripts/build_image.sh
-  Build_910b_openeuler_arm:
-    name: Build_910b_openeuler_arm
+  Image_mindie_motor_vllm_910b_openeuler_arm:
+    name: Image_910b_openeuler_arm
     select: selected_by_default
     permissions:
       repository: read
@@ -212,8 +212,8 @@ jobs:
         run: |
           cd "${ATOMGIT_WORKSPACE}"
           bash .gitcode/workflows/scripts/build_image.sh
-  Build_910b_openeuler_x86:
-    name: Build_910b_openeuler_x86
+  Image_mindie_motor_vllm_910b_openeuler_x86:
+    name: Image_910b_openeuler_x86
     select: selected_by_default
     permissions:
       repository: read
@@ -261,8 +261,8 @@ jobs:
         run: |
           cd "${ATOMGIT_WORKSPACE}"
           bash .gitcode/workflows/scripts/build_image.sh
-  Build_a3_ubuntu_arm:
-    name: Build_a3_ubuntu_arm
+  Image_mindie_motor_vllm_a3_ubuntu_arm:
+    name: Image_a3_ubuntu_arm
     select: selected_by_default
     permissions:
       repository: read
@@ -310,10 +310,10 @@ jobs:
         run: |
           cd "${ATOMGIT_WORKSPACE}"
           bash .gitcode/workflows/scripts/build_image.sh
-  Build_a3_ubuntu_x86:
-    name: Build_a3_ubuntu_x86
+  Image_mindie_motor_vllm_a3_ubuntu_x86:
+    name: Image_a3_ubuntu_x86
     select: selected_by_default
-    needs: [Build_a3_ubuntu_arm]
+    needs: [Image_mindie_motor_vllm_a3_ubuntu_arm]
     permissions:
       repository: read
       id-token: write
@@ -360,8 +360,8 @@ jobs:
         run: |
           cd "${ATOMGIT_WORKSPACE}"
           bash .gitcode/workflows/scripts/build_image.sh
-  Build_a3_openeuler_arm:
-    name: Build_a3_openeuler_arm
+  Image_mindie_motor_vllm_a3_openeuler_arm:
+    name: Image_a3_openeuler_arm
     select: selected_by_default
     permissions:
       repository: read
@@ -409,8 +409,8 @@ jobs:
         run: |
           cd "${ATOMGIT_WORKSPACE}"
           bash .gitcode/workflows/scripts/build_image.sh
-  Build_a3_openeuler_x86:
-    name: Build_a3_openeuler_x86
+  Image_mindie_motor_vllm_a3_openeuler_x86:
+    name: Image_a3_openeuler_x86
     select: selected_by_default
     permissions:
       repository: read
@@ -458,8 +458,8 @@ jobs:
         run: |
           cd "${ATOMGIT_WORKSPACE}"
           bash .gitcode/workflows/scripts/build_image.sh
-  Build_a5_ubuntu_arm:
-    name: Build_a5_ubuntu_arm
+  Image_mindie_motor_vllm_a5_ubuntu_arm:
+    name: Image_a5_ubuntu_arm
     select: selected_by_default
     permissions:
       repository: read
@@ -507,10 +507,10 @@ jobs:
         run: |
           cd "${ATOMGIT_WORKSPACE}"
           bash .gitcode/workflows/scripts/build_image.sh
-  Build_a5_ubuntu_x86:
-    name: Build_a5_ubuntu_x86
+  Image_mindie_motor_vllm_a5_ubuntu_x86:
+    name: Image_a5_ubuntu_x86
     select: selected_by_default
-    needs: [Build_a5_ubuntu_arm]
+    needs: [Image_mindie_motor_vllm_a5_ubuntu_arm]
     permissions:
       repository: read
       id-token: write
@@ -557,8 +557,8 @@ jobs:
         run: |
           cd "${ATOMGIT_WORKSPACE}"
           bash .gitcode/workflows/scripts/build_image.sh
-  Build_a5_openeuler_arm:
-    name: Build_a5_openeuler_arm
+  Image_mindie_motor_vllm_a5_openeuler_arm:
+    name: Image_a5_openeuler_arm
     select: selected_by_default
     permissions:
       repository: read
@@ -606,8 +606,8 @@ jobs:
         run: |
           cd "${ATOMGIT_WORKSPACE}"
           bash .gitcode/workflows/scripts/build_image.sh
-  Build_a5_openeuler_x86:
-    name: Build_a5_openeuler_x86
+  Image_mindie_motor_vllm_a5_openeuler_x86:
+    name: Image_a5_openeuler_x86
     select: selected_by_default
     permissions:
       repository: read
@@ -661,7 +661,7 @@ jobs:
     permissions:
       repository: read
       id-token: write
-    needs: [Build_910b_ubuntu_arm]
+    needs: [Image_mindie_motor_vllm_910b_ubuntu_arm]
     runs-on: [ self-hosted, buildkitTest ]
     env:
       DOCKER_CONFIG: /home/user/.docker

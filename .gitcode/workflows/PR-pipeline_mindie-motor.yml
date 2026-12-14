@@ -164,8 +164,8 @@ stages:
     name: Build
     select: selected_by_default
     jobs:
-      Build_linux_x86_abi1:
-        name: Build_linux_x86_abi1
+      Build_linux_x86:
+        name: Build_linux_x86
         if: ${{ jobs.Detect_file_changes.outputs.need_build == 'yes' }}
         uses: .gitcode/workflows/build_job.yml
         with:
