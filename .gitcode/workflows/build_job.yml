@@ -32,7 +32,7 @@ jobs:
         run: |
           python3 -m pip install 'grpcio-tools>=1.82.1' 'protobuf>=7.35.1,<8.0.0'
 
-      - name: Build_${{ inputs.runs_on_arch }}
+      - name: Build_mindie_motor
         run: |-
           arch=$(uname -m)
           WORKSPACE=${{atomgit.workspace}}

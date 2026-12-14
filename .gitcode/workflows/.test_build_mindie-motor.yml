@@ -97,7 +97,7 @@ on:
         default: "https://mindie.obs.cn-north-4.myhuaweicloud.com"
 jobs:
   JOB_build:
-    name: Build_${{ inputs.runs_on_arch }}
+    name: Build_mindie_motor
     select: selected_by_default
     runs-on: [ self-hosted, "${{ inputs.runs_on_arch }}",cpu=16 ]
     container:
