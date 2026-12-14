@@ -2,6 +2,7 @@ nav:
   - 首页: index.md
   - 架构: architecture.md
   - 版本说明: release_note_motor.md
+  - Release Notes (English): release_note_motor.en.md
   - 用户指南:
       - 简介: user_guide/README.md
       - 用户手册目录: user_guide/menu_user_manual.md
