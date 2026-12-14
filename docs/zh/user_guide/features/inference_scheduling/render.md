@@ -8,12 +8,12 @@ Render 使用 CPU，无需分配 NPU。通过 `render_config.backend` 选择后�
 
 | 后端 | 启动命令 | 运行环境 | 使用范围 |
 |---|---|---|---|
-| `rust`（默认） | `vllm-rs render` | 提供 `python3` 和支持 `render` 子命令的 `vllm-rs` | 请求预处理，不提供独立 Derender |
+| `rust`（默认） | `vllm-rs render` | 提供 `python3` 和支持 `render` 子命令的 `vllm-rs` | vLLM 0.34.0 仅支持文本请求预处理，不支持多模态，不提供独立 Derender, 详细能力与限制请参见[上游说明](https://github.com/vllm-project/vllm/blob/v0.34.0/rust/README.md#engine-free-renderer)。 |
 | `python` | `vllm launch render` | 安装支持该命令的 vLLM | 请求预处理，以及 token-only Decode 所需的 Derender |
 
 Rust 启动时先查找 vLLM 包内的 `vllm-rs`，找不到时使用 `PATH` 中的命令。构建方法见 [vLLM Rust 说明](https://github.com/vllm-project/vllm/blob/main/rust/README.md)。
 
-两种后端都需要在 Render 所在环境准备可访问的模型配置、tokenizer、模板及所需的多模态处理文件。启动使用离线模式，不会自动下载文件；tokenizer、模板、预处理参数和服务模型名须与推理引擎配套。
+两种后端都需要在 Render 所在环境准备可访问的模型配置、tokenizer 和模板。启动使用离线模式，不会自动下载文件；tokenizer、模板、预处理参数和服务模型名须与推理引擎配套。
 
 `enable_token_only_decode` 默认 `false`，仅启用分词能力时无需开启。需要使用 token-only Decode 或[数据混淆](../maintenance_testing_security/data_obfuscation.md)时，选择 `backend=python` 并设置 `enable_token_only_decode=true`；流式 Derender 要求 vLLM >= 0.27.0，当前仅 Python 后端支持，Rust 后端开启此选项会在配置校验时报错。
 
@@ -95,7 +95,7 @@ coordinator-only 使用本机或当前容器中的环境，不从 Prefill/Decode
 | `tokenizer`、`tokenizer_mode`、`tokenizer_revision`、`chat_template`、`chat_template_content_format`、`default_chat_template_kwargs` | 支持 | 支持 | 继承 P/D 一致的值；`tokenizer_mode` 的可选值按各自后端帮助选择 |
 | `max_model_len` | 支持 | 支持 | 跟随 Prefill/Union，建议与引擎一致 |
 | `tool_call_parser`、`reasoning_parser` | 支持 | 支持 | 跟随 Decode/Union；Rust 默认自动识别，可显式设置 `none` 禁用 |
-| `dtype`、`language_model_only`、`limit_mm_per_prompt`、`mm_processor_kwargs` | 支持 | 支持 | 继承 P/D 一致的值，多模态处理须与引擎配套 |
+| `dtype`、`language_model_only`、`limit_mm_per_prompt`、`mm_processor_kwargs` | 接受参数；0.34.0 rust 版 render 仅支持文本 | 支持 | 继承 P/D 一致的值；参数实现具体以对应版本上游说明为准 |
 | `revision`、`hf_config_path`、`max_logprobs`、`trust_request_chat_template`、`exclude_tools_when_tool_choice_none`、`lora_modules`、`skip_tokenizer_init` | 支持 | 支持 | 按需显式配置，不自动继承 |
 | `hf_overrides` | 不支持 | 支持 | Python 默认合并 `quantization_config=null`；切换到 Rust 时须删除整个参数 |
 | `renderer_num_workers` | 不支持 | 支持 | Python 默认 `4`，须为正整数；线程配置见下文 |
