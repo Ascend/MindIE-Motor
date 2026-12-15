@@ -1204,7 +1204,7 @@ service通信， 外部访问通过clusterIP实现；
 
 #### 部署脚本实现
 
-etcd-all.yaml脚本实现如下，第22行镜像地址需根据实际镜像修改(字段：swr.cn...)
+etcd-all-latest.yaml脚本实现如下，第22行镜像地址需根据实际镜像修改(字段：swr.cn...)
 
 ```yaml
 apiVersion: apps/v1
@@ -1701,13 +1701,14 @@ metrics能力获取前缀命中block数等关键指标，并处理整合为csv�
 
 ```bash
 #!/usr/bin/env bash
-# 脚本执行指令：nohup bash vLLM_bench_template.sh  </dev/null > /mnt/obs/scripts/test/vllm_bench/output/runtime.log 2>&1 &
+# 脚本执行指令（默认压测本机 127.0.0.1；若压测远端服务，可在命令前指定 BENCH_HOST=<服务IP>）：
+# nohup bash vLLM_bench_template.sh </dev/null > /mnt/obs/scripts/test/vllm_bench/output/runtime.log 2>&1 &
 set -euo pipefail
 
 # ==========================================
 # 1. 配置测试环境与模型服务信息
 # ==========================================
-BENCH_HOST="${BENCH_HOST:-${BENCH_IP}}"
+BENCH_HOST="${BENCH_HOST:-${BENCH_IP:-127.0.0.1}}"
 BENCH_PORT="${BENCH_PORT:-1026}"
 METRICS_PORT="${METRICS_PORT:-4026}"
 TOKENIZER_PATH="${TOKENIZER_PATH:-/mnt/cache/GLM-5.1-W8A8}"

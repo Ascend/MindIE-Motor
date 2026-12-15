@@ -437,7 +437,21 @@ kubectl create ns xxx                          # 创建命名空间
 python3 deploy.py --mode general_config --deploy-scenario separate --hardware-type A3
 ```
 
-生成目录为 `config_tool >> output_config`，自动生成后手动修改 `user_config.json` 中的模型权重和镜像 image url。
+配置文件生成在 `config_tool/output_config` 目录下。打开生成的 `user_config.json`，手动完成两处修改：
+
+1. 修改模型权重路径（`weight_mount_path`）和镜像地址（`image_name`）。
+2. 在文件最外层（与 `motor_deploy_config` 同级）新增 `kv_cache_store_config`（`general_config` 不会自动生成该字段；Atlas 800I A3超节点服务器须显式设置 `"local_service_mode": "standalone"` 才能启用独立 LocalService）：
+
+   ```json
+   {
+     "version": "v2.0",
+     "motor_deploy_config": { ... },
+     "kv_cache_store_config": {
+       "backend": "memcache",
+       "local_service_mode": "standalone"
+     }
+   }
+   ```
 
 **3）MemCache 配置**
 

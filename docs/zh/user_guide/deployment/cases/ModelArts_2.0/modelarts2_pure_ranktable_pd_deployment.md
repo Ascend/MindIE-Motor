@@ -429,4 +429,10 @@ bash -c 'POD_IP=$(cat /tmp/motor_pod_ip) CONFIG_PATH=/tmp/motor_config python3 /
    ```
 
 2. **多机通信（HCCS vs RoCE）**：同实例跨多机且无跨机 HCCS 时，在 `role-1` / `role-2` 的「环境变量」中添加 `HCCL_INTER_HCCS_DISABLE=true` 走 RoCE；A3 超节点保持默认即可。
-3. **排障建议**：若出现 `Timeout waiting for role-0 IP`，先进入 `role-1` 容器查看 `echo $GLOBAL_RANK_TABLE_FILE_PATH` 及文件内容，确认 `role-0` 是否已写入 `server_group_list`（重点核对纯 CPU 单元是否被平台写入 RankTable）。
+3. **排障建议**：若 `role-0` 日志出现 `Timeout waiting for role-0 POD_IP from $RANK_TABLE (HOSTNAME=...)`，或 `role-1`/`role-2` 日志出现 `Timeout waiting for CTRL_IP/POD_IP/INSTANCE_NAME from $RANK_TABLE (HOSTNAME=..., UNIT_NAME=...)`，进入对应容器执行 `echo "$GLOBAL_RANK_TABLE_FILE_PATH"` 并查看该 JSON 文件（默认 `/user/global/config/global_rank_table.json`）：
+
+   - **判断是否已写入 `role-0`**：查看文件顶层 `"status"` 是否为 `"completed"`，以及 `server_group_list[].server_list[]` 中是否存在 `pod_name` 包含 `"role-0"` 且 `server_ip` 非空的条目；存在即表示已写入，否则为未写入。
+   - **若未写入**：若文件为空或 `"status"` 非 `"completed"`，等待所有单元 Pod 启动完成；若 `"status"` 已为 `"completed"` 且 `role-1`/`role-2` 均在列表中、唯独缺少 `role-0`（部分 ModelArts 版本不为纯 CPU 单元写入 RankTable），将 `role-0` 的单元实例规格改为最小 NPU 规格后重新部署；若修改过 `role-0` 单元名称使其不含 `"role-0"`，同步修改脚本里的 `"role-0"` 匹配串。
+   - **若已写入仍超时**：
+     - `role-0` 超时：核对容器 `echo "$HOSTNAME"` 与 `server_list` 中 `pod_name` 是否一致、对应 `server_ip` 是否非空。
+     - `role-1`/`role-2` 超时：核对 `echo "$HOSTNAME"` 与 `server_list` 中某条目的 `pod_name` 是否一致且 `server_ip` 非空，以及脚本中的 `UNIT_NAME`（默认 `"role-1"`/`"role-2"`）是否与页面单元名称一致；若容器名为随机后缀（不匹配 `<单元名>-<副本号>` 格式），在页面环境变量中添加 `INS_FROM_HOSTNAME=1` 后重新部署。

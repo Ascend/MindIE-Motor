@@ -227,11 +227,11 @@
 
    | 容器类型 | 参考模板 | 配置说明 |
    | --- | --- | --- |
-   | 管理面 | [ENTER_DOCKER_RUN_CTRL](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L611-L622) | 容器名`motor-ctrl`，只需创建一个。所在服务器以回显为准。 |
-   | 混部 | Atlas 800I A2：[ENTER_DOCKER_RUN_A2](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L448-L480)<br>Atlas 800I A3：[ENTER_DOCKER_RUN_A3](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L482-L522)<br>Ascend 950（8卡）：[ENTER_DOCKER_RUN_A5](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L524-L561)<br>Ascend 950（16卡）：[ENTER_DOCKER_RUN_A5_POD16](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L563-L609) | 1个实例只占1个容器时，容器名为`motor-u0`、`motor-u1`。1个实例拆成多个容器时，容器名为`motor-u0-0`、`motor-u0-1`。每台服务器仅创建1个容器。 |
-   | kv_store（可选） | [ENTER_DOCKER_RUN_KVS](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L624-L638) | 回显列出 `motor-kvs` 时创建，只需一个。所在服务器以回显为准。 |
-   | Render（可选） | [ENTER_DOCKER_RUN_CTRL](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L611-L622) | 回显列出 `motor-ctrl-vllm-render` 时创建，只需一个。所在服务器以回显为准。 |
-   | KV Conductor（可选） | [ENTER_DOCKER_RUN_CTRL](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L611-L622) | 回显列出 `motor-kvc` 时创建，只需一个。所在服务器以回显为准。 |
+   | 管理面 | [ENTER_DOCKER_RUN_CTRL](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L666-L678) | 容器名`motor-ctrl`，只需创建一个。所在服务器以回显为准。 |
+   | 混部 | Atlas 800I A2：[ENTER_DOCKER_RUN_A2](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L499-L532)<br>Atlas 800I A3：[ENTER_DOCKER_RUN_A3](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L534-L575)<br>Ascend 950（8卡）：[ENTER_DOCKER_RUN_A5](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L577-L615)<br>Ascend 950（16卡）：[ENTER_DOCKER_RUN_A5_POD16](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L617-L664) | 1个实例只占1个容器时，容器名为`motor-u0`、`motor-u1`。1个实例拆成多个容器时，容器名为`motor-u0-0`、`motor-u0-1`。每台服务器仅创建1个容器。 |
+   | kv_store（可选） | [ENTER_DOCKER_RUN_KVS](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L680-L695) | 回显列出 `motor-kvs` 时创建，只需一个。所在服务器以回显为准。 |
+   | Render（可选） | [ENTER_DOCKER_RUN_CTRL](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L666-L678) | 回显列出 `motor-ctrl-vllm-render` 时创建，只需一个。所在服务器以回显为准。 |
+   | KV Conductor（可选） | [ENTER_DOCKER_RUN_CTRL](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/deployer/lib/constant.py#L666-L678) | 回显列出 `motor-kvc` 时创建，只需一个。所在服务器以回显为准。 |
 
    创建容器时，必须把服务启动脚本文件夹挂载进容器（例如：`-v /home/examples:/home/examples`），创建完成后进入容器：
 
@@ -330,13 +330,15 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
 
 3. 执行混部 u0 启动命令。
 
-   额外添加以下五个参数。
+   额外添加以下四个参数。
 
    - --devices：本实例使用的卡号，同一容器里的其他实例不能重叠。
    - --node-manager-port：NodeManager端口，同一容器里错开，例如：4026、4226。
    - --data-parallel-rpc-port：数据并行RPC端口。同一容器里错开，例如：9000、9200。
    - --base-port：引擎端点起始端口，会再占用后续一段端口。同一容器里错开，例如：10000、14000。
-   - --kv-port：KV传输起始端口，会再占用后续一段端口。同一容器里错开，例如：21000、23000。
+
+   >[!NOTE] 说明
+   >`--kv-port`（KV传输起始端口，会再占用后续一段端口，例如：21000、23000）为可选参数，仅当 `user_config.json` 的 `motor_engine_union_config.engine_config` 中配置了 `kv_transfer_config` 时才需要添加并在同一容器里错开；默认 PD 混部配置不包含 `kv_transfer_config`，传入该参数会导致启动前预检报错退出。
 
    ```bash
    python3 /home/examples/deployer/docker_deploy.py \
@@ -349,22 +351,20 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
      --nic-name "<本机网卡>" \
      --coordinator-ip "<服务器1 IP>" \
      --controller-ip "<服务器1 IP>" \
-     --devices 0,1  \
-     --node-manager-port 4026  \
-     --data-parallel-rpc-port 9000  \
-     --base-port 10000  \
-     --kv-port 21000
+     --devices 0,1 \
+     --node-manager-port 4026 \
+     --data-parallel-rpc-port 9000 \
+     --base-port 10000
    ```
 
 4. 执行混部 u1 启动命令。
 
-   开一个新的窗口，进入容器后，执行以下命令，额外添加以下五个参数。
+   开一个新的窗口，进入容器后，执行以下命令，额外添加以下四个参数（若 `user_config.json` 中配置了 `kv_transfer_config`，再额外添加 `--kv-port` 并与 `u0` 错开）。
 
    - --devices：本实例使用的卡号，同一容器里的其他实例不能重叠。
    - --node-manager-port：NodeManager端口，同一容器里错开，例如：4026、4226。
    - --data-parallel-rpc-port：数据并行RPC端口。同一容器里错开，例如：9000、9200。
    - --base-port：引擎端点起始端口，会再占用后续一段端口。同一容器里错开，例如：10000、14000。
-   - --kv-port：KV传输起始端口，会再占用后续一段端口。同一容器里错开，例如：21000、23000。
 
    ```bash
    python3 /home/examples/deployer/docker_deploy.py \
@@ -377,9 +377,8 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
      --nic-name "<本机网卡>" \
      --coordinator-ip "<服务器1 IP>" \
      --controller-ip "<服务器1 IP>" \
-     --devices 2,3  \
-     --node-manager-port 4226  \
-     --data-parallel-rpc-port 9200  \
-     --base-port 14000  \
-     --kv-port 23000
+     --devices 2,3 \
+     --node-manager-port 4226 \
+     --data-parallel-rpc-port 9200 \
+     --base-port 14000
    ```
