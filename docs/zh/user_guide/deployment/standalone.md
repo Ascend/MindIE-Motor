@@ -56,6 +56,7 @@ pip install -r requirements.txt
   该方式使用前提：已有可用cargo，pip不会编译Rust。
 
   ```bash
+  bash scripts/generate_proto.sh
   pip install --no-deps -e .
   cargo build --release --manifest-path motor/coordinator/workload_shm_rs/Cargo.toml
   ```
@@ -148,7 +149,7 @@ cp examples/deployer/coordinator-only.json.template /opt/motor-coord/coordinator
 - 未开启 `--substitute-env` 时配置文件按原样使用；若其中仍有 `${...}`，脚本打印 warning 提示。
 - 整值数值占位符（如 `"block_size": "${BLOCK_SIZE}"`）渲染为 JSON 数字，其余占位符渲染为字符串。
 - 未定义或为空的变量直接报错退出，不会把空值写入配置。
-- 模板把引擎 `block-size`、`kv_conductor_config.block_size` 和 Prefill 的 `kv-events-config.endpoint` 分别绑定到 `${BLOCK_SIZE}`、`${NPU_ENDPOINT}`，避免手动漏配导致亲和命中率为 0。
+- 模板把引擎 `block-size` 和 `kv_conductor_config.block_size` 绑定到 `${BLOCK_SIZE}`，Prefill 的 `kv-events-config.endpoint` 绑定到 `${NPU_ENDPOINT}`，避免手动漏配导致亲和命中率为 0。
 - 渲染结果写入 `$MOTOR_LOG_PATH/coordinator.rendered.json`（权限 0600），不覆盖原模板。
 - `--env-file` 中的变量覆盖调用进程的同名环境变量。
 - 不使用 `${...}` 且不传 `--env-file` 时，行为与原有部署一致。
@@ -230,7 +231,7 @@ curl http://127.0.0.1:1026/readiness   # 调度是否就绪（需同时有可用
 ```
 
 - External Deployer也可以直接向`POST /instances/refresh`发送精简事件。
-- Coordinator standalone当前只支持单模型。省略`model_name`时，Coordinator会按`instances[]`顺序访问第一个可达 endpoint 的`/v1/models`；接口只返回一个模型ID 时自动采用该ID。多模型场景必须在请求顶层显式携带`model_name`。
+- Coordinator standalone当前只支持单模型。对于 `set` 和 `add`，Coordinator 并发探测所有 DP 端点的 `/v1/models`，剔除存在不可达 DP 的实例。省略 `model_name` 时，剩余实例的各 DP 必须返回同一个唯一模型 ID。若无剩余实例或模型校验失败，请求返回 HTTP 400。对于 `del`，省略 `model_name` 时使用首个可达端点返回的唯一模型 ID。
 - `dispatch_capabilities`和`engine_type`也可以省略并使用默认值，因此`instances[]`中的每个元素只需提供`id`、`role`和`endpoints[]`。
 
 **`set`（SGLang）— 引擎改用 `sglang` 并为 prefill 端点携带 `bootstrap_port`**：
@@ -337,7 +338,7 @@ curl -X POST http://127.0.0.1:1026/instances/refresh \
 | 字段 | 层级 | 必填 | 说明 |
 |------|------|------|------|
 | event | 顶层 | 是 | 事件类型：`set` 全量替换；`add` 增量加入；`del` 增量删除。 |
-| model_name | 顶层 | 否（多模型时必填） | 单模型时默认从第一个可达 endpoint 的 `/v1/models` 自动获取；接口返回多个模型时必须显式指定。若 Coordinator 配置了 `motor_coordinator_config.aigw.id`，须与其一致（大小写不敏感）。 |
+| model_name | 顶层 | 否（无法自动确定时需显式指定） | 自动发现和校验规则随 `set`、`add` 和 `del` 事件而异，见上文。若 Coordinator 配置了 `motor_coordinator_config.aigw.id`，须与其一致（大小写不敏感）。 |
 | dispatch_capabilities | 顶层 | 否 | 仅允许 `prefill_handoff_decode`（默认，handoff）与 `concurrent_engine_sync`（trigger/sync）；`decode_colocation` 等其余值会被拒绝。`engine_type=sglang` 时内部统一为 `concurrent_engine_sync`，显式传入其他值会被拒绝。 |
 | engine_type | 顶层 | 否 | 默认 `vllm`；支持 `vllm` 与 `sglang`，所有实例必须同引擎。`sglang` 时 prefill 实例的每个 endpoint 必须携带 `bootstrap_port`。 |
 | instances | 顶层 | 是 | 本批次涉及的实例列表；`set` 时为完整拓扑，`add`/`del` 时为增量子集。 |

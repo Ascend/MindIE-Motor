@@ -48,7 +48,7 @@
     <tr>
       <td rowspan="6">控制面启动与注册阶段</td>
       <td>1</td>
-      <td>Controller Pod 为 <code>0/1 CrashLoopBackOff</code>，日志报 <code>OverflowError: bind(): port must be 0-65535</code>；其他 Pod 可正常运行</td>
+      <td>Controller Pod 为 <code>0/1 CrashLoopBackOff</code>，日志报配置校验错误 <code>controller_api_port must be in range 1-65535</code>；其他 Pod 可正常运行</td>
       <td>Kubernetes 控制面启动</td>
       <td><strong><a href="#control-plane-controller-startup">Controller 启动失败</a></strong></td>
       <td>改为合法端口，默认 1026，再部署</td>
@@ -355,33 +355,16 @@ mindie-motor                vllm-d0-6bd7477df4-xxxxx                   1/1     R
 mindie-motor                vllm-p0-65cc85fcc5-xxxxx                   1/1     Running            0               2m10s   192.168.1.23   node-3             <none>           <none>
 ```
 
-showlog 中 controller 打印：
+showlog 中 Controller 的关键报错如下：
 
 ```output
-Current node role: ROLE=controller
-(MainProcess pid=30) INFO 08-28 17:58:05 [config][config_utils.py:414] Loading configuration file: /usr/local/Ascend/pyMotor/conf/user_config.json
-(MainProcess pid=30) INFO 08-28 17:58:05 [config][config_utils.py:416] Successfully loaded configuration file: /usr/local/Ascend/pyMotor/conf/user_config.json
-Traceback (most recent call last):
-  File "<frozen runpy>", line 198, in _run_module_as_main
-  File "<frozen runpy>", line 88, in _run_code
-  File "/usr/local/python3.11.10/lib/python3.11/site-packages/motor/controller/main.py", line 47, in <module>
-    exit_code = main()
-  File "/usr/local/python3.11.10/lib/python3.11/site-packages/motor/controller/main.py", line 40, in main
-    run_port_setup_or_exit(apply_controller_ports, config)
-  File "/usr/local/python3.11.10/lib/python3.11/site-packages/motor/common/utils/port_allocator.py", line 324, in run_port_setup_or_exit
-    apply_fn(config)
-  File "/usr/local/python3.11.10/lib/python3.11/site-packages/motor/common/utils/port_allocator.py", line 254, in apply_controller_ports
-    api.controller_api_port = PortAllocator.allocate_strict(
-  File "/usr/local/python3.11.10/lib/python3.11/site-packages/motor/common/utils/port_allocator.py", line 90, in allocate_strict
-    if PortAllocator.probe_tcp(host, port, timeout=timeout):
-  File "/usr/local/python3.11.10/lib/python3.11/site-packages/motor/common/utils/port_allocator.py", line 80, in probe_tcp
-    sock.bind((bind_host, port))
-OverflowError: bind(): port must be 0-65535.
+ValueError: Configuration validation failed:
+  - controller_api_port must be in range 1-65535
 ```
 
 **定位思路/可能原因**
 
-`controller_api_port` 是 Controller 管理面监听端口，默认 `1026`，一般无需修改。写成超出 TCP 端口范围的值（例如 `99999`）时，Controller 进程在绑口阶段退出。
+`controller_api_port` 是 Controller 管理面监听端口，默认 `1026`，一般无需修改。配置值超出 1–65535（例如 `99999`）时，Controller 在配置校验阶段退出。
 
 ```json
 "motor_controller_config": {
@@ -439,7 +422,7 @@ ValueError: Configuration validation failed:
 
 **定位思路/可能原因**
 
-`coordinator_api_infer_port` 是 Coordinator 推理面监听端口，默认 `1025`，一般无需修改。写成超出 TCP 端口范围的值（例如 `99999`）时，Coordinator 在配置校验阶段退出（与 Controller 在绑口阶段退出不同）。
+`coordinator_api_infer_port` 是 Coordinator 推理面监听端口，默认 `1025`，一般无需修改。写成超出 TCP 端口范围的值（例如 `99999`）时，Coordinator 在配置校验阶段退出。
 
 ```json
 "motor_coordinator_config": {
