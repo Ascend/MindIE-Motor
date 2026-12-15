@@ -13,6 +13,7 @@
 import importlib.metadata as md
 import importlib.util
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -31,8 +32,9 @@ def main() -> int:
 
     spec = importlib.util.find_spec("vllm")
     patch_tool = shutil.which("patch")
-    if spec is None or spec.origin is None or patch_tool is None:
-        logger.error("Request recompute patch requires vLLM source files and patch")
+    git_tool = shutil.which("git")
+    if spec is None or spec.origin is None or (patch_tool is None and git_tool is None):
+        logger.error("Request recompute patch requires vLLM source files and either patch or git")
         return 1
     root = Path(spec.origin).resolve().parent.parent
     patch = Path(__file__).resolve().parent / "0.34.0" / "vllm_recompute.patch"
@@ -41,9 +43,24 @@ def main() -> int:
         return 1
 
     def run_apply(*options: str) -> subprocess.CompletedProcess:
+        env = None
+        if patch_tool is not None:
+            command = [patch_tool, "-p1", "--batch", "--fuzz=0", *options, "-i", str(patch)]
+        else:
+            # A parent repository can make git apply silently skip every path in a Git diff.
+            env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(root.parent))
+            env.pop("GIT_DIR", None)
+            env.pop("GIT_WORK_TREE", None)
+            command = [git_tool, "apply", "-p1"]
+            if "--reverse" in options:
+                command.append("--reverse")
+            if "--dry-run" in options:
+                command.append("--check")
+            command.append(str(patch))
         return subprocess.run(
-            [patch_tool, "-p1", "--batch", "--fuzz=0", *options, "-i", str(patch)],
+            command,
             cwd=root,
+            env=env,
             capture_output=True,
             text=True,
             check=False,
