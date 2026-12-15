@@ -11,6 +11,8 @@
 import base64
 import io
 import math
+from urllib.parse import urlsplit
+
 from PIL import Image
 
 
@@ -145,8 +147,7 @@ def get_hw_from_local(path: str):
     ``image_url.url`` comes straight from the client request body, so a local path
     here is attacker controlled and must never reach ``open()``: it allowed
     arbitrary file reads (first 64KB) and, through the differing exception text,
-    host file/directory enumeration. Only inline ``data:image`` base64 URIs are
-    accepted as image sources.
+    host file/directory enumeration.
 
     Args:
         path: The rejected client supplied reference (kept for call-site clarity).
@@ -159,26 +160,13 @@ def get_hw_from_local(path: str):
 
 
 def get_mul_token(img_url: str) -> float:
-    """
-    Calculates a token multiplier based on image dimensions.
-    The formula divides the image into 32x32 patches and counts them.
-
-    Args:
-        img_url: A local file path, file URI, or base64 data URI.
-
-    Returns:
-        The calculated multiplier (float).
-    """
+    """Estimate Encode workload in 32x32 patches, or one unit for a remote image."""
     if img_url.startswith("data:image"):
-        # Handle base64 encoded images
-        h, w = fast_get_hw(img_url)
-    else:
-        # Handle local file paths
-        h, w = get_hw_from_local(img_url)
+        width, height = fast_get_hw(img_url)
+        return math.ceil(width / 32) * math.ceil(height / 32)
 
-    # Calculate number of 32x32 patches needed to cover the image
-    # Note: The original code had a bug: 'mul_token' was used before assignment.
-    # It should likely be 'mul_token = ...' or returned directly.
-    mul_token = math.ceil(h / 32) * math.ceil(w / 32)
-
-    return mul_token
+    url = urlsplit(img_url)
+    if url.scheme in {"http", "https"} and url.hostname:
+        # The encoder fetches remote media. Scheduling should not perform network I/O.
+        return 1
+    return get_hw_from_local(img_url)
