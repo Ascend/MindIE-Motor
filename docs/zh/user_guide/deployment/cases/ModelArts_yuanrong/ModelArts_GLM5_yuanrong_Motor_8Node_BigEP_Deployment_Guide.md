@@ -388,27 +388,16 @@ sleep 36000000
 
 #### 目录架构总览
 
-元戎多级缓存自动化部署包含两种方式，分别为ETCD单实例模式、ETCD池化模式。其中ETCD单实例模式需要脚本自行拉起一个ETCD实例，ETCD池化模式直接使用已经部署好的ETCD集群。部署方案脚本如下图所示：
+[自动化部署脚本 `start.sh`](./auto_deployment_scripts/start.sh) 默认调用 [`yuanrong/start_base_env.sh`](./auto_deployment_scripts/yuanrong/start_base_env.sh)。该脚本等待已部署的 ETCD 服务 `etcd-client-service.default.svc.cluster.local:2379` 通过健康检查后，调用 [`start_yr_worker.sh`](./auto_deployment_scripts/yuanrong/start_yr_worker.sh) 启动元戎 worker。
 
-![](./imgs/MA_GLM5_yuanrong_Motor_8Node_BigEP_image30.png)
+下文两种部署方案各有独立的入口脚本，`start_base_env.sh` 不会自动调用它们。
 
-脚本结构说明：部署脚本包含一个父脚本start_base_yr.sh脚本和子脚本start_etcd.sh、start_yr_worker.sh。其中父脚本中依赖子脚本，在父脚本start_base_yr.sh的执行流程中会按需调用两个子脚本start_etcd.sh、start_yr_worker.sh完成ETCD安装和元戎worker启动。父脚本start_base_yr.sh为元戎部署的完整流程，包括：
+| 部署方案 | 入口脚本 | ETCD 启动方式 |
+| --- | --- | --- |
+| ETCD 单实例模式 | [`start_base_yr_etcd_singleton.sh`](./auto_deployment_scripts/yuanrong/start_base_yr_etcd_singleton.sh) | 由主节点调用 [`start_etcd.sh`](./auto_deployment_scripts/yuanrong/start_etcd.sh) 启动一个 ETCD 实例。 |
+| ETCD 池化模式 | [`start_base_yr_etcd_pool.sh`](./auto_deployment_scripts/yuanrong/start_base_yr_etcd_pool.sh) | 使用已部署的 ETCD 集群。 |
 
-1. 获取集群节点信息
-
-2. 新增元戎 & vllm-ascend补丁
-
-3. ETCD安装部署
-
-4. 启动ETCD服务（方案1调用start_etcd.sh启动,
-    方案2无需启动，直接使用部署好的etcd集群）
-
-5. 等待ETCD启动成功
-
-6. 启动元戎worker（调用start_yr_worker.sh）
-
-使用注意事项：执行时需要把三个脚本放在同一目录，按实际情况修改start_base_yr.sh中依赖文件的目录，最后通过bash
-start_base_yr.sh执行。
+如需切换方案，请先根据实际环境核对安装包和补丁路径，再将 `start.sh` 中的 `bash $SCRIPT_PATH/yuanrong/start_base_env.sh` 替换为对应章节中的启动命令。
 
 #### 安装包准备
 
@@ -434,7 +423,9 @@ docker pull quay.io/coreos/etcd:v3.5.10
 
 #### 部署方案一(ETCD单实例模式)
 
-start_base_yr.sh脚本内容如下：
+多节点部署前，请确认主节点能通过 `$SCRIPT_PATH/yuanrong/start_etcd.sh` 找到启动脚本，并在所有节点上将 `ETCD_K8S_SERVICE` 设为主节点的 ETCD 地址（默认端口为 `12379`）。仓库中的示例使用相对路径调用 `start_etcd.sh`，且仅在主节点上设置该地址。
+
+启动命令为 `bash $SCRIPT_PATH/yuanrong/start_base_yr_etcd_singleton.sh`。以下为 `start_base_yr_etcd_singleton.sh` 的脚本示例。
 
 ```bash
 #!/bin/bash
@@ -594,7 +585,9 @@ echo "yr worker start finished"
 
 #### 部署方案二(ETCD池化模式)
 
-该方案依赖提前完成资源集群的ETCD部署，参考3.5章节-[ETCD池化部署方案](#etcd池化部署方案)。start_base_yr.sh脚本内容如下：
+请先按照 [ETCD 池化部署方案](#etcd池化部署方案) 部署 ETCD 集群。
+
+启动命令为 `bash $SCRIPT_PATH/yuanrong/start_base_yr_etcd_pool.sh`。以下为 `start_base_yr_etcd_pool.sh` 的脚本示例。
 
 ```bash
 #!/bin/bash

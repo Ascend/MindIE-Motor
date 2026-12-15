@@ -59,7 +59,7 @@
    > - **单个混部实例申请的 NPU 卡数** = `single_hybrid_instance_pod_num` × `hybrid_pod_npu_num`
    > - **单个混部实例运行所需的 NPU 卡数** = `data_parallel_size` × `tensor_parallel_size` × `pipeline_parallel_size`
    >
-   > 申请的 NPU 卡数必须大于或等于运行所需的 NPU 卡数。
+   > 当 PCP 并行度大于 `1` 时，计算单个混部实例运行所需的 NPU 卡数时，还需额外乘以该实例的 PCP 并行度（`prefill_context_parallel_size`）。DCP 无需额外增加卡数。未开启 PCP 时，DCP 复用 TP 组内的卡，TP 并行度必须是 DCP 并行度的整数倍。PCP 与 DCP 同时开启时，具体配置约束请参考推理引擎的相关说明。单个混部实例申请的 NPU 卡数必须大于或等于该实例运行所需的 NPU 卡数。
 
    | 配置项 | 取值类型 | 取值范围 | 配置说明 |
    | --- | --- | --- | --- |
@@ -69,6 +69,8 @@
    | data_parallel_size | int | ≥1 | 数据并行（DP）数。 |
    | tensor_parallel_size | int | ≥1 | 张量并行（TP）数。 |
    | pipeline_parallel_size | int | ≥1 | 流水线并行（PP）数。 |
+   | prefill_context_parallel_size | int | ≥1 | 预填充上下文并行度（PCP） |
+   | decode_context_parallel_size | int | ≥1 | 解码上下文并行度（DCP） |
 
    - 开启池化功能（可选）
 
@@ -338,7 +340,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
    - --devices：本实例使用的卡号，同一容器里的其他实例不能重叠。
    - --node-manager-port：NodeManager端口，同一容器里错开，例如：4026、4226。
    - --data-parallel-rpc-port：数据并行RPC端口。同一容器里错开，例如：9000、9200。
-   - --base-port：引擎端点起始端口，会再占用后续一段端口。同一容器里错开，例如：10000、12000。
+   - --base-port：引擎端点起始端口，会再占用后续一段端口。同一容器里错开，例如：10000、14000。
    - --kv-port：KV传输起始端口，会再占用后续一段端口。同一容器里错开，例如：21000、23000。
 
    ```bash
@@ -366,7 +368,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
    - --devices：本实例使用的卡号，同一容器里的其他实例不能重叠。
    - --node-manager-port：NodeManager端口，同一容器里错开，例如：4026、4226。
    - --data-parallel-rpc-port：数据并行RPC端口。同一容器里错开，例如：9000、9200。
-   - --base-port：引擎端点起始端口，会再占用后续一段端口。同一容器里错开，例如：10000、12000。
+   - --base-port：引擎端点起始端口，会再占用后续一段端口。同一容器里错开，例如：10000、14000。
    - --kv-port：KV传输起始端口，会再占用后续一段端口。同一容器里错开，例如：21000、23000。
 
    ```bash
@@ -383,6 +385,6 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
      --devices 2,3  \
      --node-manager-port 4226  \
      --data-parallel-rpc-port 9200  \
-     --base-port 12000  \
+     --base-port 14000  \
      --kv-port 23000
    ```

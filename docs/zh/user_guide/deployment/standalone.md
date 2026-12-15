@@ -555,4 +555,4 @@ curl http://10.10.0.20:1026/instances \
     -H "X-Motor-Management-Key: $(< /opt/motor-coord/secrets/mgmt-api-key)"
 ```
 
-管理面 API Key 保护实例查询、实例刷新和精度告警状态清理接口；启动、存活和就绪探针做认证。API Key 只做身份校验，不加密流量。跨主机访问管理端口时，还应配置 `mgmt_tls_config` 或由受信代理终止 TLS，并通过防火墙、容器网络或 NetworkPolicy 限制访问范围；不要把 `1026` 直接暴露到公网。
+管理面 API Key 保护实例查询、实例刷新和精度告警状态清理接口。启动、存活和就绪探针无需提供管理面 API Key。观测服务的性能采集接口（`/profiling/start` 和 `/profiling/stop`）在启用管理面 API Key 认证时也会校验该 Key。API Key 只做身份校验，不加密流量。跨主机访问管理端口时，还应配置 `mgmt_tls_config` 或由受信代理终止 TLS，并通过防火墙、容器网络或 NetworkPolicy 限制访问范围；不要把 `1026` 直接暴露到公网。
