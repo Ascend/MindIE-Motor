@@ -7,27 +7,19 @@
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
-"""EngineRelaunchStrategy: fallback recovery that restarts engines, then containers.
+"""EngineRelaunchStrategy: fallback recovery that relaunches engines in place.
 
 The fallback of the recovery ladder: fast strategies (token reinference,
 UCE, elastic scaling) try to recover without restarting the engine; when one
 of them fails (``mark_failed``) — or an engine is reported DEAD outright —
 this strategy takes over:
 
-1. **Phase 1 (relaunch engines)**: dispatch ``/node-manager/engine-restart``
+1. Relaunch engines: dispatch ``/node-manager/engine-restart``
    to *every* NodeManager of the instance so all ranks restart in the same
    window (cross-machine collective-group consistency), then poll
    ``/node-manager/status`` until every endpoint is NORMAL within the same deadline.
-2. **Phase 2 (restart containers)**: if relaunching engines fails (dispatch
-   error, a NodeManager unreachable, or the completion timeout elapsed),
-   unfreeze each reachable NodeManager's suicide counter (``abort``) so the
-   heartbeat mechanism restarts the pod via k8s. The instance's NodeManagers
-   either all relaunch their engines or all restart their containers — a
-   partial mix would leave the collective group split.
-
-The instance briefly goes INACTIVE while heartbeats report ABNORMAL and
-returns to ACTIVE automatically once the engines report NORMAL again
-(``INACTIVE + INSTANCE_NORMAL -> ACTIVE`` in the instance state machine).
+2. On failure, return FAILED so the Controller can select whole-instance
+   reconfiguration. Cancellation retains its separate heartbeat-unfreeze cleanup.
 """
 
 import time
@@ -48,7 +40,6 @@ class RelaunchState(str, Enum):
 
     INIT = "init"
     RELAUNCH_ENGINE = "relaunch_engine"
-    RESTART_CONTAINER = "restart_container"
     SUCCESS = "success"
     FAILED = "failed"
 
@@ -60,18 +51,14 @@ class RelaunchContext:
     instance_id: int
     current_state: RelaunchState = RelaunchState.INIT
     node_managers: list = field(default_factory=list)
-    #: Per-NodeManager restart-dispatch outcome (pod_ip -> True when the
-    #: restart command was accepted). Phase 2 only aborts the ones that were
-    #: NOT dispatched — a NodeManager that is already relaunching keeps its
-    #: freeze (its deadline provides the fallback) instead of being torn down
-    #: mid-relaunch.
+    #: Per-NodeManager restart-dispatch outcome (pod_ip -> command accepted).
     dispatch_results: dict = field(default_factory=dict)
     last_error: str | None = None
     start_time: float = field(default_factory=time.time)
 
 
 class EngineRelaunchStrategy(StrategyBase):
-    """Fallback recovery: relaunch all engines in place, then restart containers.
+    """Fallback recovery: relaunch all engines in place.
 
     The strategy center escalates here when (a) an engine is reported DEAD
     (ENGINE_DEAD L2 fault) or (b) any previous strategy finished with
@@ -109,7 +96,7 @@ class EngineRelaunchStrategy(StrategyBase):
             return default
 
     # ------------------------------------------------------------------
-    # execute: two-phase recovery
+    # execute: relaunch and failure handoff
     # ------------------------------------------------------------------
 
     def execute(self, instance_id: int) -> None:
@@ -138,7 +125,7 @@ class EngineRelaunchStrategy(StrategyBase):
                 if self.event.is_set():
                     self._finish(RelaunchState.FAILED, "relaunch cancelled")
                     return
-                self._phase_restart_container()
+                self._finish(RelaunchState.FAILED, "engine relaunch failed, returning failure to Controller")
                 return
 
             from motor.controller.fault_tolerance.engine_recovery.runtime import get_ft_runtime_store
@@ -161,7 +148,7 @@ class EngineRelaunchStrategy(StrategyBase):
         """Phase 1: probe all NodeManagers, dispatch restart, poll recovery.
 
         Returns True when every NodeManager reports all endpoints NORMAL
-        within the completion timeout; False escalates to Phase 2.
+        within the completion timeout; False returns failure to the Controller.
         """
         self.context.current_state = RelaunchState.RELAUNCH_ENGINE
         if self._any_event_set():
@@ -169,7 +156,7 @@ class EngineRelaunchStrategy(StrategyBase):
 
         # 1. Probe every NodeManager first: dispatching a restart to a dead
         #    NodeManager is pointless, and its pod restart would split the
-        #    collective group — escalate to container restart instead.
+        #    collective group — report relaunch failure instead.
         self.context.dispatch_results = self._dispatch_to_all("restart", probe_first=True)
         if self.context.dispatch_results is None:
             return False
@@ -220,38 +207,6 @@ class EngineRelaunchStrategy(StrategyBase):
                 return False
 
         return False
-
-    def _phase_restart_container(self) -> None:
-        """Phase 2: restart containers — abort the NodeManagers that were not
-        relaunching.
-
-        Only the NodeManagers whose restart dispatch FAILED (or that were
-        never reached) get an abort: their engines were never killed, so the
-        heartbeat mechanism must restart the container via k8s. A NodeManager
-        that already accepted the restart keeps its suicide freeze — it is
-        relaunching in place and its freeze deadline provides the eventual
-        fallback. Aborting it mid-relaunch would tear down an engine that is
-        actually recovering and split the collective group.
-        """
-        self.context.current_state = RelaunchState.RESTART_CONTAINER
-        logger.warning(
-            "Engine relaunch failed for instance %d, escalating to container restart",
-            self.context.instance_id,
-        )
-        for node_mgr in self.context.node_managers:
-            if (self.context.dispatch_results or {}).get(node_mgr.pod_ip, False):
-                logger.info(
-                    "Node manager %s already relaunching (restart dispatched), keeping its freeze", node_mgr.pod_ip
-                )
-                continue
-            if NodeManagerApiClient.restart_engine(node_mgr, action="abort", instance_id=self.context.instance_id):
-                logger.info("Abort sent to node manager %s: suicide counter unfrozen", node_mgr.pod_ip)
-            else:
-                logger.error(
-                    "Abort to node manager %s failed: its container-restart fallback may not kick in",
-                    node_mgr.pod_ip,
-                )
-        self._finish(RelaunchState.FAILED, "engine relaunch failed, escalated to container restart")
 
     def _dispatch_to_all(self, action: str, probe_first: bool = False) -> dict | None:
         """Send the restart (or abort) command to every NodeManager.
@@ -317,7 +272,7 @@ class EngineRelaunchStrategy(StrategyBase):
                             return None
             if not probed:
                 logger.error(
-                    "NodeManager %s unreachable — escalating instance %d to container restart",
+                    "NodeManager %s unreachable — cannot complete relaunch for instance %d",
                     node_mgr.pod_ip,
                     self.context.instance_id,
                 )
@@ -373,9 +328,7 @@ class EngineRelaunchStrategy(StrategyBase):
     def stop(self) -> None:
         """Interrupt the strategy (upgrade/switch); unfreeze the NodeManagers.
 
-        The suicide counters were frozen for up to ``engine_restart_freeze_sec``
-        on every NodeManager — unfreeze them so the container-restart
-        fallback is not delayed for the whole freeze window.
+        Resume heartbeat arbitration without waiting for the freeze deadline.
         """
         logger.info("Engine relaunch strategy stopped.")
         self.event.set()

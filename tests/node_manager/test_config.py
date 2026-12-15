@@ -393,6 +393,14 @@ def test_reload_invalid_json(mock_safe_open, nm_config_data):
     assert result is False
 
 
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "3", None])
+def test_invalid_heartbeat_fault_report_threshold(value):
+    config = create_config_object()
+    config.basic_config.heartbeat_fault_report_threshold = value
+    with pytest.raises(ValueError, match="heartbeat_fault_report_threshold must be a positive integer"):
+        config.validate_config()
+
+
 def test_validate_config_success():
     """Test successful configuration validation"""
     config = create_config_object()
@@ -509,6 +517,12 @@ def test_get_config_summary():
     assert "127.0.0.1" in summary
 
 
+@patch.dict("os.environ", {"ROLE": "both"})
+def test_default_heartbeat_fault_report_threshold():
+    config = create_config_object()
+    assert config.basic_config.heartbeat_fault_report_threshold == 5
+
+
 @patch.dict('os.environ', {'ROLE': 'both'})
 def test_from_json_success():
     """Test loading configuration from JSON data"""
@@ -519,6 +533,7 @@ def test_from_json_success():
             "role": "both",
             "model_name": "test_model",
             "heartbeat_interval_seconds": 2,
+            "heartbeat_fault_report_threshold": 3,
         },
         "logging_config": {"log_level": "DEBUG", "log_max_line_length": 4096},
     }
@@ -535,6 +550,7 @@ def test_from_json_success():
     assert config.basic_config.model_name == "test_model"
     assert config.logging_config.log_level == "DEBUG"
     assert config.logging_config.log_max_line_length == 4096
+    assert config.basic_config.heartbeat_fault_report_threshold == 3
 
 
 @patch.dict('os.environ', {'ROLE': 'prefill'})
@@ -1406,7 +1422,7 @@ def test_cross_node_pp_not_divisible_raises():
 
 
 def test_config_engine_restart_freeze_defaults():
-    """The engine-restart suicide freeze knobs default to sane values."""
+    """The engine-restart heartbeat arbitration freeze knobs default to sane values."""
     config = NodeManagerConfig()
     ft = config.fault_tolerance_config
     assert ft.engine_restart_wait_timeout_sec == 180.0

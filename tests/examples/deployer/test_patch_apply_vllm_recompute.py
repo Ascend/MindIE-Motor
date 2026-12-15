@@ -9,11 +9,24 @@
 # See the Mulan PSL v2 for more details.
 
 import importlib.util
+import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+
+def _run_with_git(args, *, check, **kwargs):
+    """Translate the patch options used by the recompute applier to git apply."""
+    assert args[:4] == ["patch", "-p1", "--batch", "--fuzz=0"]
+    command = ["git", "apply", "-p1"]
+    if "--reverse" in args:
+        command.append("--reverse")
+    if "--dry-run" in args:
+        command.append("--check")
+    command.append(args[args.index("-i") + 1])
+    return subprocess.run(command, check=check, **kwargs)
 
 
 @pytest.mark.parametrize("version", ["0.34.0", "0.34.0+empty"])
@@ -23,6 +36,13 @@ def test_patch_applies_inside_parent_repository_and_is_idempotent(tmp_path, monk
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    if shutil.which("patch") is None:
+        # Keep Git from resolving the fixture paths relative to the parent repository.
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+        monkeypatch.setattr(module, "shutil", SimpleNamespace(which=lambda name: name if name == "patch" else None))
+        monkeypatch.setattr(
+            module, "subprocess", SimpleNamespace(run=_run_with_git, CompletedProcess=subprocess.CompletedProcess)
+        )
     package = tmp_path / "site-packages/vllm"
     package.mkdir(parents=True)
     target = package / "__init__.py"

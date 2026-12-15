@@ -192,7 +192,7 @@ async def fault_tolerance_apply(request: Request):
 
 @routes.post("/node-manager/fault-tolerance/guard")
 async def fault_tolerance_guard(request: Request):
-    """Freeze local suicide before Controller starts the distributed transaction."""
+    """Freeze local heartbeat arbitration before Controller starts the distributed transaction."""
     manager, _ = _require_ft_proxy("guard")
     payload = await _parse_ft_payload(request, "guard")
     await _run_ft_operation(
@@ -365,25 +365,21 @@ def _self_terminate() -> None:
 
 @routes.post("/node-manager/stop")
 async def stop_instance(request: Request):
-    """Stop all engine processes, then terminate this NodeManager.
-
-    The Controller dispatches ``/node-manager/stop`` as the "suicide"
-    instruction: engine stop followed by process exit (-1), which k8s turns
-    into a pod restart. Used for instance teardown and for partial-loss
-    coordination (the surviving NodeManagers of a cross-machine instance exit
-    so the whole instance restarts together).
-    """
-    try:
-        await asyncio.to_thread(Daemon().stop)
-        # Delayed so the 200 response is sent before the process exits.
-        threading.Timer(0.5, _self_terminate).start()
-        content = {"message": "All engine processes stopped successfully."}
-        return Response(status_code=status.HTTP_200_OK, content=json.dumps(content))
-    except Exception as err:
-        logger.error("Failed to stop engines via daemon: %s", err)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to stop engine processes"
-        ) from err
+    """Acknowledge shutdown without waiting for Application to stop the engines."""
+    state = request.app.state
+    # Both routes share one event loop. Keep the check and update free of awaits.
+    if not state.stop_requested:
+        try:
+            # Leave time to send the response. SIGTERM triggers Daemon.stop()
+            # through Application.shutdown(), outside the HTTP request.
+            threading.Timer(0.5, _self_terminate).start()
+        except RuntimeError as err:
+            logger.exception("Failed to schedule NodeManager shutdown")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to schedule shutdown"
+            ) from err
+        state.stop_requested = True
+    return {"message": "Stop accepted"}
 
 
 @routes.post("/node-manager/engine-restart")
@@ -394,13 +390,11 @@ async def engine_restart(request: Request):
 
     - ``restart``: kill and re-pull all engine subprocesses in place
       (``Daemon.restart_engine`` — resolves the launch params, freezes
-      suicide, suspends/resumes the EngineFtManager; KV store untouched).
+      heartbeat arbitration, suspends/resumes the EngineFtManager; KV store untouched).
       Returns 200 once the processes were spawned (model loading continues
       asynchronously — completion is polled by the Controller via
       ``/node-manager/status``).
-    - ``abort``: unfreeze the suicide counter — the heartbeat mechanism
-      resumes counting ABNORMAL reports and the pod restarts via k8s
-      (fallback path when engine relaunch failed).
+    - ``abort``: resume counting abnormal heartbeat observations.
 
     Forcing this NodeManager to exit (partial-loss coordination) is not an
     engine-restart concern — the Controller uses ``/node-manager/stop``.
@@ -418,8 +412,8 @@ async def engine_restart(request: Request):
 
     daemon = Daemon()
     if action == "abort":
-        daemon.unfreeze_suicide()
-        logger.info("Engine restart aborted: suicide arbitration unfrozen (container restart fallback)")
+        daemon.unfreeze_heartbeat_arbitration()
+        logger.info("Engine restart aborted: heartbeat arbitration resumed")
         return {"message": "abort accepted"}
 
     # Only reject during an actual snapshot restore: is_started_after_restore
@@ -590,6 +584,7 @@ async def readiness():
 
 def create_app(enable_kv_migration: bool = False) -> FastAPI:
     application = FastAPI(lifespan=lifespan)
+    application.state.stop_requested = False
     application.include_router(routes)
     if enable_kv_migration:
         from motor.node_manager.api_server.migration_api import require_source_uid, router

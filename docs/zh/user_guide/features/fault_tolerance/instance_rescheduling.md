@@ -76,7 +76,7 @@ kubectl get pod -n <namespace> -L fault-scheduling,fault-retry-times,pod-resched
 
 默认模板中，推理 Pod 的 `fault-scheduling` 为 `grace`，`fault-retry-times` 为 `10000`。配置 `fault-scheduling` 为 `external-force-pod-failed` 时，若要实现重调度，必须同时配置 `pod-rescheduling: "on"`。当 Controller 和对应角色的引擎均已开启容错时，启用 DP 缩容或快速恢复会将该角色的 `fault-scheduling` 设为 `external-force-pod-failed`。启用 DP 缩容时，还会设置 `pod-rescheduling: on`。Controller、Coordinator 等非推理 Pod 无需配置这些标签。
 
-引擎故障持续无法恢复时，`fault_tolerance_config.container_restart_managed` 决定 NodeManager 是否退出；NodeManager 退出后，由外部调度器接手恢复；其默认值为`null`，在K8s Pod内自动解析为开启，通常无需显式配置。若配置为`false`，Motor会保留NodeManager进程，实例重调度兜底不会由该异常路径触发。
+NodeManager 向 Controller 上报引擎故障，由 Controller 选择恢复策略。
 
 ### 验证特性
 

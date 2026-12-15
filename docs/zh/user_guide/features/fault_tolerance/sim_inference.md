@@ -8,8 +8,9 @@
 
 - NodeManager 每个实例维护单个虚拟推理 monitor（仅 vLLM），初始绑定 DP0，DP 缩容提交后自动迁移到新的 DP Master；周期性探测原生引擎 GET /health，首次观察到当前 target READY 后幂等启动虚拟推理循环。
 - 虚拟推理请求直接发往 vLLM 引擎推理面 POST /v1/completions。
-- 虚拟推理达到失败阈值时，仅使 endpoint 呈现 UNHEALTHY/ABNORMAL，不终止进程、不重启引擎。
-- HeartbeatManager 将运行时 `UNHEALTHY` 映射为心跳 `ABNORMAL`；Daemon 连续 5 次观察到 abnormal 后触发 Pod 自杀重调度（K8s 重启容器）。虚拟推理本身不直接终止进程；若开启引擎 relaunch，Controller 还可能收到 abnormal 上报并触发引擎原地重启。
+- 虚拟推理连续失败达到 `max_failure_count` 后，NodeManager 将该 endpoint 的运行时状态降为 `UNHEALTHY`，并在心跳中上报 `ABNORMAL`。
+- NodeManager 对曾观测到 `NORMAL` 的每个 endpoint 单独计数。连续观测到 `ABNORMAL` 的仲裁轮数达到 `heartbeat_fault_report_threshold`（默认 5 轮）后，NodeManager 向 Controller 上报 `ENGINE_DEAD` 故障，不会自行退出。
+- 启用 Controller 容错后，由 Controller 选择恢复策略。若需要兜底，开启且支持[引擎重拉](engine_relaunch.md)时先尝试重拉，重拉失败时转为实例重配置。未开启或不支持重拉时，直接进行实例重配置。
 
 使用虚拟推理功能的优势：
 
@@ -42,7 +43,7 @@
 
 * 当AI Cube利用率峰值低于`npu_usage_threshold`且虚拟推理请求失败时，进一步读取同一引擎的`/metrics`。仅当`vllm:num_requests_waiting_by_reason{reason="capacity"}`可用且所有匹配样本之和为0时，才累计连续失败次数；达到`max_failure_count`后，该endpoint的运行时状态由`READY`降级为`UNHEALTHY`，心跳上报`ABNORMAL`，虚拟推理循环停止。
 * `capacity`等待数大于0表示请求因调度容量（包括KV Cache容量）不足而排队，此时虚拟推理超时不代表引擎失活，不累计失败次数。metrics请求失败、指标缺失或值非法时也不累计；这些情况保留已有失败计数，后续探测成功或AI Cube恢复到阈值以上时再重置。
-* 主动探测失败但AI Cube ≥ threshold视为引擎繁忙，不累计失败；AI Cube采样不可用时不累计失败次数。虚拟推理仅改变状态上报，不会触发进程重启或Pod级恢复。
+* 主动探测失败但 AI Cube 利用率达到或超过 `npu_usage_threshold` 时，视为引擎繁忙，不累计失败次数。AI Cube 采样不可用时也不累计失败次数。
 * 监控循环自身出现未预期异常时，仅记录日志并退避重试，不据此判定引擎异常（不累计失败次数、不降级`UNHEALTHY`）。
 
 ### 核心功能
@@ -52,7 +53,7 @@
 - **主动健康探测**：在业务低负载时向推理面发送轻量`POST /v1/completions`请求，结合NPU AI Cube利用率判断推理引擎是否可用。
 - **静默故障检测**：覆盖引擎进程存活、`/health`正常但NPU卡死、驱动异常等无法通过常规健康检查发现的故障场景。
 - **动态探测间隔**：根据AI Cube利用率峰值自动调整探测频率，在高负载时降低探测频率，低负载时提高探测频率。
-- **异常状态上报**：达到失败阈值后将endpoint运行时状态降级为`UNHEALTHY`，心跳上报`ABNORMAL`，联动`HeartbeatManager`实现节点自愈。
+- **异常状态上报**：虚拟推理失败阈值决定何时将心跳标记为 `ABNORMAL`，心跳异常阈值决定何时向 Controller 上报故障。
 - **SGLang生成式健康检查**：对SGLang引擎通过环境变量`SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION`启用自身生成式健康检查，Motor不发起虚拟推理请求。
 
 ### 约束与限制
@@ -124,7 +125,7 @@
    WARNING: Reach maximum failure count for endpoint 0, set abnormal status
    WARNING: Virtual inference marked endpoint 0 abnormal
    INFO: Native engine rank 0, status change from normal to abnormal
-   ERROR: Reached 5 consecutive abnormal endpoint observations, setting suicide flag for main to handle (k8s pod restart)
+   ERROR: Engine death reported to Controller: endpoint_id=0 (ABNORMAL)
    ```
 
 ### 验证特性

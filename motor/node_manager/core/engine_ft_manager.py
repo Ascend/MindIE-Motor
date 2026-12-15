@@ -43,7 +43,7 @@ _ENGINE_STATUS_NAME_TO_INT = {
 }
 _REPORT_REJECT_BACKOFF_SEC = 60.0
 
-# Maximum lease accepted while an FT transaction freezes suicide handling.
+# Maximum lease accepted while an FT transaction freezes heartbeat arbitration handling.
 MAX_GUARD_LEASE_SEC = 300.0
 # vLLM ScalingMiddleware text while an Elastic EP scale is committing.
 _SCALING_BUSY_MARKER = "currently scaling"
@@ -610,7 +610,7 @@ class EngineFtManager:
 
         Returns True only when the Controller accepted the report — a
         rejected report must neither deduplicate the status nor freeze the
-        suicide arbitration downstream.
+        heartbeat arbitration downstream.
         """
         with self._config_lock:
             fault_data["pod_ip"] = self._config.api_config.pod_ip

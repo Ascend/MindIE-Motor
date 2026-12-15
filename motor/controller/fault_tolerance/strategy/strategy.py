@@ -46,18 +46,18 @@ def level2_strategy(fault_code: int, instance_id: int, config: ControllerConfig)
         int(SpecialFaultCode.ENGINE_DEAD),
         int(SpecialFaultCode.ENGINE_UNHEALTHY),
     }:
-        if not config.fault_tolerance_config.enable_engine_relaunch:
-            return None
         instance = _find_instance(instance_id)
-        if (
-            instance is not None
-            and instance.get_node_managers()
-            and not instance.supports_capability(AgentCapability.ENGINE_RESTART)
+        if config.fault_tolerance_config.enable_engine_relaunch and (
+            instance is None
+            or not instance.get_node_managers()
+            or instance.supports_capability(AgentCapability.ENGINE_RESTART)
         ):
-            return None
-        from motor.controller.fault_tolerance.strategy.engine_ft.engine_relaunch import EngineRelaunchStrategy
+            from motor.controller.fault_tolerance.strategy.engine_ft.engine_relaunch import EngineRelaunchStrategy
 
-        return EngineRelaunchStrategy
+            return EngineRelaunchStrategy
+        from motor.controller.fault_tolerance.strategy.reconfiguration import InstanceReconfigurationStrategy
+
+        return InstanceReconfigurationStrategy
 
     # Hardware recovery causes are selected by the common recovery planner after FT collection.
     return None

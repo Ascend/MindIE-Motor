@@ -128,9 +128,9 @@ class HeartbeatManager(ThreadSafeSingleton):
     def has_abnormal_endpoints(self) -> bool:
         """True when any managed endpoint is ABNORMAL.
 
-        State fact for the Daemon's suicide arbitration — the heartbeat
+        State fact for the Daemon's heartbeat arbitration — the heartbeat
         module only maintains endpoint state; the Daemon decides whether to
-        kill the pod.
+        report a fault.
         """
         with self._endpoint_lock:
             return any(
@@ -141,7 +141,7 @@ class HeartbeatManager(ThreadSafeSingleton):
     def normal_endpoint_ids(self) -> list[int]:
         """Ids of the endpoints currently NORMAL.
 
-        State fact for the Daemon's suicide arbitration: an endpoint that was
+        State fact for the Daemon's heartbeat arbitration: an endpoint that was
         never NORMAL is still cold-starting (model loading) — its ABNORMAL
         observations must not be reported as engine death.
         """
@@ -167,7 +167,7 @@ class HeartbeatManager(ThreadSafeSingleton):
             ]
 
     def retire_endpoints(self, endpoint_ids: list[int]) -> None:
-        """Exclude committed scale-down ranks from heartbeat and suicide facts."""
+        """Exclude committed scale-down ranks from heartbeat and arbitration facts."""
         with self._endpoint_lock:
             self._validate_retire_endpoints_locked(endpoint_ids)
             self._retired_endpoint_ids.update(endpoint_ids)
@@ -186,7 +186,7 @@ class HeartbeatManager(ThreadSafeSingleton):
             raise ValueError("cannot retire unmanaged endpoint ids: %s" % sorted(missing))
 
     def endpoints_generation(self) -> int:
-        """Incremented on every endpoint update (Daemon resets its suicide
+        """Incremented on every endpoint update (Daemon resets its arbitration
         count when this changes).
         """
         with self._endpoint_lock:
@@ -491,7 +491,7 @@ class HeartbeatManager(ThreadSafeSingleton):
                             window_sec=60,
                         )
 
-            # Suicide arbitration moved to the Daemon's process monitor:
+            # Heartbeat arbitration moved to the Daemon:
             # this module only reports the endpoint-state facts.
             with self.config_lock:
                 time.sleep(self.heartbeat_interval_seconds)

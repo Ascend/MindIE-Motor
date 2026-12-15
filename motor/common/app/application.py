@@ -48,7 +48,7 @@ class Application(ABC):
     Parameters
     ----------
     check_interval:
-        Seconds between daemon loop ticks (health checks, suicide poll, etc.).
+        Seconds between daemon loop ticks.
         Subclasses may override via their own config.
     """
 
@@ -167,7 +167,7 @@ class Application(ABC):
         """Run the main event loop until :attr:`stop_event` is set.
 
         Each tick:
-        1.  Call *on_tick* (if provided) — e.g. for suicide checks.
+        1.  Call *on_tick* (if provided).
         2.  Block on ``select([stdin], timeout=self._check_interval)``.
         3.  If stdin is readable, read a line; ``"stop"`` sets the stop event.
 

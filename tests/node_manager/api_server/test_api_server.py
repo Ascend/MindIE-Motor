@@ -263,7 +263,7 @@ def test_engine_restart_abort_unfreezes(client, route_mocks):
     _, mock_daemon_cls = route_mocks
     resp = client.post("/node-manager/engine-restart", json={"action": "abort"})
     assert resp.status_code == 200
-    mock_daemon_cls.return_value.unfreeze_suicide.assert_called_once()
+    mock_daemon_cls.return_value.unfreeze_heartbeat_arbitration.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -319,7 +319,7 @@ def test_engine_restart_concurrent_rejected(client, route_mocks):
 
 
 def test_engine_restart_pull_failure_returns_500(client, route_mocks):
-    """A failed engine pull surfaces as 500 (suicide unfreeze is the Daemon's job)."""
+    """A failed engine pull surfaces as 500 (arbitration unfreeze is the Daemon's job)."""
     mock_hb_cls, mock_daemon_cls = route_mocks
     mock_hb_cls.return_value.is_started_after_restore.return_value = True
     mock_daemon_cls.return_value.restart_engine.side_effect = RuntimeError("pull failed")
@@ -329,19 +329,30 @@ def test_engine_restart_pull_failure_returns_500(client, route_mocks):
     assert resp.status_code == 500
 
 
-def test_node_manager_stop_sigterms_self(client, route_mocks):
-    """stop kills the engines and schedules a delayed self-termination (pod restart)."""
-    _, mock_daemon_cls = route_mocks
+def test_stop_accepts_once_without_waiting_for_cleanup(migration_client, monkeypatch, route_mocks):
+    """Both stop routes share one shutdown and leave engine cleanup to Application."""
+    monkeypatch.setenv("POD_UID", "current")
+    _, daemon = route_mocks
     with (
-        patch("motor.node_manager.api_server.node_manager_api.threading.Timer") as mock_timer_cls,
-        patch("motor.node_manager.api_server.node_manager_api._self_terminate") as mock_terminate,
+        patch("motor.node_manager.api_server.node_manager_api.threading.Timer") as timer,
+        patch("motor.node_manager.api_server.node_manager_api._self_terminate") as terminate,
     ):
-        resp = client.post("/node-manager/stop", json={})
+        first = migration_client.post("/node-manager/stop")
+        retry = migration_client.post("/node-manager/migration/stop", json={"source_uid": "current"})
+        assert first.status_code == retry.status_code == 200
+        assert first.json() == retry.json() == {"message": "Stop accepted"}
+        daemon.return_value.stop.assert_not_called()
+        timer.assert_called_once_with(ANY, terminate)
+        timer.return_value.start.assert_called_once()
 
-    assert resp.status_code == 200
-    mock_daemon_cls.return_value.stop.assert_called_once()
-    mock_timer_cls.assert_called_once_with(0.5, mock_terminate)
-    mock_timer_cls.return_value.start.assert_called_once()
+
+def test_stop_can_retry_after_scheduling_failure(route_mocks):
+    client = TestClient(create_app())
+    with patch("motor.node_manager.api_server.node_manager_api.threading.Timer") as timer:
+        timer.return_value.start.side_effect = [RuntimeError("cannot start thread"), None]
+        assert client.post("/node-manager/stop").status_code == 500
+        assert client.post("/node-manager/stop").status_code == 200
+        assert timer.return_value.start.call_count == 2
 
 
 @pytest.mark.parametrize(
@@ -449,7 +460,7 @@ def test_default_api_preserves_legacy_routes(client):
         assert client.post("/node-manager/pause", content=b"{").status_code == 200
         assert client.post("/node-manager/stop", content=b"{").status_code == 200
         heartbeat.return_value.pause_all_endpoints.assert_called_once_with()
-        daemon.return_value.stop.assert_called_once_with()
+        daemon.return_value.stop.assert_not_called()
 
 
 @pytest.mark.parametrize(

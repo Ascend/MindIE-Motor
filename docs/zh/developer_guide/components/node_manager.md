@@ -17,15 +17,15 @@ Node Manager 是部署在推理节点上的管理进程，负责连接 Controlle
 | 对象 | 源码 | 职责 |
 |------|------|------|
 | Application | motor/common/app/application.py | 基类：模块管理、配置热更新传播、daemon loop、信号处理，封装 Controller / Node Manager 共享的 boilerplate |
-| NodeManager | motor/node_manager/node_manager.py | `Application` 子类：组装模块并运行 daemon loop，每 tick 检查自杀标志 |
+| NodeManager | motor/node_manager/node_manager.py | `Application` 子类：组装模块并运行 daemon loop |
 | NodeManagerConfig | motor/config/node_manager.py | 加载、校验和重载节点配置，推导 endpoint 数量与端口 |
 | NodeManagerAPI | motor/node_manager/api_server/node_manager_api.py | 在后台线程中运行 FastAPI/uvicorn，提供启动、停止和探针接口 |
-| Daemon | motor/node_manager/core/daemon.py | 服务编排器：根据配置发现并实例化原生 Engine 与 KV-store 服务，维护进程监控器与自杀仲裁线程，持有 EngineFtManager |
+| Daemon | motor/node_manager/core/daemon.py | 服务编排器：根据配置发现并实例化原生 Engine 与 KV-store 服务，维护进程监控器与心跳故障仲裁线程，持有 EngineFtManager |
 | NativeEngineService | motor/node_manager/core/services/native_engine/service.py | 原生引擎子进程生命周期管理：构造 `LaunchContext`、拉起/追踪/停止 vLLM/SGLang 进程组、重拉编排（`restart`）、`/health` 就绪等待（`wait_ready`） |
 | 启动加速适配 | motor/node_manager/core/services/native_engine/startup_acceleration.py | 将 Motor 配置映射为 vLLM StartPlan/图复用环境变量与引擎覆盖项，并在拉起前完成 StartPlan 候选文件的 DFX 预检查 |
 | LocalService | motor/node_manager/core/services/memcache/lifecycle.py | memcache 后端生命周期管理：配置准备、子进程拉起（通过 `memcache/worker.py`）、健康检查与重启 |
 | RegisterManager | motor/node_manager/core/register_manager.py | 注册/重注册、校验启动命令、上报物理设备 ID、快照元数据、持久化引擎重拉参数 |
-| HeartbeatManager | motor/node_manager/core/heartbeat_manager.py | 轮询 endpoint 状态、上报心跳、维护暂停/恢复状态；仅报告状态事实，自杀裁决在 Daemon |
+| HeartbeatManager | motor/node_manager/core/heartbeat_manager.py | 轮询 endpoint 状态、上报心跳、维护暂停/恢复状态；仅报告状态事实，由 Daemon 仲裁并上报故障 |
 | EngineFtManager | motor/node_manager/core/engine_ft_manager.py | 轮询引擎 FT 状态接口并上报软件故障给 Controller；由 Daemon 持有，重拉期间暂停/恢复 |
 | ControllerApiClient | motor/node_manager/api_client/controller_api_client.py | 调用 Controller 的注册、重注册、心跳和故障上报接口 |
 
@@ -43,7 +43,7 @@ Node Manager 是部署在推理节点上的管理进程，负责连接 Controlle
    a. `init_modules()` — 根据 `Daemon.has_engine` 动态注册模块：`Daemon`、`NodeManagerAPI`，以及有 Engine 时才注册的 `RegisterManager` 和 `HeartbeatManager`。
    b. `_start_config_watcher()` — 非快照模式下启动配置文件 watcher；快照模式跳过。
    c. `setup_signal_handlers()` — 注册 SIGINT / SIGTERM。
-   d. `_daemon_loop()` — select-based 主循环，每 `daemon_loop_interval` 秒检查自杀标志和 stdin 输入。
+   d. `_daemon_loop()` — select-based 主循环，每 `daemon_loop_interval` 秒检查stdin 输入。
 4. 各模块的初始化行为不变：`NodeManagerAPI.__init__` 在后台线程中启动 FastAPI，`RegisterManager.__init__` 启动注册线程，`Daemon.__init__` 启动进程监控线程。
 
 >[!NOTE] 说明
@@ -66,7 +66,7 @@ Controller 调用 `POST /node-manager/start` 后，处理流程为：
 
 - 收到 `SIGINT`、`SIGTERM` 或标准输入命令 `stop` 时，`Application._handle_signal()` 设置 `stop_event`，daemon loop 退出后执行 `shutdown()`：按注册逆序调用每个模块的 `stop()`，然后停止配置 watcher。
 - `Daemon.stop()` 遍历所有 service 调用 `stop()`：`NativeEngineService.stop()` 对记录的原生引擎进程组发送 `SIGKILL`；`LocalService.stop()` 对 memcache worker 子进程发送 `SIGKILL`。
-- 自杀裁决由 `Daemon` 独立3秒仲裁线程执行：任一 endpoint 连续 5 轮观察保持 `ABNORMAL`（约15秒）时设置自杀标志（引擎重拉/死亡上报的冻结窗口内暂停计数）。daemon loop 每 tick 检查该标志，触发后 `stop_event.set()` 并返回 `-1`，用于触发重调度。
+- `Daemon` 的心跳故障仲裁线程按心跳间隔采样。连续异常达到 `heartbeat_fault_report_threshold`（默认 5 轮）后，向 Controller 上报曾达到 NORMAL 的异常 endpoint。冻结期间暂停计数。
 - `exit_code` 默认返回 `-1`，与旧行为一致（-1 表示 rescheduling）。
 
 ## Node Manager HTTP API
@@ -76,13 +76,13 @@ Node Manager API 默认监听 `api_config.pod_ip:api_config.node_manager_port`�
 | 方法 | 路径 | 响应 | 说明 |
 |------|------|----------|------|
 | POST | /node-manager/start | 200 {} | 校验启动命令并拉起原生引擎；快照恢复时执行恢复准备。 |
-| POST | /node-manager/stop | 200 {"message": "All engine processes stopped successfully."} | 停止全部原生引擎进程后延时 SIGTERM 自身（退出码 `-1` → K8s 重启 Pod），即 Controller 下发的「自杀」指令，用于实例拆除与跨机部分失联协同。 |
-| POST | /node-manager/engine-restart | 200 {"message": ...} | Controller 驱动的容器内引擎重拉：body `{"action": "restart"\|"abort", "instance_id"?}`。`restart` 整体委托 `Daemon.restart_engine`（Daemon 解析启动参数、冻结自杀仲裁、暂停/恢复 EngineFtManager、杀掉并重拉全部引擎，KV-store 不动）；`abort` = 解冻自杀仲裁（重拉失败回退容器重启）。并发 409、快照恢复中 409、无启动记录 400、重拉失败 500 且解冻。 |
+| POST | /node-manager/stop | 200 {"message": "Stop accepted"} | 200 表示已接受停止请求。NodeManager 延时发送 SIGTERM，由主循环停止引擎并退出。重复请求共享一次退出任务，调度失败返回 500，可重试。 |
+| POST | /node-manager/engine-restart | 200 {"message": ...} | Controller 驱动的容器内引擎重拉：body `{"action": "restart"\|"abort", "instance_id"?}`。`restart` 整体委托 `Daemon.restart_engine`（Daemon 解析启动参数、冻结心跳故障仲裁、暂停/恢复 EngineFtManager、杀掉并重拉全部引擎，KV-store 不动）；`abort` = 解冻心跳故障仲裁。并发 409、快照恢复中 409、无启动记录 400、重拉失败 500 且解冻。 |
 | POST | /node-manager/pause | 200 {"status":"ok", ...} | 将全部 endpoint 标记为 `PAUSED`，并返回非 headless 原生引擎的 `engine_metrics_targets`。 |
 | POST | /node-manager/resume | 200 {"status":"ok", ...} | 仅将 `PAUSED` endpoint 恢复为 `NORMAL`。 |
 | POST | /node-manager/fault-tolerance/status | 200 {...} | 查询显式 DP rank 的引擎 FT 状态；仅供 Controller 控制面调用。 |
 | POST | /node-manager/fault-tolerance/apply | 200 {"status":"accepted"} | 下发 `retry` 或 `scale_down`；仅供 Controller 控制面调用。 |
-| POST | /node-manager/fault-tolerance/guard | 200 {"status":"guarded"} | 冻结缩容事务期间的自杀仲裁，lease 最大 300 秒。 |
+| POST | /node-manager/fault-tolerance/guard | 200 {"status":"guarded"} | 冻结缩容事务期间的心跳故障仲裁，lease 最大 300 秒。 |
 | POST | /node-manager/fault-tolerance/finalize | 200 {"status":...} | 提交本地退役 rank 或释放事务 guard。 |
 | GET | /node-manager/status | 200 {"status": true/false} | 返回全部 endpoint 是否为 `NORMAL`；`relaxed=true`（引擎重拉轮询）时无 `ABNORMAL` 即 `true`；无 endpoint 时为 `false`。 |
 | GET | /readiness | 200或503 | Kubernetes Readiness Probe 接口。实例节点 Pod 默认不配置该探针；仅在容器快照默认应用场景下配置，用于判断执行容器 checkpoint 前的稳态点。未到达稳态点时返回 `503`，到达后返回 `200`。 |
@@ -145,7 +145,7 @@ Node Manager API 默认监听 `api_config.pod_ip:api_config.node_manager_port`�
 启用虚推时（见 [虚推健康探测](../../user_guide/features/fault_tolerance/sim_inference.md)），`NativeEngineService` 每个实例维护**单个**虚推 monitor，**仅对 vLLM** 初始绑定 DP0，并在 DP 缩容提交后迁移到新的 DP Master（`TargetIdentity` 不可变，含 instance/endpoint/host/port/engine_type；`VirtualInferenceSpec` 含 role/model/TLS/阈值/超时）。Node Manager 在 pull 时保留本地 endpoint 的候选 spec；收到携带新 master rank 的 finalize 后，master 所在节点安装新 monitor，其他节点清理旧 monitor。SGLang 不创建 Motor 虚推 monitor/worker：由自身在 `GET /health` 中执行生成式健康检查（拉起时强制 `SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=true`），NodeManager/`ProcessSupervisor` 仅做现有 `/health` 心跳。`runtime_state(endpoint, instance_id)` 在 target 身份匹配且首次观察到原生 `/health` `READY` 后幂等启动 `VirtualInferenceWorker`（`motor/node_manager/core/services/native_engine/virtual_inference/`，由 Node Manager 直接执行，不依赖 Engine Server）：
 
 - 虚推模块负责 vLLM 虚推请求（`POST /v1/completions`）、AI Cube 利用率采样与连续失败计数；`ProcessSupervisor` 仍只负责进程与 `/health`。
-- `runtime_state()` 合并二者：虚推标记 abnormal 时，`READY` 降级为 `UNHEALTHY`，心跳照常上报 `ABNORMAL`，连续 5 次后触发自杀重调度。
+- `runtime_state()` 合并二者：虚推标记 abnormal 时，`READY` 降级为 `UNHEALTHY`，心跳照常上报 `ABNORMAL`，连续异常达到阈值后向 Controller 上报故障。
 - 虚推**只改变状态，不终止进程、不重启引擎**；`stop()` 与无有效 target 的 pull 会可靠清理 monitor 及其虚推线程、HTTP client。启动回滚仅在**本轮真正停止 monitor 目标进程**时清理该 monitor；若目标引擎仍存活（如 start 报 "different launch spec" 或仅非 DP0 endpoint 被回滚）则保留原 monitor 继续服务（`stop()` 与 `pull()` 通过 `_pull_lock` 串行）。
 
 ## 原生引擎启动
@@ -208,7 +208,8 @@ Node Manager 从 `engine_config.nnodes` 推导每节点 `local_world_size`。当
 | `api_config.node_manager_port` | `1026` | Node Manager 管理端口 |
 | `endpoint_config.base_port` | `10000` | 当前控制面端口基址；业务/管理端口仍按偶数/奇数生成，管理端口将在剩余消费者迁移后删除 |
 | `basic_config.heartbeat_interval_seconds` | `3` | 向 Controller 上报心跳的周期 |
-| `basic_config.daemon_loop_interval` | `5.0` | daemon loop 检查间隔（秒），控制自杀标志轮询和 stdin 检查频率，支持热更新 |
+| `basic_config.heartbeat_fault_report_threshold` | `5` | 连续多少轮仲裁观察到异常后上报软件故障。取正整数，1 表示首轮上报。 |
+| `basic_config.daemon_loop_interval` | `5.0` | daemon loop 检查间隔（秒），控制stdin 检查频率，支持热更新 |
 | `basic_config.enable_multi_endpoints` | `true` | 是否按 DP 和设备数创建多个 endpoint |
 | `basic_config.nnodes` | `1` | 从 `engine_config.nnodes` 派生的跨节点数量 |
 | `kv_cache_store_config.mode` | `combined` | 部署模式：`combined` 表示 Engine 与 KV-store 在同一 Pod，`separated` 表示 KV-store 独立 Pod（不拉 Engine、不注册、不心跳） |

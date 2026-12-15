@@ -842,7 +842,7 @@ class TestHeartBeatManager:
             ]
         assert heart_beat_manager.has_abnormal_endpoints() is False
 
-    def test_retired_endpoint_is_excluded_from_suicide_facts(self, heart_beat_manager):
+    def test_retired_endpoint_is_excluded_from_arbitration_facts(self, heart_beat_manager):
         with heart_beat_manager._endpoint_lock:
             heart_beat_manager._endpoints = [
                 Endpoint(id=1, ip="192.168.1.1", business_port="8080", status=EndpointStatus.ABNORMAL),

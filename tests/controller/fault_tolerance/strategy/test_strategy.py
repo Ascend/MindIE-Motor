@@ -47,6 +47,7 @@ from motor.controller.fault_tolerance.strategy.strategy import (
 from motor.controller.fault_tolerance.strategy.nm_suicide import NmSuicideStrategy
 from motor.controller.fault_tolerance.strategy.scale_p2d import ScaleP2DStrategy
 from motor.controller.fault_tolerance.strategy.engine_ft.engine_relaunch import EngineRelaunchStrategy
+from motor.controller.fault_tolerance.strategy.reconfiguration import InstanceReconfigurationStrategy
 from motor.config.controller import ControllerConfig
 
 
@@ -402,13 +403,18 @@ def test_level6_strategy_respects_config_switch(mock_instance_manager, decode_in
     "fault_code,scale_down,relaunch,expected",
     [
         (SpecialFaultCode.ENGINE_DEAD, False, True, EngineRelaunchStrategy),
-        (SpecialFaultCode.ENGINE_DEAD, False, False, None),
+        (SpecialFaultCode.ENGINE_DEAD, False, False, InstanceReconfigurationStrategy),
+        (SpecialFaultCode.ENGINE_DEAD, True, False, InstanceReconfigurationStrategy),
+        (SpecialFaultCode.ENGINE_UNHEALTHY, False, False, InstanceReconfigurationStrategy),
+        (SpecialFaultCode.ENGINE_UNHEALTHY, True, False, InstanceReconfigurationStrategy),
         (SpecialFaultCode.ENGINE_DEAD, True, True, EngineRelaunchStrategy),
         (SpecialFaultCode.ENGINE_UNHEALTHY, False, True, EngineRelaunchStrategy),
         (SpecialFaultCode.ENGINE_UNHEALTHY, True, True, EngineRelaunchStrategy),
     ],
 )
-def test_level2_engine_fault_strategy_switch_matrix(mock_config, fault_code, scale_down, relaunch, expected):
+@pytest.mark.parametrize("fast", [False, True])
+def test_level2_engine_fault_strategy_switch_matrix(mock_config, fault_code, scale_down, relaunch, expected, fast):
+    mock_config.fault_tolerance_config.enable_fast_recovery = fast
     mock_config.fault_tolerance_config.enable_dp_scale_down = scale_down
     mock_config.fault_tolerance_config.enable_engine_relaunch = relaunch
 
@@ -443,10 +449,11 @@ def test_hardware_codes_never_select_fast_recovery(mock_config, code, selector):
 
 @pytest.mark.parametrize(
     "supports_restart,expected",
-    [(False, None), (True, EngineRelaunchStrategy)],
+    [(False, InstanceReconfigurationStrategy), (True, EngineRelaunchStrategy)],
 )
+@pytest.mark.parametrize("fault_code", [SpecialFaultCode.ENGINE_DEAD, SpecialFaultCode.ENGINE_UNHEALTHY])
 def test_level2_strategy_requires_engine_restart_capability(
-    mock_instance_manager, mock_config, supports_restart, expected
+    mock_instance_manager, mock_config, supports_restart, expected, fault_code
 ):
     """EngineRelaunch is selected only when the agent declares engine_restart."""
     mock_config.fault_tolerance_config.enable_engine_relaunch = True
@@ -454,7 +461,7 @@ def test_level2_strategy_requires_engine_restart_capability(
     instance.supports_capability.return_value = supports_restart
     mock_instance_manager.return_value.find_instance.return_value = instance
 
-    result = level2_strategy(int(SpecialFaultCode.ENGINE_DEAD), 1, mock_config)
+    result = level2_strategy(int(fault_code), 1, mock_config)
 
     assert result is expected
 

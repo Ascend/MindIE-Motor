@@ -123,8 +123,8 @@ def test_failed_provider_then_retry_preserves_daemon_monitors(daemon, endpoints,
     kv = MagicMock()
     kv.pull.side_effect = [RuntimeError("LocalService exited"), None]
     monkeypatch.setitem(daemon._services, SERVICE_KV_STORE, kv)
-    daemon.start_suicide_arbitration()
-    monitors = daemon._monitor_thread, daemon._suicide_thread
+    daemon.start_heartbeat_arbitration()
+    monitors = daemon._monitor_thread, daemon._arbitration_thread
     ft_started = Event()
     with (
         patch.object(engine.supervisor, "start", side_effect=[False, True, False, True]),
@@ -144,7 +144,7 @@ def test_failed_provider_then_retry_preserves_daemon_monitors(daemon, endpoints,
             daemon.pull_engine(*args, start_kv_store=True)
             assert ft_started.wait(2)
             start_ft.assert_called_once_with(endpoints[:2], instance_id=1)
-            assert monitors == (daemon._monitor_thread, daemon._suicide_thread)
+            assert monitors == (daemon._monitor_thread, daemon._arbitration_thread)
             assert all(thread.is_alive() for thread in monitors)
             assert not daemon._monitor_stop.is_set()
         finally:
@@ -162,7 +162,7 @@ def _check_a5_registration(tmp_path):
     config.kv_cache_store_config.local_config_path = str(tmp_path / "missing.conf")
     with (
         patch.object(Daemon, "_start_process_monitor"),
-        patch.object(Daemon, "start_suicide_arbitration"),
+        patch.object(Daemon, "start_heartbeat_arbitration"),
         patch.object(node_manager, "NodeManagerAPI"),
         patch.object(node_manager, "HeartbeatManager"),
         patch.object(node_manager, "RegisterManager") as registration,
@@ -619,7 +619,7 @@ def test_restart_engine_relaunches_engines_in_place(mock_popen, daemon, endpoint
 
     kv_service.prepare.return_value.assert_called_once_with()
     deadline = time.monotonic() + 1
-    while not engine_ft_manager.resume.called and time.monotonic() < deadline:
+    while daemon.is_engine_restart_in_progress() and time.monotonic() < deadline:
         time.sleep(0.01)
 
     kv_service.stop.assert_not_called()
@@ -641,14 +641,14 @@ def test_successful_relaunch_allows_same_endpoint_fault_to_be_reported_again(dae
     daemon._engine_ft_manager = MagicMock()
     daemon._engine_ft_manager.is_fast_recovery_guard_active.return_value = False
     daemon._instance_id = 7
-    daemon._seen_normal_ep_ids.add(0)
-    daemon._reported_abnormal_ep_ids.add(0)
+    daemon._seen_normal_endpoint_ids.add(0)
+    daemon._reported_abnormal_endpoint_ids.add(0)
 
     with patch("motor.node_manager.core.daemon.time.monotonic", return_value=1000.0):
-        daemon.freeze_suicide(720)
+        daemon.freeze_heartbeat_arbitration(720)
 
     daemon._finish_engine_restart(engine, [Endpoint(id=0, ip="10.0.0.1", business_port="9000")])
-    assert not daemon.is_suicide_frozen()
+    assert not daemon.is_heartbeat_arbitration_frozen()
 
     with (
         patch("motor.node_manager.core.daemon.HeartbeatManager") as heartbeat_cls,
@@ -658,15 +658,15 @@ def test_successful_relaunch_allows_same_endpoint_fault_to_be_reported_again(dae
         heartbeat.endpoints_generation.return_value = 0
         heartbeat.is_within_grace_period.return_value = False
         heartbeat.normal_endpoint_ids.return_value = []
-        heartbeat.has_abnormal_endpoints.return_value = True
         heartbeat.abnormal_endpoint_ids.return_value = [0]
         controller_cls.report_software_fault.return_value = True
         daemon._last_endpoints_generation = 0
 
-        daemon._check_suicide_condition()
+        for _ in range(daemon.config.basic_config.heartbeat_fault_report_threshold):
+            daemon._check_abnormal_endpoints()
 
     controller_cls.report_software_fault.assert_called_once()
-    assert daemon.is_suicide_frozen()
+    assert daemon.is_heartbeat_arbitration_frozen()
 
 
 @pytest.mark.parametrize(
@@ -693,77 +693,7 @@ def test_restart_engine_rejects_invalid_requests(daemon, prepare, error):
         daemon.restart_engine(1)
 
 
-def test_suicide_after_threshold_abnormal_observations(daemon):
-    """Continuous abnormal endpoint observations reach the threshold (k8s-managed container)."""
-    with (
-        patch("motor.node_manager.core.daemon.HeartbeatManager") as mock_hb_cls,
-        patch("motor.node_manager.core.daemon.time.monotonic", return_value=1000.0),
-        patch.dict(os.environ, {"KUBERNETES_SERVICE_HOST": "10.0.0.1"}, clear=False),
-    ):
-        mock_hb = mock_hb_cls.return_value
-        mock_hb.endpoints_generation.return_value = 0
-        mock_hb.is_within_grace_period.return_value = False
-        mock_hb.has_abnormal_endpoints.return_value = True
-
-        daemon._last_endpoints_generation = 0
-        for _ in range(daemon._suicide_threshold):
-            daemon._check_suicide_condition()
-
-    assert daemon.should_suicide() is True
-
-
-def test_no_suicide_when_container_restart_unmanaged(daemon):
-    """docker-only (no external container supervisor): the NodeManager must
-    never suicide on abnormal engines — there is no pod rebuild mechanism,
-    so killing the management plane would lose the service entirely.
-    """
-    with (
-        patch("motor.node_manager.core.daemon.HeartbeatManager") as mock_hb_cls,
-        patch("motor.node_manager.core.daemon.time.monotonic", return_value=1000.0),
-        patch.dict(os.environ, {"KUBERNETES_SERVICE_HOST": "", "POD_NAMESPACE": ""}, clear=False),
-    ):
-        mock_hb = mock_hb_cls.return_value
-        mock_hb.endpoints_generation.return_value = 0
-        mock_hb.is_within_grace_period.return_value = False
-        mock_hb.has_abnormal_endpoints.return_value = True
-
-        daemon._last_endpoints_generation = 0
-        for _ in range(daemon._suicide_threshold * 2):
-            daemon._check_suicide_condition()
-        assert daemon.should_suicide() is False
-        assert daemon._suicide_abnormal_count == 0
-
-
-def test_container_restart_managed_explicit_override(daemon):
-    """An explicit container_restart_managed=true forces the suicide fallback
-    even outside Kubernetes; explicit false keeps the manager alive inside it.
-    """
-    with (
-        patch("motor.node_manager.core.daemon.HeartbeatManager") as mock_hb_cls,
-        patch("motor.node_manager.core.daemon.time.monotonic", return_value=1000.0),
-        patch.dict(os.environ, {"KUBERNETES_SERVICE_HOST": "", "POD_NAMESPACE": ""}, clear=False),
-    ):
-        mock_hb = mock_hb_cls.return_value
-        mock_hb.endpoints_generation.return_value = 0
-        mock_hb.is_within_grace_period.return_value = False
-        mock_hb.has_abnormal_endpoints.return_value = True
-        daemon._last_endpoints_generation = 0
-
-        daemon._config.fault_tolerance_config.container_restart_managed = True
-        for _ in range(daemon._suicide_threshold):
-            daemon._check_suicide_condition()
-        assert daemon.should_suicide() is True
-
-        daemon._should_suicide = False
-        daemon._suicide_abnormal_count = 0
-        daemon._config.fault_tolerance_config.container_restart_managed = False
-        with patch.dict(os.environ, {"KUBERNETES_SERVICE_HOST": "10.0.0.1"}, clear=False):
-            for _ in range(daemon._suicide_threshold):
-                daemon._check_suicide_condition()
-        assert daemon.should_suicide() is False
-
-
-def test_suicide_counter_reset_conditions(daemon):
+def test_arbitration_counter_reset_conditions(daemon):
     """Healthy endpoints, the grace period or a generation change reset the counter."""
     with (
         patch("motor.node_manager.core.daemon.HeartbeatManager") as mock_hb_cls,
@@ -772,26 +702,24 @@ def test_suicide_counter_reset_conditions(daemon):
         mock_hb = mock_hb_cls.return_value
         mock_hb.endpoints_generation.return_value = 0
         mock_hb.is_within_grace_period.return_value = False
-        mock_hb.has_abnormal_endpoints.return_value = True
+        mock_hb.abnormal_endpoint_ids.return_value = [0]
 
         daemon._last_endpoints_generation = 0
-        daemon._suicide_abnormal_count = 4
-        mock_hb.has_abnormal_endpoints.return_value = False
-        daemon._check_suicide_condition()
-        assert daemon._suicide_abnormal_count == 0
+        daemon.abnormal_rounds = {0: 4}
+        mock_hb.abnormal_endpoint_ids.return_value = []
+        daemon._check_abnormal_endpoints()
+        assert not daemon.abnormal_rounds
 
-        daemon._suicide_abnormal_count = 4
+        daemon.abnormal_rounds = {0: 4}
         mock_hb.is_within_grace_period.return_value = True
-        mock_hb.has_abnormal_endpoints.return_value = True
-        daemon._check_suicide_condition()
-        assert daemon._suicide_abnormal_count == 0
+        mock_hb.abnormal_endpoint_ids.return_value = [0]
+        daemon._check_abnormal_endpoints()
+        assert not daemon.abnormal_rounds
 
-        daemon._suicide_abnormal_count = 4
+        daemon.abnormal_rounds = {0: 4}
         mock_hb.endpoints_generation.return_value = 1
-        daemon._check_suicide_condition()
-        assert daemon._suicide_abnormal_count == 0
-
-    assert not daemon.should_suicide()
+        daemon._check_abnormal_endpoints()
+        assert not daemon.abnormal_rounds
 
 
 def test_freeze_suspends_counting_and_expires(daemon):
@@ -803,20 +731,19 @@ def test_freeze_suspends_counting_and_expires(daemon):
         mock_hb = mock_hb_cls.return_value
         mock_hb.endpoints_generation.return_value = 0
         mock_hb.is_within_grace_period.return_value = False
-        mock_hb.has_abnormal_endpoints.return_value = True
+        mock_hb.abnormal_endpoint_ids.return_value = [0]
 
         daemon._last_endpoints_generation = 0
-        daemon.freeze_suicide(60)
-        daemon._suicide_abnormal_count = 4
-        daemon._check_suicide_condition()
-        assert daemon._suicide_abnormal_count == 0
-        assert not daemon.should_suicide()
+        daemon.freeze_heartbeat_arbitration(60)
+        daemon.abnormal_rounds = {0: 4}
+        daemon._check_abnormal_endpoints()
+        assert not daemon.abnormal_rounds
 
     with patch("motor.node_manager.core.daemon.time.monotonic", return_value=1100.0):
-        assert not daemon.is_suicide_frozen()
+        assert not daemon.is_heartbeat_arbitration_frozen()
 
-    daemon.unfreeze_suicide()
-    assert not daemon.is_suicide_frozen()
+    daemon.unfreeze_heartbeat_arbitration()
+    assert not daemon.is_heartbeat_arbitration_frozen()
 
 
 def test_stale_engine_ft_finalize_cannot_release_new_transaction(daemon):
@@ -829,9 +756,9 @@ def test_stale_engine_ft_finalize_cannot_release_new_transaction(daemon):
     with pytest.raises(RuntimeError, match="stale engine FT transaction finalize"):
         daemon.finalize_engine_ft_transaction("old", [], False)
 
-    assert daemon.is_suicide_frozen()
+    assert daemon.is_heartbeat_arbitration_frozen()
     daemon.finalize_engine_ft_transaction("new", [], False)
-    assert not daemon.is_suicide_frozen()
+    assert not daemon.is_heartbeat_arbitration_frozen()
 
 
 def test_engine_ft_commit_promotes_virtual_inference_to_new_master(daemon):
@@ -877,26 +804,26 @@ def test_commit_retired_endpoint_validates_all_monitors_before_mutation(daemon):
 def test_freeze_does_not_shorten_existing_relaunch_window(daemon):
     """A concurrent short death-report freeze must not replace relaunch freeze."""
     with patch("motor.node_manager.core.daemon.time.monotonic", return_value=1000.0):
-        daemon.freeze_suicide(720)
+        daemon.freeze_heartbeat_arbitration(720)
 
     with patch("motor.node_manager.core.daemon.time.monotonic", return_value=1001.0):
-        daemon.freeze_suicide(180)
+        daemon.freeze_heartbeat_arbitration(180)
 
     # 1500 is between the short deadline (1181) and the relaunch deadline (1720).
     # A direct-assignment regression would expire here; max-based behavior stays frozen.
     with patch("motor.node_manager.core.daemon.time.monotonic", return_value=1500.0):
-        assert daemon.is_suicide_frozen()
-    assert daemon._suicide_freeze_until == 1720.0
+        assert daemon.is_heartbeat_arbitration_frozen()
+    assert daemon._arbitration_freeze_until == 1720.0
 
     with patch("motor.node_manager.core.daemon.time.monotonic", return_value=1179.0):
-        assert daemon.is_suicide_frozen()
+        assert daemon.is_heartbeat_arbitration_frozen()
 
     with patch("motor.node_manager.core.daemon.time.monotonic", return_value=1721.0):
-        assert not daemon.is_suicide_frozen()
+        assert not daemon.is_heartbeat_arbitration_frozen()
 
 
 def test_engine_death_reported_and_deduped_by_pid(daemon):
-    """A dead engine PID freezes suicide and reports once; a fresh PID reports again."""
+    """A dead engine PID freezes heartbeat arbitration and reports once; a fresh PID reports again."""
     with (
         patch("motor.node_manager.core.daemon.ControllerApiClient") as mock_client_cls,
         patch("motor.node_manager.core.daemon.time.monotonic", return_value=1000.0),
@@ -910,7 +837,7 @@ def test_engine_death_reported_and_deduped_by_pid(daemon):
         daemon._handle_engine_deaths([(12345, 0)])
         daemon._handle_engine_deaths([(54321, 0)])
 
-        assert daemon.is_suicide_frozen()
+        assert daemon.is_heartbeat_arbitration_frozen()
         assert mock_client_cls.report_software_fault.call_count == 2
         fault = mock_client_cls.report_software_fault.call_args_list[0][0][0]
         assert fault["engine_id"] == 0
@@ -921,9 +848,7 @@ def test_engine_death_reported_and_deduped_by_pid(daemon):
 
 
 def test_engine_death_report_failure_retried_without_freeze(daemon):
-    """A failed report is neither deduped nor frozen: the next round retries and
-    the container-restart fallback stays live.
-    """
+    """A failed report is neither deduped nor frozen: a later observation can retry."""
     with (
         patch("motor.node_manager.core.daemon.ControllerApiClient") as mock_client_cls,
         patch("motor.node_manager.core.daemon.time.monotonic", return_value=1000.0),
@@ -932,19 +857,19 @@ def test_engine_death_report_failure_retried_without_freeze(daemon):
         mock_client_cls.report_software_fault.side_effect = RuntimeError("controller down")
         daemon._handle_engine_deaths([(12345, 0)])
         assert 12345 not in daemon._reported_dead_pids
-        assert not daemon.is_suicide_frozen()
+        assert not daemon.is_heartbeat_arbitration_frozen()
 
         mock_client_cls.report_software_fault.side_effect = None
         mock_client_cls.report_software_fault.return_value = True
         daemon._handle_engine_deaths([(12345, 0)])
         assert 12345 in daemon._reported_dead_pids
-        assert daemon.is_suicide_frozen()
+        assert daemon.is_heartbeat_arbitration_frozen()
         assert mock_client_cls.report_software_fault.call_count == 2
 
 
 def test_engine_death_report_rejected_not_deduped_not_frozen(daemon):
     """A report the Controller did not accept (accepted=false) must not be
-    deduplicated and must not freeze suicide — no relaunch is coming.
+    deduplicated and must not freeze heartbeat arbitration — no relaunch is coming.
     """
     with (
         patch("motor.node_manager.core.daemon.ControllerApiClient") as mock_client_cls,
@@ -954,12 +879,12 @@ def test_engine_death_report_rejected_not_deduped_not_frozen(daemon):
         mock_client_cls.report_software_fault.return_value = False
         daemon._handle_engine_deaths([(12345, 0)])
         assert 12345 not in daemon._reported_dead_pids
-        assert not daemon.is_suicide_frozen()
+        assert not daemon.is_heartbeat_arbitration_frozen()
 
         mock_client_cls.report_software_fault.return_value = True
         daemon._handle_engine_deaths([(12345, 0)])
         assert 12345 in daemon._reported_dead_pids
-        assert daemon.is_suicide_frozen()
+        assert daemon.is_heartbeat_arbitration_frozen()
 
 
 def test_engine_death_not_reported_before_instance_start(daemon):
@@ -974,8 +899,7 @@ def test_engine_death_not_reported_before_instance_start(daemon):
 
 def test_engine_death_reported_without_freeze_when_relaunch_disabled(daemon):
     """With enable_engine_relaunch off the death is still reported, but the
-    suicide arbitration is not frozen — the container-restart fallback (k8s)
-    stays live instead of waiting out the freeze window.
+    heartbeat arbitration continues.
     """
     with (
         patch("motor.node_manager.core.daemon.ControllerApiClient") as mock_client_cls,
@@ -990,7 +914,7 @@ def test_engine_death_reported_without_freeze_when_relaunch_disabled(daemon):
 
         assert mock_client_cls.report_software_fault.call_count == 1
         assert 12345 in daemon._reported_dead_pids
-        assert not daemon.is_suicide_frozen()
+        assert not daemon.is_heartbeat_arbitration_frozen()
 
 
 def test_abnormal_cold_start_endpoint_not_reported(daemon):
@@ -1003,20 +927,21 @@ def test_abnormal_cold_start_endpoint_not_reported(daemon):
         mock_hb = mock_hb_cls.return_value
         mock_hb.endpoints_generation.return_value = 0
         mock_hb.is_within_grace_period.return_value = False
-        mock_hb.has_abnormal_endpoints.return_value = True
         mock_hb.abnormal_endpoint_ids.return_value = [0, 1]
         mock_hb.normal_endpoint_ids.return_value = []
         mock_client_cls.report_software_fault.return_value = True
 
         daemon._last_endpoints_generation = 0
         for _ in range(5):
-            daemon._check_suicide_condition()
+            daemon._check_abnormal_endpoints()
 
         assert mock_client_cls.report_software_fault.call_count == 0
 
 
-def test_abnormal_after_normal_reported_until_recovery(daemon):
+@pytest.mark.parametrize("threshold", [1, 3, 5])
+def test_abnormal_after_normal_reported_until_recovery(daemon, threshold):
     """Once an endpoint turned NORMAL, its ABNORMAL is reported — once, until recovery."""
+    daemon.config.basic_config.heartbeat_fault_report_threshold = threshold
     with (
         patch("motor.node_manager.core.daemon.HeartbeatManager") as mock_hb_cls,
         patch("motor.node_manager.core.daemon.ControllerApiClient") as mock_client_cls,
@@ -1027,38 +952,42 @@ def test_abnormal_after_normal_reported_until_recovery(daemon):
         mock_hb.is_within_grace_period.return_value = False
         mock_client_cls.report_software_fault.return_value = True
 
-        mock_hb.has_abnormal_endpoints.return_value = False
+        mock_hb.abnormal_endpoint_ids.return_value = []
         mock_hb.normal_endpoint_ids.return_value = [0]
         daemon._last_endpoints_generation = 0
         daemon._instance_id = 7
-        daemon._check_suicide_condition()
+        daemon._check_abnormal_endpoints()
 
-        mock_hb.has_abnormal_endpoints.return_value = True
         mock_hb.abnormal_endpoint_ids.return_value = [0]
         mock_hb.normal_endpoint_ids.return_value = []
-        daemon._check_suicide_condition()
-        daemon._check_suicide_condition()
+        for _ in range(threshold - 1):
+            daemon._check_abnormal_endpoints()
+        mock_client_cls.report_software_fault.assert_not_called()
+        daemon._check_abnormal_endpoints()
         assert mock_client_cls.report_software_fault.call_count == 1
-        assert daemon.is_suicide_frozen()
+        assert daemon.is_heartbeat_arbitration_frozen()
 
-        daemon.unfreeze_suicide()
-        mock_hb.has_abnormal_endpoints.return_value = False
-        daemon._check_suicide_condition()
-        assert daemon._reported_abnormal_ep_ids == set()
-        mock_hb.has_abnormal_endpoints.return_value = True
-        daemon._check_suicide_condition()
+        daemon.unfreeze_heartbeat_arbitration()
+        mock_hb.normal_endpoint_ids.return_value = [0]
+        mock_hb.abnormal_endpoint_ids.return_value = []
+        daemon._check_abnormal_endpoints()
+        assert daemon._reported_abnormal_endpoint_ids == set()
+        mock_hb.normal_endpoint_ids.return_value = []
+        mock_hb.abnormal_endpoint_ids.return_value = [0]
+        for _ in range(threshold):
+            daemon._check_abnormal_endpoints()
         assert mock_client_cls.report_software_fault.call_count == 2
 
 
-def test_fast_recovery_guard_prevents_health_probe_suicide(daemon):
+def test_fast_recovery_guard_suspends_heartbeat_arbitration(daemon):
     daemon._engine_ft_manager.is_fast_recovery_guard_active = MagicMock(return_value=True)
     with patch("motor.node_manager.core.daemon.HeartbeatManager") as heartbeat_cls:
         heartbeat = heartbeat_cls.return_value
         heartbeat.endpoints_generation.return_value = daemon._last_endpoints_generation
-        heartbeat.has_abnormal_endpoints.return_value = True
-        daemon._check_suicide_condition()
-    heartbeat.has_abnormal_endpoints.assert_not_called()
-    assert not daemon._should_suicide
+        daemon.abnormal_rounds = {0: 2}
+        daemon._check_abnormal_endpoints()
+    heartbeat.abnormal_endpoint_ids.assert_not_called()
+    assert not daemon.abnormal_rounds
 
 
 @pytest.mark.parametrize("explicit", [False, True])
@@ -1107,3 +1036,41 @@ def test_restart_restores_retired_endpoints_and_invalidates_old_guard(daemon, pr
     else:
         hb.return_value.reset_after_engine_restart.assert_not_called()
         daemon._engine_ft_manager.reset_retired_endpoints.assert_not_called()
+
+
+def test_abnormal_rounds_are_independent_per_endpoint(daemon):
+    daemon.config.basic_config.heartbeat_fault_report_threshold = 2
+    daemon._last_endpoints_generation = 0
+    with (
+        patch("motor.node_manager.core.daemon.HeartbeatManager") as manager,
+        patch.object(daemon, "_report_abnormal_engines") as report,
+    ):
+        hb = manager.return_value
+        hb.endpoints_generation.return_value = 0
+        hb.is_within_grace_period.return_value = False
+        for normal, abnormal in [([1], [0]), ([0], [1]), ([1], [0]), ([0], [1])]:
+            hb.normal_endpoint_ids.return_value = normal
+            hb.abnormal_endpoint_ids.return_value = abnormal
+            daemon._check_abnormal_endpoints()
+        report.assert_not_called()
+        daemon._check_abnormal_endpoints()
+        report.assert_called_once_with([1])
+
+
+def test_abnormal_endpoint_retries_next_round_until_accepted(daemon):
+    daemon.config.basic_config.heartbeat_fault_report_threshold = 2
+    daemon.config.fault_tolerance_config.enable_engine_relaunch = False
+    daemon._last_endpoints_generation = 0
+    daemon._seen_normal_endpoint_ids.add(0)
+    with (
+        patch("motor.node_manager.core.daemon.HeartbeatManager") as manager,
+        patch.object(daemon, "_report_engine_death", side_effect=[False, True]) as report,
+    ):
+        hb = manager.return_value
+        hb.endpoints_generation.return_value = 0
+        hb.is_within_grace_period.return_value = False
+        hb.normal_endpoint_ids.return_value = []
+        hb.abnormal_endpoint_ids.return_value = [0]
+        for expected_calls in (0, 1, 2, 2):
+            daemon._check_abnormal_endpoints()
+            assert report.call_count == expected_calls

@@ -786,14 +786,12 @@ OSError: Repo id must be in the form 'repo_name' or 'namespace/repo_name': '/wro
 
 ERROR:    Application startup failed. Exiting.
 (NodeManager pid=237) ERROR 08-27 16:19:26 [node_manager][heartbeat_manager.py:267] Failed to get engine server status from 192.168.1.12:10001: send request http://192.168.1.12:10001/status error: HTTPConnectionPool(host='192.168.1.12', port=10001): Max retries exceeded with url: /status (Caused by NewConnectionError("HTTPConnection(host='192.168.1.12', port=10001): Failed to establish a new connection: [Errno 111] Connection refused"))
-(NodeManager pid=237) ERROR 08-27 16:19:41 [node_manager][heartbeat_manager.py:380] Reached 5 consecutive abnormal heartbeats, setting suicide flag for main to handle...
-(NodeManager pid=237) INFO 08-27 16:19:47 [__main__][main.py:40] exit_code: -1
 ```
 
 **定位思路/可能原因**
 
-`model` 路径不是机器上实际存在的权重目录，vLLM 按 Hugging Face repo id 解析失败后退出，NodeManager 心跳失败后自杀。
+引擎容器内不存在 `model` 指定的权重目录。vLLM 尝试将该路径解析为 Hugging Face 仓库 ID，解析失败后退出，因此 NodeManager 无法连接引擎。NodeManager 检测到引擎进程退出后会直接向 Controller 上报故障，无需等待心跳连续异常达到阈值。NodeManager 不会因此自行退出。
 
 **解决方案**
 
-检查 user_config 中 prefill / decode 的 `model` 路径，改为机器上实际存在的权重目录。
+检查 Prefill 和 Decode 容器内的权重挂载路径，确保 `user_config.json` 中的 `model` 指向容器内可访问的权重目录。仅重拉引擎无法修复路径错误。

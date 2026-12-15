@@ -247,6 +247,12 @@ their existing cancellation rules. Cancellation reports its cause separately fro
   rollback. Common scheduling does not identify these behaviors through class-name strings.
 - `engine_recovery/planner.py` maps recovery causes to fast-recovery strategies, classified evidence scenes to
   initial strategies, and `FailurePolicy` directly to selected strategies; scene classification preserves evidence priority.
+- `level2_strategy` supplies the `ENGINE_DEAD` / `ENGINE_UNHEALTHY` base fallback: relaunch when enabled and supported,
+  otherwise whole-instance reconfiguration. Fast recovery and shrink may take precedence, but their switches
+  do not gate this native fallback. Relaunch failure hands off through `FailurePolicy.RELAUNCH` to reconfiguration.
+  Hardware code mappings retain their existing behavior; do not add planner switch exceptions.
+- Engine relaunch failure returns FAILED directly to the Controller; there is no intermediate abort/unfreeze
+  stage for undispatched NodeManagers. Explicit strategy cancellation retains abort cleanup in the worker finally block.
 - `build_native_plan` completes native level/code/role selection after fast recovery or DP shrink fails;
   FM passes the current native mapping only after the previous task returns. HEALTHY/L1 faults alone never trigger teardown.
   Severe faults without a native strategy use whole-instance reconfiguration when the actual engine Pod policy
@@ -326,7 +332,7 @@ their existing cancellation rules. Cancellation reports its cause separately fro
 | `motor/controller/fault_tolerance/engine_recovery/serving.py` | Immutable surviving-endpoint projections used for Coordinator DEL/ADD/SET publication |
 | `motor/controller/fault_tolerance/strategy/strategy.py` | Strategy map generation (including A2 isolation Prefill/Decode/multi-pod union→NmSuicide; other Decode L6→ScaleP2D) |
 | `motor/controller/fault_tolerance/strategy/engine_ft/fast_recovery.py` | Existing recovery policies invoked by the common owner |
-| `motor/controller/fault_tolerance/strategy/engine_ft/engine_relaunch.py` | Engine relaunch with existing container-restart fallback |
+| `motor/controller/fault_tolerance/strategy/engine_ft/engine_relaunch.py` | Engine relaunch with failure handoff to Controller whole-instance reconfiguration |
 | `motor/controller/fault_tolerance/strategy/reconfiguration.py` | Whole-instance recovery, including escalation from fast recovery or engine relaunch. When both `enable_kv_migration` and `enable_kv_migration_on_reconfiguration` are enabled, registered source Pods drain concurrently after isolation and share one deadline before stop dispatch. The config loader accepts the former `enable_hw_evacuate_migration` key when the new key is absent. |
 | `motor/controller/fault_tolerance/kv_migration_service.py` | Whole-instance recovery checks each target's effective fault level, isolation and recovery state before inventory and again before submission. Only members with the same instance ID, Pod IP and registered UID in both checks remain eligible. A UID-guarded stop counts as complete if the responding NodeManager explicitly identifies a replacement Pod at the same address. |
 | `motor/controller/fault_tolerance/scale_in_migration.py` | Kubernetes target liveness checks for recovery and voluntary KV exit. Shares terminating ingress Pods' drain acknowledgements by instance generation and Pod UID, and restricts Kubernetes migration targets to retained workloads in the same service. |
