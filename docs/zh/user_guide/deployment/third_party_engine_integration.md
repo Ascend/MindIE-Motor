@@ -92,7 +92,7 @@ curl -X POST http://<controller-host>:1026/controller/adopt_instance \
 | `model_name` | string | 是 | 对外模型名 |
 | `engine_type` | string | 否 | `vllm`（默认）或 `sglang`；`agent_type=external` 时仅支持 `vllm` |
 | `role` | string | 是 | `prefill` / `decode` / `union` / `encode` |
-| `parallel_config` | object | 是 | 最小只需 `dp_size`（必须 ≥1）；`world_size` / `local_world_size` 会按 `pcp*tp*pp` 推导 |
+| `parallel_config` | object | 是 | 最小只需 `dp_size`（必须 ≥1）；`world_size` 按 `dp_size*pcp*tp*pp` 推导，`local_world_size` 按 `pcp*tp*pp` 推导 |
 | `nnodes` | int | 否 | 跨节点 PCP 的节点数，默认 1；DP 多 Pod 时保持 1 |
 | `enable_multi_endpoints` | bool | 否 | 多 endpoint 模式，默认 `true`；三方实例建议保持 `true` |
 | `pod_ip` | string | 是 | agent 所在 Pod/节点 IP；心跳的 `ip` 必须与之一致 |
@@ -155,13 +155,15 @@ Controller 按以下规则构造运行时 `device_infos`，客户端通常无需
 
 ```text
 E = 本节点 endpoint 数
-D = device_num // E            # 要求整除；device_num 省略时 D = local_world_size
+D = device_num // E            # 要求整除，且必须等于 local_world_size（即 device_num = local_world_size * E）；device_num 省略时 D = local_world_size
 
 对第 k 个 endpoint（请求内顺序），最终 id = endpoint.id：
   device_id = k * D + j        # 容器内本地序号
   rank_id   = endpoint.id * D + j
   j = 0..D-1
 ```
+
+`D` 与 `local_world_size` 不一致时，Controller 拒绝纳管并返回 400（`invalid_topology`）。
 
 `device_id` 的构造前提是**容器可见 NPU 号连续（0..N-1，device-plugin remap）**。直通物理号（例如 `0,1,12,13`）或单容器 `device_offset` 场景，硬件故障可能归因到错误实例，此时应在 `endpoints[].device_infos` 中显式提供 `device_id`（字符串或整数均可）；即使请求里带了 `rank_id`，Controller 也会忽略并按上述公式重算。
 
@@ -207,10 +209,10 @@ D = device_num // E            # 要求整除；device_num 省略时 D = local_w
 
 | HTTP | 场景 | agent 动作 |
 |------|------|------------|
-| 400 | 字段非法、`dp_size<1`、endpoint 数超过 `dp_size`、`node_rank>=nnodes`、单 endpoint 模式不是 `id=0`、`device_num` 缺失或不整除、`engine_ft` 未给 endpoint id 等 | 修正请求后重试 |
+| 400 | 字段非法、`dp_size<1`、endpoint 数超过 `dp_size`、`node_rank>=nnodes`、单 endpoint 模式不是 `id=0`、`device_num` 缺失、不整除或与 `local_world_size` 不匹配、`engine_ft` 未给 endpoint id 等 | 修正请求后重试 |
 | 409 | `instance_id` / `job_name` / `pod_ip` / endpoint id 冲突，或拓扑（含 `nnodes`、headless、端口、`device_infos`）与首次纳管不一致 | 停止重试并上报编排器 |
 | 500 | Controller 内部错误 | 退避重试并告警 |
-| 503 | Controller 非 master / 正在主备切换 | 指数退避后重试 |
+| 503 | 管理面接口（adopt/heartbeat）不校验 master 角色，非 master 时不返回该码；仅 `GET /readiness` 在非 master（或整体不健康）时返回 503，心跳返回 503 表示实例不存在 | 纳管前先用 `GET /readiness` 确认目标是 master；心跳返回 503 按实例不存在重新 adopt |
 
 错误响应格式：
 
@@ -310,5 +312,5 @@ GET /node-manager/status
 - [ ] 持久化 adopt 返回的 `instance_id` 与 `endpoints[].id`。
 - [ ] 实现 `GET /node-manager/status`。
 - [ ] 按 3 秒周期发送 `POST /controller/heartbeat`，`status` 的 id 集合与注册一致。
-- [ ] 处理 adopt 的 400/409/503 与 heartbeat 的 503（重新 adopt）。
+- [ ] 处理 adopt 的 400/409 与 heartbeat 的 503（重新 adopt）；纳管前用 `GET /readiness` 确认 Controller 是 master。
 - [ ] 按需声明 `stop` / `engine_restart` / `engine_ft`。

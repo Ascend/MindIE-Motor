@@ -18,6 +18,7 @@
 dnf install -y \
     munge munge-libs munge-devel \
     gcc gcc-c++ make rpm-build \
+    autoconf automake pkgconf python3 \
     pam-devel readline-devel \
     hwloc hwloc-devel \
     json-c json-c-devel \
@@ -33,6 +34,8 @@ dnf install -y \
 ```bash
 rpmbuild -ta slurm-25.05.2.tar.bz2
 ```
+
+`rpmbuild` 会按 `slurm.spec` 的 `BuildRequires` 校验构建依赖，缺失时直接报错中止（例如 `error: Failed build dependencies: autoconf is needed by slurm-25.05.2-1.aarch64`）。上一步的依赖清单已包含 `autoconf`、`automake`、`pkgconf`、`python3`；另请确认 `systemd` 与 `perl-ExtUtils-MakeMaker` 已安装（`perl-devel` 不保证覆盖 `perl(ExtUtils::MakeMaker)` 虚拟依赖）。
 
 RPM 生成在 `/root/rpmbuild/RPMS/$(uname -m)/`。
 
