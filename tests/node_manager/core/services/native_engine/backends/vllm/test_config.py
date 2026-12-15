@@ -236,10 +236,10 @@ _UCM_INLINE = {
 }
 
 
-def _make_prefill_with_store(store_connector: dict) -> VLLMConfig:
-    """Prefill VLLMConfig whose kv_transfer_config is MultiConnector[Mooncake, store]."""
+def _make_prefill_with_store(store_connector: dict, role: str = "prefill") -> VLLMConfig:
+    """VLLMConfig whose kv_transfer_config is MultiConnector[Mooncake, store]."""
     endpoint_config = _make_endpoint_config(dp_size=1, tp_size=4)
-    endpoint_config.role = "prefill"
+    endpoint_config.role = role
     endpoint_config.deploy_config.engine_config.set(
         "kv_transfer_config",
         {
@@ -298,6 +298,28 @@ def test_ascend_store_still_gets_lookup_rpc_port():
 
     assert store["kv_role"] == "kv_producer"
     assert store["kv_connector_extra_config"]["lookup_rpc_port"] == str(config.endpoint_config.instance_id)
+
+
+def _preempt_offload_store() -> dict:
+    return {
+        "kv_connector": "PreemptOffloadConnector",
+        "kv_role": "kv_consumer",
+        "kv_connector_extra_config": {"cpu_bytes_to_use_per_rank": 4294967296},
+    }
+
+
+@pytest.mark.parametrize(("role", "expected_kv_role"), [("prefill", "kv_producer"), ("decode", "kv_consumer")])
+def test_preempt_offload_store_starts_without_port_injection(role, expected_kv_role):
+    """PreemptOffloadConnector as the store must start instead of raising 'is not supported'."""
+    config = _make_prefill_with_store(_preempt_offload_store(), role=role)
+    config.initialize()
+    store = json.loads(config.kv_transfer_config)["kv_connector_extra_config"]["connectors"][1]
+
+    assert store["kv_role"] == expected_kv_role
+    extra = store["kv_connector_extra_config"]
+    assert extra == {"cpu_bytes_to_use_per_rank": 4294967296}
+    assert "lookup_rpc_port" not in extra
+    assert "mooncake_rpc_port" not in extra
 
 
 def test_unknown_store_connector_still_raises():
