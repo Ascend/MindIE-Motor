@@ -217,6 +217,8 @@ class VLLMConfig:
             kv_config[constants.KV_CONNECTOR_EXTRA_CONFIG][constants.LOOKUP_RPC_PORT] = str(
                 self.endpoint_config.instance_id
             )
+        elif connector == constants.PREEMPT_OFFLOAD_CONNECTOR:
+            return
         else:
             raise ValueError(f"{connector} is not supported")
 
