@@ -107,3 +107,14 @@ def test_get_mul_token_for_base64_and_local():
             image_utils.get_mul_token(path)
     finally:
         os.remove(path)
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_remote_image_has_a_workload_without_fetching(scheme):
+    assert image_utils.get_mul_token(f"{scheme}://images.invalid/example.png") == 1
+
+
+@pytest.mark.parametrize("source", ["https:///missing-host", "file:///tmp/image.png", "ftp://example.org/image.png"])
+def test_unsupported_image_source_is_rejected(source):
+    with pytest.raises(ValueError):
+        image_utils.get_mul_token(source)

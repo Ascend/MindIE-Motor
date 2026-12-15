@@ -237,6 +237,8 @@ MindIE Motor部署EPD分离只需修改user_config.json配置文件后，通过d
 
 2. 发送多模态推理请求，验证请求经过E实例编码后再由P/D实例完成预填充与解码（将`{coordinator_ip}:{port}`替换为Coordinator服务地址与端口，参考[MindIE Motor快速开始](../../quick_start.md)）。
 
+   `image_url.url` 支持内联图片数据和 HTTP(S) 图片地址。使用远程图片时，请使用引擎允许访问的媒体域名，并确保 E 实例能够读取该地址。Coordinator 按每张远程图片一个负载单位估算。使用媒体缓存时，请为不同内容使用不同 URL。
+
    ```bash
    curl -X POST http://{coordinator_ip}:{port}/v1/chat/completions \
      -H "Content-Type: application/json" \
