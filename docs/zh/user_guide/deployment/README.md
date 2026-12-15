@@ -293,7 +293,7 @@ vim ./config/env.json
      > - **单个 P 实例申请的 NPU 卡数** = `single_p_instance_pod_num` × `p_pod_npu_num`
      > - **单个 P 实例运行所需的 NPU 卡数** = `data_parallel_size` × `tensor_parallel_size` × `pipeline_parallel_size`
      >
-     > 单个 D 实例运行所需的 NPU 卡数也按上述公式计算，公式中的参数取该 D 实例的配置值。每个 P 实例或 D 实例申请的 NPU 卡数，必须大于或等于该实例运行所需的 NPU 卡数。
+     > 单个 D 实例运行所需的 NPU 卡数也按上述公式计算，参数取该 D 实例的配置值。当 PCP 并行度大于 `1` 时，还需将上述公式的计算结果乘以该实例的 PCP 并行度（`prefill_context_parallel_size`）。DCP 无需额外增加卡数。未开启 PCP 时，DCP 复用 TP 组内的卡，TP 并行度必须是 DCP 并行度的整数倍。PCP 与 DCP 同时开启时，具体配置约束请参考推理引擎的相关说明。每个实例申请的 NPU 卡数必须大于或等于该实例所需的卡数。
 
       | 配置项 | 取值类型 | 取值范围 | 配置说明 |
       | --- | --- | --- | --- |
@@ -306,6 +306,8 @@ vim ./config/env.json
       | data_parallel_size | int | ≥1 | 数据并行（DP）数 |
       | tensor_parallel_size | int | ≥1 | 张量并行（TP）数 |
       | pipeline_parallel_size | int | ≥1 | 流水线并行（PP）数 |
+      | prefill_context_parallel_size | int | ≥1 | 预填充上下文并行度（PCP） |
+      | decode_context_parallel_size | int | ≥1 | 解码上下文并行度（DCP） |
 
 4. <a id="step0003"></a>同步启动脚本配置。
 
@@ -406,7 +408,7 @@ curl -X POST http://<coordinator管理服务所在服务器的IP地址>:1025/v1/
 ```output
 容器内服务已终止，可执行以下命令重新部署服务。
 python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/config --start --container-name motor-ctrl --role coordinator,controller --pod-ip <本机IP地址> --nic-name <本机主网卡名称>
-运行日志：examples/motor_workspace/motor-ctrl/ctrl/log/docker-coordinator-controller-<时间戳>.log
+运行日志：examples/motor_workspace/motor-ctrl/ctrl/log/docker-coordinator_controller-<时间戳>.log
 ```
 
 如需查阅常用特性的开启方式，请参见[PD分离服务部署常用特性使用指导](./k8s/pd_disaggregation_deployment.md#特性配置)；若要查看Motor已支持的全部特性，请点击[Motor特性支持](../features/supported_features.md)。

@@ -59,19 +59,21 @@
    >[!NOTE] 说明
    >上述Motor配置仅给出一种可行的模型切分示例，用户可根据实际情况调整模型划分策略，关注以下表中参数即可，但必须满足以下公式的限制：
    >
-   > - **单个 混部 实例申请的 NPU 卡数** = `single_hybrid_instance_pod_num` × `hybrid_pod_npu_num`
-   > - **单个 混部 实例运行所需的 NPU 卡数** = `data_parallel_size` × `tensor_parallel_size` × `pipeline_parallel_size`
+   > - **单个混部实例申请的 NPU 卡数** = `single_hybrid_instance_pod_num` × `hybrid_pod_npu_num`
+   > - **单个混部实例运行所需的 NPU 卡数** = `data_parallel_size` × `tensor_parallel_size` × `pipeline_parallel_size`
    >
-   > 申请的 NPU 卡数必须大于或等于运行所需的 NPU 卡数。
+   > 当 PCP 并行度大于 `1` 时，计算单个混部实例运行所需的 NPU 卡数时，还需额外乘以该实例的 PCP 并行度（`prefill_context_parallel_size`）。DCP 无需额外增加卡数。未开启 PCP 时，DCP 复用 TP 组内的卡，TP 并行度必须是 DCP 并行度的整数倍。PCP 与 DCP 同时开启时，具体配置约束请参考推理引擎的相关说明。单个混部实例申请的 NPU 卡数必须大于或等于该实例运行所需的 NPU 卡数。
 
    | 配置项 | 取值类型 | 取值范围 | 配置说明 |
    | :--- | :--- | :--- | :--- |
    | hybrid_instances_num | int | ≥1 | 混部实例数量。 |
    | single_hybrid_instance_pod_num | int | ≥1 | 1 个混部实例拆成几个 Pod。 |
    | hybrid_pod_npu_num | int | ≥1，单 Pod 最大 16 卡 | 每个混部 Pod 使用的 NPU 卡数。 |
-   | data_parallel_size | int | ≥1 | 数据并行（DP）数。写在 `motor_engine_union_config.engine_config`。 |
-   | tensor_parallel_size | int | ≥1 | 张量并行（TP）数。写在 `motor_engine_union_config.engine_config`。 |
-   | pipeline_parallel_size | int | ≥1 | 流水线并行（PP）数。写在 `motor_engine_union_config.engine_config`。 |
+   | data_parallel_size | int | ≥1 | 数据并行（DP）数。 |
+   | tensor_parallel_size | int | ≥1 | 张量并行（TP）数。 |
+   | pipeline_parallel_size | int | ≥1 | 流水线并行（PP）数。 |
+   | prefill_context_parallel_size | int | ≥1 | 预填充上下文并行度（PCP） |
+   | decode_context_parallel_size | int | ≥1 | 解码上下文并行度（DCP） |
 
 3. <a id="step0003"></a>同步启动脚本配置。
 
@@ -215,7 +217,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
    - --devices：本容器使用的卡号，同一台服务器上不能重叠。
    - --node-manager-port：NodeManager端口，同一台服务器上错开，例如：4026、4226。
    - --data-parallel-rpc-port：数据并行RPC端口。同一台服务器上错开，例如：9000、9200。
-   - --base-port：引擎端点起始端口，会再占用后续一段端口。同一台服务器上错开，例如：10000、12000。
+   - --base-port：引擎端点起始端口，会再占用后续一段端口。同一台服务器上错开，例如：10000、14000。
    - --kv-port：KV传输起始端口，会再占用后续一段端口。同一台服务器上错开，例如：21000、23000。
 
    `motor-u0`：
@@ -271,7 +273,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
      --devices 4,5  \
      --node-manager-port 4226  \
      --data-parallel-rpc-port 9200  \
-     --base-port 12000  \
+     --base-port 14000  \
      --kv-port 23000
    ```
 

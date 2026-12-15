@@ -286,6 +286,8 @@ motor_engine_union_config字段用于配置PD混部原生引擎。其结构与PD
 | engine_config.data_parallel_size | int | 数据并行大小。 |
 | engine_config.tensor_parallel_size | int | 张量并行大小。 |
 | engine_config.pipeline_parallel_size | int | 流水并行大小。 |
+| engine_config.prefill_context_parallel_size | int | 预填充上下文并行度（PCP） |
+| engine_config.decode_context_parallel_size | int | 解码上下文并行度（DCP） |
 | engine_config.enable_expert_parallel | bool | 是否启用EP。 |
 | engine_config.data_parallel_rpc_port | int | DP侧RPC端口。 |
 | engine_config.max_model_len | int | 最大模型上下文长度。 |
