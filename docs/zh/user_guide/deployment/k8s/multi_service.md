@@ -44,7 +44,7 @@
 
 以下命令在 K8s 管理节点、`examples/deployer` 目录执行。第一套已经在 `mindie-motor` 中就绪，并且是打开 `enable_multi_service` 部署的。第一套若是关闭状态，不能在它旁边再拉一套，需要先卸载，再打开开关重新部署。
 
-1. 复制第一套的 `user_config.json` 到单独的目录，避免覆盖第一套正在使用的配置。`job_id` 保持为同一个 namespace，`enable_multi_service` 保持为 `true`。
+1. 复制第一套的 `user_config.json` 和 `env.json` 到单独的目录，避免覆盖第一套正在使用的配置。`--config_dir` 指向的目录必须同时包含这两个文件，只复制 `user_config.json` 会因缺少 `env.json` 报错退出。`job_id` 保持为同一个 namespace，`enable_multi_service` 保持为 `true`。
 
 2. 为第二套填写三个互不相同的 NodePort。NodePort 在整个集群内不能重复，范围是 30000-32767。三个字段必须一起写；都不写时沿用模板端口 `31015`、`31017`、`31027`，第二套会和第一套冲突。
 
@@ -139,5 +139,5 @@ bash delete.sh mindie-motor
 
 - `serviceN` 只区分同一 namespace 里的部署对象，不代替 Kubernetes 的权限、配额或网络隔离。
 - `show_log.sh` 读取 `log_collect/log_config.ini`。`service_name` 留空时收集该 namespace 的全部服务；写成 `service2` 时只收集这一套。按编号收集时，这套服务必须是打开开关部署的，因为只有这时 Pod 上才有 `motor.mindie.io/service` 标签。
-- `python3 deploy.py --update_scaling_policy` 要求该 namespace 里只有一个 InferServiceSet。多于一个时命令报错退出，不会选择其中一套修改。
+- `python3 deploy.py --update_scaling_policy <policy.json>` 要求该 namespace 里只有一个 InferServiceSet。多于一个时命令报错退出，不会选择其中一套修改。`<policy.json>` 顶层只能包含 `namespace` 和 `roles` 两个字段，`roles` 只允许 `prefill` / `decode`，每个角色的策略只支持 `type: HPA` 与 `spec`。
 - 两个部署同时对同一个空 namespace 执行时，可能读到同一个序号。请等前一次部署完成后再启动下一次。

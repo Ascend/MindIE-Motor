@@ -70,6 +70,8 @@ the existing at-least-one-success result contract.
   - `device_infos` are constructed as `device_id = k*D+j`, `rank_id = endpoint.id*D+j`
     (`D = device_num / endpoint_count`, falling back to `local_world_size`). Clients only
     override them when visible NPU ids are non-contiguous.
+  - `device_num` must be divisible by the endpoint count **and** the resulting `D` must equal
+    `local_world_size`; otherwise the request is rejected with `invalid_topology` (HTTP 400).
   - Re-adoption is idempotent: ACTIVE with the same topology returns `already_managed`
     and keeps the live endpoint objects (status / heartbeat / workload); omitted optional
     fields inherit learned values. Topology changes (endpoint ids, `nnodes`, headless,
@@ -86,7 +88,9 @@ the existing at-least-one-success result contract.
     and leaves the roster untouched.
   - Validation: `dp_size >= 1`; a single-node request cannot report more endpoints than
     `dp_size`; `enable_multi_endpoints=false` requires exactly one `id=0` endpoint and
-    `device_num > 0`; `nnodes > 1` requires `node_rank < nnodes`; explicitly declared
+    `device_num > 0`; `device_num` must be divisible by the endpoint count and yield
+    `device_num / endpoint_count == local_world_size`; `nnodes > 1` requires
+    `node_rank < nnodes`; explicitly declared
     `engine_ft` requires `ft_capability.enabled=true` and explicit endpoint ids;
     `AdoptDeviceInfo.device_id` accepts int or str and `rank_id` is always recomputed.
     Assembly times out on `max(register_timestamp, last_seen_timestamp)`; an all-headless
@@ -99,6 +103,12 @@ the existing at-least-one-success result contract.
     stop; `terminate_instance_for_recovery` skips nodes without STOP.
 - Legacy `POST /controller/reregister` (`ReregisterMsg`) remains for rolling compatibility
   and keeps the old response shape; it does not use the adoption response contract.
+- Master/standby gating does **not** apply to the management API: `register` / `adopt_instance`
+  / `heartbeat` carry no master-role check and do not answer 503 for a standby Controller. The
+  `_master_standby_middleware` is mounted on the observability app only, and the management app
+  returns 503 from `GET /readiness` (non-master or unhealthy) and from `heartbeat` (unknown
+  instance). A standby Controller therefore accepts an adopt with 200 but does not assemble it
+  until it becomes master.
 
 ### State Machine (5 states × 6 events = 19 transitions)
 
