@@ -76,6 +76,11 @@ class BaseConfigResolver:
     def get_model_name(self, default: str = "") -> str:
         return self.get("model_name", default)
 
+    def get_served_model_names(self) -> list[str]:
+        """Return service names in engine order."""
+        name = self.get_model_name()
+        return [name] if name else []
+
     def get_model_path(self, default: str = "") -> str:
         return self.get("model_path", default)
 
@@ -219,9 +224,25 @@ class VLLMConfigResolver(BaseConfigResolver):
         "cp_kv_cache_interleave_size": ("cp_kv_cache_interleave_size", "cp-kv-cache-interleave-size"),
     }
 
+    def get_served_model_names(self) -> list[str]:
+        """Return all vLLM aliases in engine order, falling back to the model path."""
+        # An explicit null selects the engine default even when a legacy name exists.
+        names = self._engine_cfg.get("served_model_name", self.get("model_name"))
+        if names is None or names == "" or names == []:
+            model = self.get_model_path()
+            if not isinstance(model, str) or (model and not model.strip()):
+                raise ValueError("model must be a nonblank string")
+            return [model] if model else []
+        if isinstance(names, str):
+            names = [names]
+        if not isinstance(names, list) or any(not isinstance(name, str) or not name.strip() for name in names):
+            raise ValueError("served_model_name must be a string or a list of nonblank strings")
+        return list(names)
+
     def get_model_name(self, default: str = "") -> str:
-        """Use the model path when vLLM has no explicit served model name."""
-        return self.get("model_name") or self.get_model_path(default)
+        """Use the first vLLM alias as the control-plane model name."""
+        names = self.get_served_model_names()
+        return names[0] if names else default
 
     def get_d2d_config(self) -> dict | None:
         """Read D2D config from model_loader_extra_config.

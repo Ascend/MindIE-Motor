@@ -38,6 +38,7 @@ from motor.config.config_utils import (
     format_config_summary_header,
     raise_if_config_errors,
     reload_dataclass_config_from_json,
+    resolve_vllm_model_names,
     save_instance_config_to_json,
     _update_tls_config,
     MGMT_TLS_CONFIG,
@@ -719,6 +720,7 @@ class NodeManagerConfig:
         if not engine_config_key or engine_config_key not in user_cfg:
             return user_cfg
 
+        resolve_vllm_model_names(user_cfg)
         engine_config = user_cfg[engine_config_key]
         if "motor_nodemanger_config" in engine_config:
             config_data = engine_config.get("motor_nodemanger_config", {})

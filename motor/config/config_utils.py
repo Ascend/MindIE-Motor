@@ -260,20 +260,42 @@ def _lora_name(module: str | dict[str, Any], field: str) -> str:
     return name
 
 
+def serving_model_roles(user_config: dict[str, Any]) -> tuple[str, ...]:
+    """Select the serving pool before reading aliases from possibly inactive sections."""
+    deploy = user_config.get(MOTOR_DEPLOY_CONFIG) or {}
+    has_pd = user_config.get(MOTOR_ENGINE_PREFILL_CONFIG) and user_config.get(MOTOR_ENGINE_DECODE_CONFIG)
+    if HYBRID_INSTANCES_NUM in deploy or (user_config.get(MOTOR_ENGINE_UNION_CONFIG) and not has_pd):
+        return ("union",)
+    return ("prefill", "decode")
+
+
+def resolve_vllm_model_names(user_config: dict[str, Any]) -> dict[str, list[str]]:
+    """Validate aliases across split roles. A hybrid pool has its own model."""
+    roles = serving_model_roles(user_config)
+    count = (user_config.get(MOTOR_DEPLOY_CONFIG) or {}).get("e_instances_num")
+    if "prefill" in roles and isinstance(count, int) and not isinstance(count, bool) and count > 0:
+        roles += ("encode",)
+    names = {}
+    for role in roles:
+        section = user_config.get(f"motor_engine_{role}_config")
+        if not section or not isinstance(section, dict) or section.get("engine_type", "vllm").lower() != "vllm":
+            continue
+        names[role] = ConfigResolver(section).get_served_model_names()
+        if role != "prefill" and "prefill" in names and names["prefill"] != names[role]:
+            raise ValueError(f"prefill and {role} served_model_name must match in value and order")
+    return names
+
+
 def resolve_request_model_map(user_config_data: dict[str, Any]) -> dict[str, dict[str, str]]:
     """Map configured vLLM model aliases to Base or their actual loaded LoRA name."""
     result: dict[str, dict[str, str]] = {}
-    for role in ("prefill", "decode", "union"):
+    for role in serving_model_roles(user_config_data):
         section_name = f"motor_engine_{role}_config"
         section = user_config_data.get(section_name)
         if not isinstance(section, dict) or section.get("engine_type", "vllm").lower() != "vllm":
             continue
         engine = normalize_keys(section.get("engine_config", {}))
-        names = ConfigResolver(section).get_model_name()
-        if isinstance(names, str):
-            names = [names] if names else []
-        if not isinstance(names, list) or any(not isinstance(name, str) or not name for name in names):
-            raise ValueError("served_model_name must be a string or a list of nonempty strings")
+        names = ConfigResolver(section).get_served_model_names()
         mapping = {name: {"kind": "base"} for name in names}
         if engine.get("enable_lora"):
             modules = engine.get("lora_modules", [])

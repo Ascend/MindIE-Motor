@@ -12,6 +12,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 
 DEPLOYER_ROOT = Path(__file__).resolve().parents[3] / "examples" / "deployer"
 STARTUP_ROOT = DEPLOYER_ROOT / "startup"
@@ -96,3 +98,16 @@ def test_set_env_docker_uses_union_engine_type_when_prefill_absent(tmp_path):
 
     common_shell = (tmp_path / "common.sh").read_text(encoding="utf-8")
     assert 'export engine_type="vllm"' in common_shell
+
+
+@pytest.mark.parametrize("key", ["served_model_name", "served-model-name"])
+def test_docker_exports_only_the_primary_alias(tmp_path, key):
+    _prepare_configmap(tmp_path)
+    config = _make_hybrid_single_container_user_config()
+    config["motor_engine_prefill_config"] = {"engine_config": {"served_model_name": "stale"}}
+    config["motor_engine_union_config"]["engine_config"] = {key: ["glm", "glm-pro"]}
+    (tmp_path / "user_config.json").write_text(json.dumps(config), encoding="utf-8")
+    set_env_docker(str(tmp_path))
+    common = (tmp_path / "common.sh").read_text(encoding="utf-8")
+    assert 'export model_name="glm"' in common
+    assert "glm-pro" not in common

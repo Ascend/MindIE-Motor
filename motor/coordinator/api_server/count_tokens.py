@@ -55,7 +55,7 @@ class CountTokensProxy:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many concurrent token count requests")
         self._inflight += 1
         try:
-            endpoint = await self._select_endpoint(scheduler, model)
+            endpoint = await self._select_endpoint(scheduler, model, config)
             tracer = TracerManager()
             parent = tracer.extract_trace_context(headers) if tracer.contains_trace_headers(headers) else None
             try:
@@ -72,7 +72,7 @@ class CountTokensProxy:
         finally:
             self._inflight -= 1
 
-    async def _select_endpoint(self, scheduler: SchedulingFacade, model: str) -> Endpoint:
+    async def _select_endpoint(self, scheduler: SchedulingFacade, model: str, config: CoordinatorConfig) -> Endpoint:
         get_roles = getattr(scheduler, "get_available_instance_roles", None)
         get_local = getattr(scheduler, "get_local_instances", None)
         get_unblocked = getattr(scheduler, "get_unblocked_instances", None)
@@ -84,11 +84,14 @@ class CountTokensProxy:
         for role in (PDRole.ROLE_P, PDRole.ROLE_U):
             if role not in roles:
                 continue
+            aliases = config.vllm_model_names.get(role.value, [])
+            # Only map aliases within their own pool. Forward the original request body unchanged.
+            registered = aliases[0].casefold() if any(name.casefold() == model_key for name in aliases) else model_key
             instances = await get_local(role)
             matching = [
                 ins
                 for ins in instances.values()
-                if (ins.engine_type or "").strip().lower() == "vllm" and ins.model_name.casefold() == model_key
+                if (ins.engine_type or "").strip().lower() == "vllm" and ins.model_name.casefold() == registered
             ]
             if not matching:
                 continue

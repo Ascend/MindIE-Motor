@@ -34,6 +34,10 @@ def test_resolve_model_name_for_pd_separation_and_mixed_deployment() -> None:
     union = {"engine_type": "sglang", "engine_config": {"served-model-name": "union-model"}}
     assert ras_monitor.resolve_model_name({"motor_engine_prefill_config": prefill}) == "prefill-model"
     assert ras_monitor.resolve_model_name({"motor_engine_union_config": union}) == "union-model"
+    config = {"motor_engine_prefill_config": prefill, "motor_engine_union_config": union}
+    assert ras_monitor.resolve_model_name(config) == "prefill-model"
+    config["motor_deploy_config"] = {"hybrid_instances_num": 0}
+    assert ras_monitor.resolve_model_name(config) == "union-model"
 
 
 def _params() -> ras_monitor.CheckParams:
@@ -351,3 +355,9 @@ def test_restart_times_out_instead_of_returning_deleted_service():
             assert "did not produce a service" in str(exc)
         else:
             raise AssertionError("an adoption timeout must not return the deleted service")
+
+
+@pytest.mark.parametrize("key", ["served_model_name", "served-model-name"])
+def test_vllm_uses_primary_alias(key):
+    section = {"engine_config": {"model": "/weights/model", key: ["glm", "glm-pro"]}}
+    assert ras_monitor.resolve_model_name({"motor_engine_prefill_config": section}) == "glm"

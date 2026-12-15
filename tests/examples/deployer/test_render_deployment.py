@@ -648,3 +648,12 @@ def test_render_invalid_service_name_identifies_render_config(name):
     config[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG]["launch_args"] = {"served_model_name": name}
     with pytest.raises(ValueError, match=r"render_config\.launch_args\.served_model_name"):
         configure_render_sidecar(_pod_spec(), config)
+
+
+def test_render_preserves_hyphenated_alias_list():
+    from lib.generator.render import resolve_render_model
+
+    config = _user_config()
+    for key in (C.MOTOR_ENGINE_PREFILL_CONFIG, C.MOTOR_ENGINE_DECODE_CONFIG):
+        config[key][C.ENGINE_CONFIG] = {"model": "/weights/model", "served-model-name": ["glm", "glm-pro"]}
+    assert resolve_render_model(config) == ("/weights/model", ["glm", "glm-pro"])

@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from motor.common.resources.http_msg_spec import RegisterMsg
+from motor.common.resources.instance import ParallelConfig
 from motor.config.node_manager import NodeManagerConfig
 
 
@@ -38,3 +40,40 @@ def test_memcache_config_path_ignores_legacy_json_value(
     config = NodeManagerConfig.from_json(str(path))
 
     assert config.kv_cache_store_config.local_config_path == expected
+
+
+@pytest.mark.parametrize("role", ["prefill", "decode"])
+def test_registration_serializes_primary_model_name(tmp_path, monkeypatch, role):
+    monkeypatch.setenv("ROLE", role)
+    section = {"engine_type": "vllm", "engine_config": {"served_model_name": ["glm", "glm-pro"]}}
+    path = tmp_path / "user_config.json"
+    data = {
+        "motor_deploy_config": {"hardware_type": "800I_A3"},
+        "motor_engine_prefill_config": section,
+        "motor_engine_decode_config": section,
+    }
+    path.write_text(json.dumps(data), encoding="utf-8")
+    config = NodeManagerConfig.from_json(str(path))
+    msg = RegisterMsg(
+        job_name="alias-check",
+        model_name=config.basic_config.model_name,
+        role=role,
+        pod_ip="127.0.0.1",
+        business_port=["10000"],
+        nm_port="1026",
+        parallel_config=ParallelConfig(),
+        device_num=8,
+    )
+    assert RegisterMsg.model_validate_json(msg.model_dump_json()).model_name == "glm"
+
+
+def test_node_manager_rejects_reordered_decode_aliases(tmp_path, monkeypatch):
+    monkeypatch.setenv("ROLE", "decode")
+    data = {
+        "motor_engine_prefill_config": {"engine_config": {"served_model_name": ["glm", "glm-pro"]}},
+        "motor_engine_decode_config": {"engine_config": {"served-model-name": ["glm-pro", "glm"]}},
+    }
+    path = tmp_path / "user_config.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="decode served_model_name"):
+        NodeManagerConfig.from_json(str(path))

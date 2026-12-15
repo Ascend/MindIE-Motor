@@ -79,9 +79,20 @@ def resolve_model_name(user_config: dict, default: str = "Unknown") -> str:
 
     Self-contained for independent release; does not depend on lib.utils.
     """
-    engine_section = user_config.get("motor_engine_prefill_config") or user_config.get("motor_engine_union_config", {})
+    engine_section = user_config.get("motor_engine_prefill_config")
+    if not engine_section or "hybrid_instances_num" in user_config.get("motor_deploy_config", {}):
+        engine_section = user_config.get("motor_engine_union_config", {})
     engine_config = engine_section.get("engine_config", {})
     engine_type = engine_section.get("engine_type", "vllm")
+    if engine_type == "vllm":
+        legacy = engine_section.get("model_config", {}).get("model_name")
+        name = engine_config.get("served_model_name", engine_config.get("served-model-name", legacy))
+        if name is None or name == "" or name == []:
+            return engine_config.get("model") or default
+        names = [name] if isinstance(name, str) else name
+        if not isinstance(names, list) or any(not isinstance(n, str) or not n.strip() for n in names):
+            raise ValueError("served_model_name must be a string or a list of nonblank strings")
+        return names[0]
     if engine_type == "sglang":
         name = engine_config.get("served-model-name")
     else:

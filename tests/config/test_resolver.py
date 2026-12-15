@@ -393,9 +393,31 @@ def test_vllm_world_size_unaffected_by_enable_multi_endpoints_false():
     assert parallel["world_size"] == 256
 
 
+@pytest.mark.parametrize("key", ["served_model_name", "served-model-name"])
+def test_vllm_registration_uses_first_alias(key):
+    section = _vllm_section({key: ["glm", "glm-pro", "glm-5.3"]})
+    resolver = ConfigResolver(section)
+    names = resolver.get_served_model_names()
+    assert names == ["glm", "glm-pro", "glm-5.3"]
+    names.clear()
+    assert resolver.get_model_name() == "glm"
+
+
+@pytest.mark.parametrize("value", [1, ["glm"], "   "])
+def test_vllm_invalid_fallback_reports_model(value):
+    with pytest.raises(ValueError, match="^model must"):
+        ConfigResolver(_vllm_section({"model": value})).get_model_name()
+
+
+def test_sglang_single_service_name():
+    assert ConfigResolver(_sglang_section({"served-model-name": "glm"})).get_served_model_names() == ["glm"]
+
+
 @pytest.mark.parametrize("name", [None, "", []])
 def test_vllm_model_name_matches_engine_default(name):
-    resolver = ConfigResolver(_vllm_section({"model": "/weights/model", "served_model_name": name}))
+    section = _vllm_section({"model": "/weights/model", "served_model_name": name})
+    section["model_config"] = {"model_name": "legacy"}
+    resolver = ConfigResolver(section)
     assert resolver.get_model_name() == "/weights/model"
 
 

@@ -243,3 +243,18 @@ def test_configure_coordinator_role_skips_when_role_missing():
     }
 
     _configure_coordinator_role({}, user_config)
+
+
+@pytest.mark.parametrize("key", ["served_model_name", "served-model-name"])
+def test_vllm_uses_primary_alias(key):
+    section = {"engine_config": {"model": "/weights/model", key: ["glm", "glm-pro"]}}
+    assert resolve_model_name(section) == "glm"
+
+
+def test_sglang_keeps_legacy_name_without_native_key():
+    section = {
+        "engine_type": "sglang",
+        "engine_config": {"served_model_name": "unused"},
+        "model_config": {"model_name": "legacy"},
+    }
+    assert resolve_model_name(section) == "legacy"

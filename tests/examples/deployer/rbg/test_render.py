@@ -815,7 +815,10 @@ def test_full_deployment_updates_roles_without_replacing_group(config, facts):
     config["motor_deploy_config"].pop("e_instances_num")
     config["motor_deploy_config"]["hybrid_instances_num"] = 1
     config["motor_engine_union_config"] = deepcopy(config["motor_engine_prefill_config"])
+    config["motor_engine_union_config"]["engine_config"]["served_model_name"] = ["glm", "glm-pro"]
     updated = render.generate_rbg_resources(config, {}, facts=facts)
+    data = next(obj["data"] for obj in updated["prerequisites"] if obj["kind"] == "ConfigMap")
+    assert "export MODEL_NAME=glm" in data["common.sh"]
     roles = {role["name"]: role for role in updated["rbg"]["spec"]["roles"]}
     assert roles["union"]["replicas"] == 1
     assert all(roles[name]["replicas"] == 0 for name in ("prefill", "decode", "encode"))

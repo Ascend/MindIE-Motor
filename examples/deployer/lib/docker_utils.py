@@ -32,6 +32,7 @@ from lib.bind_mount import bind_mount_destination as bind_mount_destination  # p
 from lib.bind_mount import bind_mount_is_new as bind_mount_is_new  # pylint: disable=useless-import-alias
 from lib.generator.render import is_render_enabled, render_listen_port
 from lib.prepare_utils import prepare_rendered_local_configmap
+from lib.runtime_env import resolve_model_name as resolve_model_name  # pylint: disable=useless-import-alias
 from lib.yuanrong_config import validate_yuanrong_config
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -85,23 +86,6 @@ def get_deploy_node_port(deploy_config, config_key, default=None):
         return int(node_port)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{C.MOTOR_DEPLOY_CONFIG}.{config_key} must be an integer or '-'") from exc
-
-
-def resolve_model_name(engine_section, default="Unknown"):
-    engine_config = engine_section.get("engine_config", {})
-    engine_type = engine_section.get("engine_type", "vllm")
-    if engine_type == "sglang":
-        name = engine_config.get("served-model-name")
-    else:
-        name = engine_config.get("served_model_name")
-        if "served_model_name" in engine_config:
-            return name or engine_config.get("model", default)
-    if name:
-        return name
-    model_config = engine_section.get("model_config", {})
-    if engine_type == "vllm":
-        return model_config.get("model_name") or engine_config.get("model") or default
-    return model_config.get("model_name", default)
 
 
 def shell_escape(value):

@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 import uuid
 
 import lib.constant as C
+from lib.runtime_env import model_engine_section, resolve_model_name
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -169,28 +170,6 @@ def get_json_by_path(data, path, default=None):
         else:
             return default
     return current
-
-
-def resolve_model_name(engine_section, default="Unknown"):
-    """Resolve model_name from engine_config (native) or model_config (legacy).
-
-    Checks engine_config first using engine-type-specific keys, then falls back
-    to the deprecated model_config.
-    """
-    engine_config = engine_section.get("engine_config", {})
-    engine_type = engine_section.get("engine_type", "vllm")
-    if engine_type == "sglang":
-        name = engine_config.get("served-model-name")
-    else:
-        name = engine_config.get("served_model_name")
-        if "served_model_name" in engine_config:
-            return name or engine_config.get("model", default)
-    if name:
-        return name
-    model_config = engine_section.get("model_config", {})
-    if engine_type == "vllm":
-        return model_config.get("model_name") or engine_config.get("model") or default
-    return model_config.get("model_name", default)
 
 
 def obtain_engine_instance_total(deploy_config, *, default_pd_instances: int | None = None):
@@ -438,9 +417,7 @@ def set_env_to_shell(user_config, env_config_path, deploy_mode):
 
     env_config = read_json(env_config_path)
 
-    prefill_section = user_config.get("motor_engine_prefill_config", {})
-    union_section = user_config.get("motor_engine_union_config", {})
-    engine_section = prefill_section if prefill_section else union_section
+    engine_section = model_engine_section(user_config)
 
     engine_type = get_json_by_path(engine_section, "engine_type", "Unknown")
     model_name = resolve_model_name(engine_section)

@@ -82,3 +82,40 @@ def apply_decode_timeout(user_config: dict, env_config: dict) -> None:
         source_section,
         C.MOONCAKE_ABORT_TIMEOUT_ENV,
     )
+
+
+def vllm_served_names(engine_section: dict, model: str) -> list[str]:
+    """Preserve all aliases for Render and fall back to the model for explicit empty names."""
+    engine = engine_section.get("engine_config", {})
+    legacy = engine_section.get("model_config", {}).get("model_name")
+    names = engine.get("served_model_name", engine.get("served-model-name", legacy))
+    if names is None or names == "" or names == []:
+        names = model
+    if isinstance(names, str):
+        names = [names]
+    if not isinstance(names, list) or not names or any(not isinstance(n, str) or not n.strip() for n in names):
+        raise ValueError("served_model_name must be a string or a list of nonblank strings")
+    return names
+
+
+def model_engine_section(user_config: dict) -> dict:
+    """Select the active model configuration, including when scaling Union to zero."""
+    union = user_config.get(C.MOTOR_ENGINE_UNION_CONFIG, {})
+    if C.HYBRID_INSTANCES_NUM in user_config.get(C.MOTOR_DEPLOY_CONFIG, {}):
+        return union
+    return user_config.get(C.MOTOR_ENGINE_PREFILL_CONFIG) or union
+
+
+def resolve_model_name(engine_section: dict, default: str = "Unknown") -> str:
+    """Resolve the primary model name for deployment environment variables."""
+    engine_config = engine_section.get("engine_config", {})
+    engine_type = engine_section.get("engine_type", "vllm")
+    model_config = engine_section.get("model_config", {})
+    if engine_type == "vllm":
+        model = engine_config.get("model") or model_config.get("model_path") or default
+        return vllm_served_names(engine_section, model)[0]
+    if engine_type == "sglang":
+        return engine_config.get("served-model-name") or model_config.get("model_name", default)
+    if "served_model_name" in engine_config:
+        return engine_config["served_model_name"] or engine_config.get("model", default)
+    return model_config.get("model_name", default)

@@ -44,7 +44,9 @@ from motor.config.config_utils import (
     resolve_engine_model_paths,
     resolve_render_enabled,
     resolve_request_model_map,
+    resolve_vllm_model_names,
     save_instance_config_to_json,
+    serving_model_roles,
 )
 from motor.config.etcd import EtcdConfig
 from motor.config.log_config import LoggingConfig
@@ -130,7 +132,7 @@ def _apply_aigw_common_fields(aigw: dict[str, Any], *, model_id: str) -> None:
 def _build_aigw_model_metadata(cfg: dict[str, Any], user_config_data: dict[str, Any]) -> None:
     """Fill ``cfg['aigw']`` from engine sections when possible.
 
-    Preference: complete PD (prefill+decode) over PD-hybrid union. Only missing
+    Use the configured pool, preferring complete PD when the mode is implicit. Only missing
     ``aigw`` keys are filled; explicit user values in ``motor_coordinator_config.aigw``
     are preserved.
     """
@@ -138,23 +140,19 @@ def _build_aigw_model_metadata(cfg: dict[str, Any], user_config_data: dict[str, 
     decode = user_config_data.get(ConfigKey.MOTOR_ENGINE_DECODE.value)
     union = user_config_data.get(MOTOR_ENGINE_UNION_CONFIG)
 
-    if prefill and decode:
+    if prefill and decode and "prefill" in serving_model_roles(user_config_data):
         prefill_engine = _require_engine_config(prefill, source="prefill")
         decode_engine = _require_engine_config(decode, source="decode")
-        if AIGW not in cfg:
-            cfg[AIGW] = {}
-        prefill_resolver = ConfigResolver(prefill)
-        _apply_aigw_common_fields(cfg[AIGW], model_id=prefill_resolver.get_model_name(""))
+        model_id = ConfigResolver(prefill).get_model_name()
+        _apply_aigw_common_fields(cfg.setdefault(AIGW, {}), model_id=model_id)
         cfg[AIGW].setdefault(AIGW_P_MAX_SEQLEN, _require_max_model_len(prefill_engine, source="prefill"))
         cfg[AIGW].setdefault(AIGW_D_MAX_SEQLEN, _require_max_model_len(decode_engine, source="decode"))
         return
 
     if isinstance(union, dict) and union:
         union_engine = _require_engine_config(union, source="union")
-        if AIGW not in cfg:
-            cfg[AIGW] = {}
-        union_resolver = ConfigResolver(union)
-        _apply_aigw_common_fields(cfg[AIGW], model_id=union_resolver.get_model_name(""))
+        model_id = ConfigResolver(union).get_model_name()
+        _apply_aigw_common_fields(cfg.setdefault(AIGW, {}), model_id=model_id)
         max_model_len = _require_max_model_len(union_engine, source="union")
         # Hybrid has one engine; expose the same limit on both P/D fields for API parity.
         cfg[AIGW].setdefault(AIGW_P_MAX_SEQLEN, max_model_len)
@@ -1189,6 +1187,7 @@ class CoordinatorConfig:
     config_path: str | None = field(default=None, init=False)
     last_modified: float | None = field(default=None, init=False)
     engine_model_paths: list[str] = field(default_factory=list, init=False)
+    vllm_model_names: dict[str, list[str]] = field(default_factory=dict, init=False)
     request_model_map: dict[str, dict[str, str]] = field(default_factory=dict, init=False)
     discover_registered_model: bool = field(default=False, init=False, repr=False)
     runtime_guard_enabled: bool = field(default=False, init=False)
@@ -1279,6 +1278,7 @@ class CoordinatorConfig:
                 merge_identity_config(cfg, raw)
             config = cls()
             config.discover_registered_model = standalone
+            config.vllm_model_names = resolve_vllm_model_names(raw)
             if isinstance(user_config_data, dict):
                 config.runtime_guard_enabled = _decode_runtime_guard_enabled(user_config_data)
 
@@ -1365,7 +1365,7 @@ class CoordinatorConfig:
             if user_config_data:
                 try:
                     _build_aigw_model_metadata(cfg, user_config_data)
-                except Exception as e:
+                except KeyError as e:
                     logger.warning("Failed to build aigw model metadata: %s", e)
 
             # Update configuration sections if they exist in JSON
@@ -2004,6 +2004,7 @@ class CoordinatorConfig:
         # Derived from the engine sections on load; never part of the public configuration surface
         config_dict.pop("engine_model_paths", None)
         config_dict.pop("request_model_map", None)
+        config_dict.pop("vllm_model_names", None)
         config_dict.pop("runtime_guard_enabled", None)
         config_dict.pop("discover_registered_model", None)
 

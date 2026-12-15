@@ -598,6 +598,8 @@ curl -X POST "http://{IP}:{Port}/v1/messages/count_tokens" \
 
 返回当前AIGW模型配置与实例数量信息。
 
+vLLM 配置多个服务名时，实例以 `served_model_name` 数组的首项注册。Coordinator 自动生成的模型 `id` 使用该名称，显式配置的 `motor_coordinator_config.aigw.id` 优先。此接口只展示服务模型元数据，不逐个列出引擎别名。
+
 **接口格式**
 
 请求类型：**GET**

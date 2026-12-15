@@ -14,7 +14,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from lib.docker_utils import get_json_by_path, read_json, resolve_model_name, update_shell_safely
+from lib.docker_utils import get_json_by_path, read_json, update_shell_safely
+from lib.runtime_env import model_engine_section, resolve_model_name
 
 
 MOTOR_COMMON_ENV = "motor_common_env"
@@ -42,9 +43,7 @@ def set_env_docker(configmap_path):
 
     deploy_mode = get_json_by_path(user_config, "motor_deploy_config.deploy_mode")
 
-    prefill_section = user_config.get("motor_engine_prefill_config", {})
-    union_section = user_config.get("motor_engine_union_config", {})
-    engine_section = prefill_section if prefill_section else union_section
+    engine_section = model_engine_section(user_config)
 
     engine_type = get_json_by_path(engine_section, "engine_type", "Unknown")
     model_name = resolve_model_name(engine_section)

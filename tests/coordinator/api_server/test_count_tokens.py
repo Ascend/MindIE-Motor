@@ -316,3 +316,17 @@ async def test_deadline_during_response_close_releases_connection_slot(proxy):
         response = await proxy.client.post(PATH, json=BODY)
         assert response.status_code == 200
         assert response.json() == COUNT
+
+
+@pytest.mark.parametrize("role", [PDRole.ROLE_P, PDRole.ROLE_U])
+async def test_count_tokens_routes_alias_only_to_its_registered_pool(proxy, role):
+    proxy.server.coordinator_config.vllm_model_names = {role.value: ["glm", "glm-pro"]}
+    proxy.instances[:] = [instance(1, role, model="other"), instance(2, role, model="glm")]
+    body = BODY | {"model": "glm-pro"}
+    response = await proxy.client.post(PATH, json=body)
+    assert response.status_code == 200
+    assert proxy.get_client.await_args.kwargs["ip"] == "127.0.0.2"
+    assert json.loads(proxy.received[0].content) == body
+    proxy.blocked.add(2)
+    assert (await proxy.client.post(PATH, json=body)).status_code == 503
+    assert (await proxy.client.post(PATH, json=BODY | {"model": "unknown"})).status_code == 503

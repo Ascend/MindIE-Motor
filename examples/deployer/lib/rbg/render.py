@@ -45,7 +45,7 @@ from lib.rbg.config import (
     validate_rbg_gang_configuration,
 )
 from lib.rbg.pods import load_documents, managed_labels, render_role
-from lib.runtime_env import apply_decode_timeout
+from lib.runtime_env import apply_decode_timeout, model_engine_section
 from lib.utils import (
     apply_service_node_port,
     get_coordinator_service_name,
@@ -102,7 +102,7 @@ def render_configmap(
         conflicts = set(values) & C.RBG_PROTECTED_ENV
         if conflicts:
             raise ValueError(f"env.json.{section} overrides managed fields: {sorted(conflicts)}")
-    engine = config.get(C.MOTOR_ENGINE_PREFILL_CONFIG) or config.get(C.MOTOR_ENGINE_UNION_CONFIG, {})
+    engine = model_engine_section(config)
     common = env.setdefault(C.MOTOR_COMMON_ENV, {})
     common.update(
         {

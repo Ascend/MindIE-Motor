@@ -584,3 +584,14 @@ def test_fast_recovery_extends_native_timeout_without_overriding_resume(tmp_path
     ft = config.engine_config.get("fault_tolerance_config")
     assert ft["engine_recovery_timeout_sec"] == expected
     assert ft["resume_requests_after_recovery"] is False
+
+
+@pytest.mark.parametrize("key", ["served_model_name", "served-model-name"])
+def test_cli_preserves_all_served_model_names(key):
+    endpoint = _make_endpoint_config()
+    names = ["glm", "glm-pro", "glm-5.3"]
+    endpoint.deploy_config.engine_config = EngineConfig.from_dict({key: names})
+    args = VLLMConfig(endpoint_config=endpoint).get_cli_args()
+    assert args.count("--served-model-name") == 1
+    start = args.index("--served-model-name") + 1
+    assert args[start : start + len(names)] == names
