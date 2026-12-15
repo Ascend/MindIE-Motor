@@ -168,7 +168,7 @@ curl -X POST http://<coordinator管理服务所在服务器的IP地址>:1025/v1/
 
 ```output
 容器内服务已终止，可执行以下命令重新部署服务。
-python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/config --start --container-name motor-u0 --role union --instance-name u0 --pod-ip <本机IP地址> --nic-name <本机主网卡名称>
+python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/config --start --container-name motor-u0 --role union --instance-name u0 --pod-ip <本机IP地址> --nic-name <本机主网卡名称> --coordinator-ip <服务器1 IP> --controller-ip <服务器1 IP>
 运行日志：examples/motor_workspace/motor-u0/u0/log/docker-union-u0-<时间戳>.log
 ```
 
@@ -212,13 +212,15 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
 
 3. 混部推理容器启动命令。
 
-   额外添加以下五个参数：
+   额外添加以下四个参数：
 
    - --devices：本容器使用的卡号，同一台服务器上不能重叠。
-   - --node-manager-port：NodeManager端口，同一台服务器上错开，例如：4026、4226。
-   - --data-parallel-rpc-port：数据并行RPC端口。同一台服务器上错开，例如：9000、9200。
-   - --base-port：引擎端点起始端口，会再占用后续一段端口。同一台服务器上错开，例如：10000、14000。
-   - --kv-port：KV传输起始端口，会再占用后续一段端口。同一台服务器上错开，例如：21000、23000。
+   - --node-manager-port：NodeManager端口，同一台服务器上错开，例如：4026、4126、4226、4326。
+   - --data-parallel-rpc-port：数据并行RPC端口。同一台服务器上错开，例如：9000、9100、9200、9300。
+   - --base-port：引擎端点起始端口，会再占用后续一段端口。同一台服务器上错开，例如：10000、11000、14000、13000。
+
+   >[!NOTE] 说明
+   >`--kv-port`（KV传输起始端口，会再占用后续一段端口，例如：21000、22000、23000、24000）为可选参数，仅当 `user_config.json` 的 `motor_engine_union_config.engine_config` 中配置了 `kv_transfer_config` 时才需要添加并在同一台服务器上错开；默认 PD 混部配置不包含 `kv_transfer_config`，传入该参数会导致启动前预检报错退出。
 
    `motor-u0`：
 
@@ -235,8 +237,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
      --devices 0,1  \
      --node-manager-port 4026  \
      --data-parallel-rpc-port 9000  \
-     --base-port 10000  \
-     --kv-port 21000
+     --base-port 10000
    ```
 
    `motor-u1`：
@@ -254,8 +255,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
      --devices 2,3  \
      --node-manager-port 4126  \
      --data-parallel-rpc-port 9100  \
-     --base-port 11000  \
-     --kv-port 22000
+     --base-port 11000
    ```
 
    `motor-u2`：
@@ -273,8 +273,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
      --devices 4,5  \
      --node-manager-port 4226  \
      --data-parallel-rpc-port 9200  \
-     --base-port 14000  \
-     --kv-port 23000
+     --base-port 14000
    ```
 
    `motor-u3`：
@@ -292,6 +291,5 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
      --devices 6,7  \
      --node-manager-port 4326  \
      --data-parallel-rpc-port 9300  \
-     --base-port 13000  \
-     --kv-port 24000
+     --base-port 13000
    ```

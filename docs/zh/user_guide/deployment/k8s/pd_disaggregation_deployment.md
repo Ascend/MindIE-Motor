@@ -70,10 +70,10 @@
           <th align="center">Atlas 800I A3超节点服务器</th>
           <th align="center">Ascend 950PR&950DT系列产品</th>
         </tr>
-        <tr><td>DeepSeek-V4.1-Flash </td><td align="center">A2</td><td align="center">A3</td><td align="center">950</td></tr>
-        <tr><td>GLM-5.3-Flash </td><td align="center">A2</td><td align="center">A3</td><td align="center">950</td></tr>
-        <tr><td>GLM-5.2 </td><td align="center">A2</td><td align="center">A3</td><td align="center">950</td></tr>
-        <tr><td>GLM-5.3 </td><td align="center">A2</td><td align="center">A3</td><td align="center">950</td></tr>
+        <tr><td>DeepSeek-V4.1-Flash </td><td align="center"><a href="../../../../../model_configs/vllm/models/deepseek_v4.1_flash/A2">A2</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/deepseek_v4.1_flash/A3">A3</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/deepseek_v4.1_flash/A5">950</a></td></tr>
+        <tr><td>GLM-5.3-Flash </td><td align="center"><a href="../../../../../model_configs/vllm/models/glm_5.3_flash/A2">A2</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/glm_5.3_flash/A3">A3</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/glm_5.3_flash/A5">950</a></td></tr>
+        <tr><td>GLM-5.2 </td><td align="center"><a href="../../../../../model_configs/vllm/models/glm_5.2/A2">A2</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/glm_5.2/A3">A3</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/glm_5.2/A5">950</a></td></tr>
+        <tr><td>GLM-5.3 </td><td align="center"><a href="../../../../../model_configs/vllm/models/glm_5.3/A2">A2</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/glm_5.3/A3">A3</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/glm_5.3/A5">950</a></td></tr>
         <tr><td>DeepSeek-V4-Flash </td><td align="center"><a href="../../../../../model_configs/vllm/models/deepseek_v4_flash/A2">A2</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/deepseek_v4_flash/A3">A3</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/deepseek_v4_flash/A5">950</a></td></tr>
         <tr><td>GLM-5.1 </td><td align="center"><a href="../../../../../model_configs/vllm/models/glm_5.1/A2">A2</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/glm_5.1/A3">A3</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/glm_5.1/A5">950</a></td></tr>
         <tr><td>DeepSeek-V3.1</td><td align="center"><a href="../../../../../model_configs/vllm/models/deepseek_v3.1/A2">A2</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/deepseek_v3.1/A3">A3</a></td><td align="center"><a href="../../../../../model_configs/vllm/models/deepseek_v3.1/A5">950</a></td></tr>

@@ -26,13 +26,12 @@ Prefill与Decode由同一类实例（union）承载，适用于快速验证与�
 
 ## 部署方式
 
-服务部署方式仅影响服务资源通过哪种方式创建，可以通过修改user_config.json文件指定，未配置时默认为`infer_service_set`方式，配置示例如下。
+服务部署方式仅影响服务资源通过哪种方式创建，可以通过修改user_config.json文件指定。未配置时默认为`infer_service_set`方式，以下片段将部署方式设为`multi_deployment`：
 
 ```json
 {
   "motor_deploy_config": {
-    "deploy_mode": "multi_deployment",  // 代表通过multi_deployment方式部署服务。
-    ...
+    "deploy_mode": "multi_deployment"
   }
 }
 ```

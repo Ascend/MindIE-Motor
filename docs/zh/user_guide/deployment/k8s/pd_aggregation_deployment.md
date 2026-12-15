@@ -26,7 +26,7 @@ PD混部将Prefill与Decode实例部署在同一类原生引擎实例中。部�
 
 ### 限制与约束
 
-- Atlas 800I A2推理服务器与Atlas 800I A3超节点服务器支持此特性。
+- Atlas 800I A2推理服务器、Atlas 800I A3超节点服务器与Atlas 850系列服务器支持此特性。
 - 模型支持范围同所选推理引擎，详情请参考[模型支持列表](https://www.hiascend.com/developer/models)。
 - hybrid_instances_num表示union实例数，扩缩容时仅允许修改该字段。
 - hybrid_pod_npu_num、并行参数和模型路径需与实际硬件资源、模型权重路径保持一致。
@@ -44,6 +44,7 @@ PD混部部署支持的硬件环境如下所示。
 |------|------|------|
 | 服务器 | Atlas 800I A2推理服务器 | 32GB/64GB |
 | 服务器 | Atlas 800I A3超节点服务器 | 64GB |
+| 服务器 | Atlas 850系列服务器 | - |
 
 >[!NOTE] 说明
 >
@@ -209,7 +210,9 @@ motor_deploy_config字段下的参数主要用于部署与资源相关配置，�
 
 这里只叠加RBG专属字段。必须保留原配置中的`hardware_type`、`hybrid_pod_npu_num`、`single_hybrid_instance_pod_num`及引擎并行参数，不能统一改成示例值。省略`gang_scheduling`和`scheduler_name`时，首次部署默认启用Volcano Gang Scheduling。
 
-使用Atlas 800I A3超节点服务器（`800I_A3`）或Ascend 950PR&950DT系列产品（`Ascend950`）时，RBG会生成`sp-block`硬件调度注解，必须使用`scheduler_name: volcano`。当前不支持选择超节点亲和调度策略，union角色也不提供自定义`nodeSelector`配置入口。A2可使用默认Volcano；如集群不使用Gang Scheduling，可显式配置`gang_scheduling: false`和`scheduler_name: default-scheduler`。
+使用Atlas 800I A3超节点服务器（`800I_A3`）或Ascend 950PR&950DT系列产品（`Ascend950`）时，RBG会生成`sp-block`硬件调度注解，必须使用`scheduler_name: volcano`。A2可使用默认Volcano；如集群不使用Gang Scheduling，可显式配置`gang_scheduling: false`和`scheduler_name: default-scheduler`。
+
+当前RBG部署方式不支持选择超节点亲和调度策略。Union角色可通过`motor_deploy_config.hybrid_node_selector`配置`nodeSelector`，限定可调度的节点范围。
 
 `rbg_config.name`和`logical_service_name`必须是长度不超过63个字符的Kubernetes DNS label，未配置时默认使用`vllm`。`hybrid_instances_num`映射为union Role的`replicas`，`single_hybrid_instance_pod_num`表示每个RoleInstance包含的Pod数量。
 

@@ -74,7 +74,7 @@ motor_deploy_config字段包含部署与资源配置，供部署工具和相关�
 | restart_policy_by_role | object | 按引擎Role配置Pod重启后的实例处理策略，键使用完整Role名称（如`prefill`、`decode`），值支持`None`和`RecreateRoleInstanceOnPodRestart`。通常默认为后者；满足DP降级条件的Decode/Union默认且只能使用`None`。|
 | coordinated_policy | object | 可选的跨Role协调扩缩容/滚动更新策略，对应`CoordinatedPolicy.spec.policies`。省略时生成默认的`engine-scaling`规则；该字段不等同于顶层的HPA自动扩缩容配置`scaling_policy`。|
 
-RBG当前不支持选择超节点亲和调度策略。Prefill、Decode和Encode角色可分别通过`prefill_node_selector`、`decode_node_selector`和`encode_node_selector`选择目标节点；Union角色当前不提供自定义`nodeSelector`配置入口。
+RBG当前不支持选择超节点亲和调度策略。Prefill、Decode和Encode角色可分别通过`prefill_node_selector`、`decode_node_selector`和`encode_node_selector`选择目标节点；Union角色可通过`motor_deploy_config.hybrid_node_selector`配置自定义`nodeSelector`。
 
 RBG模式下，`p_instances_num`、`d_instances_num`、`e_instances_num`和`hybrid_instances_num`分别映射为Prefill、Decode、Encode和Union Role的`replicas`；对应的`single_*_instance_pod_num`表示每个RoleInstance包含的Pod数量。初次部署允许副本数为0；手动扩缩容时仅Decode可缩容到0。
 
