@@ -56,7 +56,7 @@
 
    - 方式二：在已有镜像中安装MindIE Motor
 
-     git clone代码仓后，启动脚本位于`/examples`目录。
+     git clone代码仓后，启动脚本位于仓库根目录的`examples`目录（后续步骤使用`/examples`前，需先将其拷贝或链接到`/examples`）。
 
 ## 配置获取
 
@@ -190,15 +190,16 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
    kubectl get rolebasedgroupscalingadapter,hpa -n <namespace>
    ```
 
-   回显中各Pod/Deployment的命名可能随模板与engine_type变化，可按以下方式识别：
+   本文默认路径为 vLLM + InferServiceSet 多实例模板（`engine_type=vllm`，模板名 `vllm`，未打开 `enable_multi_service`）。按名称中的角色识别 Pod，下一步查看日志也按此对应。`<hash>` 为 ReplicaSet 随机后缀。
 
-   | 运行时类型 | 说明 |
+   | Pod 名称 | 说明 |
    | --- | --- |
-   | vllm-0-motor-controller-xxxxx | 服务管理Pod，监控各实例健康状态。 |
-   | vllm-0-motor-coordinator-xxxx | 请求调度Pod，业务请求入口。 |
-   | vllm-0-kv-store-0-xxxx | 共享KV Cache Pod，供 P/D 实例复用（不参与推理计算）。 |
-   | vllm-dx-xxxx | D实例Pod，负责Decode推理。 |
-   | vllm-px-xxxx | P实例Pod，负责Prefill推理。 |
+   | `vllm-0-controller-0-<hash>` | Controller，服务管理，监控各实例健康状态。 |
+   | `vllm-0-coordinator-0-<hash>` | Coordinator，请求调度与推理入口。 |
+   | `vllm-0-prefill-<实例序号>-<Pod序号>` | Prefill。例如 1 个实例、每实例 2 个 Pod 时为 `vllm-0-prefill-0-0`、`vllm-0-prefill-0-1`。 |
+   | `vllm-0-decode-<实例序号>-<Pod序号>` | Decode。例如 1 个实例、每实例 2 个 Pod 时为 `vllm-0-decode-0-0`、`vllm-0-decode-0-1`。 |
+
+   实例序号从 0 计，个数分别对应 `p_instances_num`、`d_instances_num`；Pod 序号从 0 计，个数分别对应 `single_p_instance_pod_num`、`single_d_instance_pod_num`。打开 `enable_multi_service` 时，上述名称前会增加 `serviceN-` 前缀。本拓扑默认没有独立的 KV Store Pod；仅当配置了需要单独 Store 进程的 KV 池化后端时，才会出现形如 `vllm-0-kv-store-0-<hash>` 的 Pod。RBG 方式下引擎 Pod 名为 `{rbg_name}-{role}-{实例序号}-engine-{Pod序号}`，详见 [RBG 部署说明](../../../../../examples/deployer/lib/rbg/README.md)。
 
    Pod状态为`Running`仅表示已成功调度并启动，是否业务就绪仍需结合日志进一步确认。
 
@@ -238,7 +239,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
      }'
    ```
 
-   - 返回`{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}`：表示服务尚未就绪，多为P/D或Coordinator尚未完全就绪，等待后重试，并查看各Pod日志。
+   - 返回`{"detail":"Service is not available"}`或者`{"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}`：均表示服务尚未就绪，多为P/D或Coordinator尚未完全就绪，等待后重试，并查看各Pod日志。
    - 返回流式JSON：推理正常。更多接口请参考[业务接口](../../api/service_interfaces.md)。
 
 5. <a id="step0001"></a>使用以下命令终止服务。
@@ -460,4 +461,4 @@ Ascend 950PR&950DT系列产品分为PR、DT两类，两者的内存存在差异�
 
 **关闭特性**
 
-改用非MultiConnector的单一connector，并删除kv_cache_pool_config参数配置块。
+改用非MultiConnector的单一connector，并删除`engine_config.kv_transfer_config`中的MultiConnector池化配置块；同时删除顶层`kv_cache_store_config`。
