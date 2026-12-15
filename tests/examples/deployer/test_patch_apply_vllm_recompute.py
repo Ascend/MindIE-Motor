@@ -17,32 +17,22 @@ from types import SimpleNamespace
 import pytest
 
 
-def _run_with_git(args, *, check, **kwargs):
-    """Translate the patch options used by the recompute applier to git apply."""
-    assert args[:4] == ["patch", "-p1", "--batch", "--fuzz=0"]
-    command = ["git", "apply", "-p1"]
-    if "--reverse" in args:
-        command.append("--reverse")
-    if "--dry-run" in args:
-        command.append("--check")
-    command.append(args[args.index("-i") + 1])
-    return subprocess.run(command, check=check, **kwargs)
-
-
 @pytest.mark.parametrize("version", ["0.34.0", "0.34.0+empty"])
-def test_patch_applies_inside_parent_repository_and_is_idempotent(tmp_path, monkeypatch, version):
+@pytest.mark.parametrize("tool_env", ["default", "git_only", "git_parent"])
+def test_patch_applies_inside_parent_repository_and_is_idempotent(tmp_path, monkeypatch, version, tool_env):
     script = Path(__file__).resolve().parents[3] / "examples/deployer/patch/patch_apply_vllm_recompute.py"
     spec = importlib.util.spec_from_file_location("recompute_applier", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    if shutil.which("patch") is None:
-        # Keep Git from resolving the fixture paths relative to the parent repository.
-        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
-        monkeypatch.setattr(module, "shutil", SimpleNamespace(which=lambda name: name if name == "patch" else None))
-        monkeypatch.setattr(
-            module, "subprocess", SimpleNamespace(run=_run_with_git, CompletedProcess=subprocess.CompletedProcess)
-        )
+    if tool_env != "default":
+        tools = tmp_path / "bin"
+        tools.mkdir()
+        (tools / "git").symlink_to(shutil.which("git"))
+        monkeypatch.setenv("PATH", str(tools))
+    if tool_env == "git_parent":
+        monkeypatch.setenv("GIT_DIR", str(tmp_path / ".git"))
+        monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path))
     package = tmp_path / "site-packages/vllm"
     package.mkdir(parents=True)
     target = package / "__init__.py"
@@ -50,6 +40,7 @@ def test_patch_applies_inside_parent_repository_and_is_idempotent(tmp_path, monk
     patches = tmp_path / "0.34.0"
     patches.mkdir()
     (patches / "vllm_recompute.patch").write_text(
+        "diff --git a/vllm/__init__.py b/vllm/__init__.py\n"
         "--- a/vllm/__init__.py\n+++ b/vllm/__init__.py\n@@ -1 +1 @@\n-old\n+new\n"
     )
     monkeypatch.setattr(module, "__file__", str(tmp_path / "applier.py"))
