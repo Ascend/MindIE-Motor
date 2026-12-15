@@ -286,7 +286,7 @@ curl -X POST "http://<coordinator_node_ip>:1025/v1/chat/completions" \
 
 若返回以下内容，表示服务尚未就绪，可稍后重试。
 
-```Output
+```output
 {"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}
 ```
 
