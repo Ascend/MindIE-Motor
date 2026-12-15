@@ -17,9 +17,9 @@
 
 1. NodeManager 持续监控引擎进程与健康状态，异常时向 Controller 上报。Controller 确认实例异常后将其标记为 INACTIVE，并通知 Coordinator 摘除该实例，新请求不再调度到它。重拉与模型加载期间实例保持 INACTIVE，引擎恢复正常后自动回到 ACTIVE 并重新进入调度池。
 2. Controller 根据故障类型选择恢复策略。进入故障引擎重启流程后，先确认实例内各 NodeManager 可达，再向所有 NodeManager 下发引擎重启命令，按实例协调恢复。
-3. NodeManager 使用已保存的启动参数，在原容器内停止并重新拉起引擎。等待引擎重启与模型加载期间，暂缓因引擎异常触发的容器退出。
+3. NodeManager 使用已保存的启动参数，在原容器内停止并重新拉起引擎。NodeManager 不因引擎异常自主退出，后续处置由 Controller 决定。
 4. 引擎重新就绪后，NodeManager 恢复正常心跳；实例满足健康条件后回到 `ACTIVE` 状态，由 Controller 重新发布给 Coordinator，恢复请求调度。
-5. 若引擎重启命令下发失败、等待超时或 NodeManager 失联，则进入后续恢复策略。容器级恢复依赖外部重启管理，需要重新分配资源时，由 Kubernetes 与 MindCluster 承担实例重调度。
+5. 若引擎重启命令下发失败、等待超时或 NodeManager 失联，则由 Controller 转入整实例重配置；需要重新分配资源时，由 Kubernetes 与 MindCluster 承担实例重调度。
 
 > [!NOTE] 说明
 > 引擎重启策略执行结束不代表模型已完成加载。应以实例恢复为 `ACTIVE`、重新进入调度池且推理请求成功为恢复完成的判断依据。
@@ -42,8 +42,9 @@
 | Controller | `fault_tolerance_config.enable_fault_tolerance` | `true` | 启用故障处理 |
 | Controller | `fault_tolerance_config.enable_engine_relaunch` | `true` | 允许故障策略选择故障引擎重启 |
 | Controller | `fault_tolerance_config.engine_relaunch_complete_timeout_sec` | `600` | 故障引擎重启策略的等待预算，单位为秒，不代表服务恢复时长承诺 |
-| NodeManager | `fault_tolerance_config.enable_engine_relaunch` | `true` | 配合故障引擎重启，在等待恢复期间暂缓容器退出 |
-| NodeManager | `fault_tolerance_config.container_restart_managed` | 自动判断 | 未指定时，在 Kubernetes Pod 中启用外部容器重启管理，Docker 独立部署不启用 |
+| NodeManager | `fault_tolerance_config.enable_engine_relaunch` | `true` | 引擎故障上报成功后，在等待 Controller 下发重启指令期间暂停心跳仲裁 |
+
+启用 Controller 容错后，NodeManager 将达到仲裁阈值的引擎心跳异常和 PID 死亡上报为 L2 `ENGINE_DEAD`（`0x1000001`）。Controller 对 `ENGINE_DEAD` 和引擎 FT 上报的 `ENGINE_UNHEALTHY`（`0x1000002`）统一在 L2 策略选择处确定基础兜底：引擎重拉开启且实例支持重拉时选择引擎重拉，重拉失败后转整实例重配置；关闭重拉或实例不支持重拉时直接选择整实例重配置。适用的快恢、DP 域缩容仍可优先执行，但基础兜底不依赖这些开关或 Pod 的 `fault-scheduling` 标签。此规则适用于这两个软件故障码，硬件故障码保持原有策略选择。
 
 Controller 参数位于 `user_config.json` 的 `motor_controller_config` 中。NodeManager 参数位于对应引擎配置的 `motor_nodemanger_config` 中；未配置时使用默认值。其他参数请参见[配置参数说明](../../configuration/config_reference.md)。
 

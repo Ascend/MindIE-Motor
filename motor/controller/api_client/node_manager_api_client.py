@@ -117,9 +117,7 @@ class NodeManagerApiClient:
         """Dispatch the engine relaunch (or its abort) to a NodeManager.
 
         ``action="restart"``: kill and re-pull all engines without restarting
-        the container. ``action="abort"``: unfreeze the NodeManager's suicide
-        counter so the heartbeat mechanism restarts the container (fallback
-        when relaunch failed). Returns False when the NodeManager is
+        the container. ``action="abort"``: resume the NodeManager's heartbeat arbitration. Returns False when the NodeManager is
         unreachable or rejects the request.
 
         A 409 (relaunch already in progress on that NodeManager) counts as

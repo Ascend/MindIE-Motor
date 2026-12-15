@@ -54,7 +54,7 @@ class NodeManager(Application):
             self.add_module("RegisterManager", RegisterManager(self.config))
             self.add_module("HeartbeatManager", HeartbeatManager(self.config))
             # Bind shared config first, then allow Daemon to touch HeartbeatManager.
-            daemon.start_suicide_arbitration()
+            daemon.start_heartbeat_arbitration()
 
         logger.info(
             "All modules initialized (has_engine=%s, services=%d)",
@@ -84,23 +84,7 @@ class NodeManager(Application):
             return
         super()._start_config_watcher()
 
-    def _on_daemon_tick(self) -> None:
-        if self._check_suicide():
-            logger.error("Detected suicide flag from Daemon (k8s pod rescheduling)")
-            self.stop_event.set()
-
     def shutdown(self) -> None:
         logger.info("Shutting down NodeManager...")
         super().shutdown()
         logger.info("NodeManager shutdown complete (exit_code=%d)", self.exit_code)
-
-    # ------------------------------------------------------------------
-    # suicide
-    # ------------------------------------------------------------------
-
-    def _check_suicide(self) -> bool:
-        """True when the Daemon (suicide arbitrator) requests pod rescheduling."""
-        daemon = self.get_module("Daemon")
-        if daemon is None:
-            return False
-        return daemon.should_suicide()

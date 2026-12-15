@@ -387,6 +387,7 @@
       "engine_type": null,
       "hardware_type": "800I-A3",
       "heartbeat_interval_seconds": 3,
+      "heartbeat_fault_report_threshold": 5,
       "device_num": 0,
       "parallel_config": {
         "dp_size": 1,
@@ -437,7 +438,6 @@
       "dp_rpc_port": null
     },
     "fault_tolerance_config": {
-      "container_restart_managed": null,
       "poll_interval_sec": 1.0,
       "poll_timeout_sec": 5.0,
       "max_poll_failures": 3,

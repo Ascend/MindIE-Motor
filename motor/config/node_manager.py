@@ -200,7 +200,7 @@ class BasicConfig:
 
     # Heartbeat sending configuration
     heartbeat_interval_seconds: int = 3
-    # Daemon loop check interval (suicide poll, etc.)
+    # Daemon loop check interval
     daemon_loop_interval: float = 5.0
 
     # Device information
@@ -215,6 +215,8 @@ class BasicConfig:
     enable_multi_endpoints: bool = True
     # Cross-node PCP configuration
     nnodes: int = 1
+    # Consecutive abnormal arbitration rounds before a software fault is reported.
+    heartbeat_fault_report_threshold: int = 5
 
 
 @dataclass
@@ -456,21 +458,6 @@ class NodeManagerFaultToleranceConfig:
     enable_fast_recovery_proxy: bool = False
     # Copied from Controller fault_tolerance_config.enable_dp_scale_up.
     enable_dp_scale_up: bool = False
-    #: Whether an external supervisor (Kubernetes, Docker restart policy, etc.)
-    #: restarts this NodeManager container after exit. When false, suicide and
-    #: container-restart escalation are suppressed so the management plane
-    #: stays up (required for docker-only: there is no pod rebuild mechanism).
-    #: ``None`` (default / unset): auto-detect — true in Kubernetes Pods,
-    #: false in docker-only deployments.
-    container_restart_managed: bool | None = None
-
-    def effective_container_restart_managed(self) -> bool:
-        """Resolve the configured value, auto-detecting Kubernetes when unset."""
-        if self.container_restart_managed is True:
-            return True
-        if self.container_restart_managed is False:
-            return False
-        return bool(os.getenv("KUBERNETES_SERVICE_HOST") or os.getenv("POD_NAMESPACE"))
 
     #: Polling interval for engine FT status (vLLM /v1/fault_tolerance/status).
     poll_interval_sec: float = 1.0
@@ -491,11 +478,9 @@ class NodeManagerFaultToleranceConfig:
     #: In-place engine relaunch (container keeps running). Mirrors the
     #: Controller-side switch of the same name — the NodeManager holds its
     #: own copy because the two run in separate processes with separate
-    #: configs. Disabling it restores the legacy behavior: a dead engine is
-    #: reported but the suicide arbitration is not frozen, so the pod
-    #: self-terminates (k8s restarts the container) instead.
+    #: configs. When disabled, reports do not freeze heartbeat arbitration.
     enable_engine_relaunch: bool = True
-    #: Suicide-freeze window after a successful death report while waiting
+    #: Arbitration freeze window after a successful death report while waiting
     #: for the Controller to dispatch the relaunch. Must cover the worst-case
     #: dispatch latency: death report (~15s) + strategy-center cycle
     #: (strategy_center_check_interval, default 10s) + serial probe/dispatch
@@ -504,10 +489,9 @@ class NodeManagerFaultToleranceConfig:
     engine_restart_wait_timeout_sec: float = 180.0
     #: Derived from Controller budgets; zero disables the software fast-recovery guard.
     fast_recovery_budget_sec: float = 0.0
-    #: Suicide-freeze window while engines are being re-pulled. Must exceed
+    #: Arbitration freeze window while engines are being re-pulled. Must exceed
     #: the Controller relaunch completion timeout (600s) plus margin; the
-    #: deadline (not a boolean) keeps the container-restart fallback alive
-    #: even when the abort message is lost.
+    #: deadline lets arbitration resume even if the abort message is lost.
     engine_restart_freeze_sec: float = 720.0
 
 
@@ -1189,6 +1173,10 @@ class NodeManagerConfig:
         # Validate device configuration
         if self.basic_config.heartbeat_interval_seconds <= 0:
             errors.append("heartbeat_interval_seconds must be greater than 0")
+
+        threshold = self.basic_config.heartbeat_fault_report_threshold
+        if isinstance(threshold, bool) or not isinstance(threshold, int) or threshold < 1:
+            errors.append("heartbeat_fault_report_threshold must be a positive integer")
 
         if self.snapshot_config.enable_snapshot and self.basic_config.engine_type != ENGINE_TYPE_VLLM:
             errors.append("Native Snapshot currently supports only the vllm engine type")

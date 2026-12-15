@@ -217,7 +217,6 @@ def test_fast_capability_does_not_inherit_shrink_requirements(external_lb, engin
 @pytest.mark.parametrize("relaunch", [False, True])
 @pytest.mark.parametrize("unmapped_hardware", [False, True])
 def test_disabled_recovery_preserves_native_plan(relaunch, unmapped_hardware):
-    """Disabled optional policies must not introduce instance reconfiguration."""
     config = ControllerConfig()
     config.fault_tolerance_config.enable_fast_recovery = False
     config.fault_tolerance_config.enable_dp_scale_down = False
@@ -374,3 +373,25 @@ def test_failed_mutation_and_explicit_preparation_handoff_have_a_terminal_action
         failure_policy=policy, advice="reconfigure", requires_reconfiguration=policy == FailurePolicy.IN_PLACE
     )
     assert build_failure_plan(result, ControllerConfig(), RecoveryContext(), fault_level=level) is expected
+
+
+@pytest.mark.parametrize("relaunch", [False, True])
+@pytest.mark.parametrize("scheduling", ["", "grace"])
+@pytest.mark.parametrize("fault_name", ["ENGINE_DEAD", "ENGINE_UNHEALTHY"])
+def test_engine_fault_native_fallback_and_relaunch_failure(relaunch, scheduling, fault_name):
+    from motor.controller.fault_tolerance.strategy.strategy import level2_strategy
+    from motor.controller.fault_tolerance.fault_types import SpecialFaultCode
+
+    config = ControllerConfig()
+    ft = config.fault_tolerance_config
+    ft.enable_fast_recovery = ft.enable_dp_scale_down = False
+    ft.enable_engine_relaunch = relaunch
+    context = RecoveryContext(engine_fault_observed=True, fault_scheduling=scheduling)
+    native = level2_strategy(int(SpecialFaultCode[fault_name]), 1, config)
+    plan = build_recovery_plan(config, context, native, FaultLevel.L2)
+    expected = EngineRelaunchStrategy if relaunch else InstanceReconfigurationStrategy
+    assert plan.strategy is expected
+    assert plan.fallback is expected
+    if relaunch:
+        result = RecoveryResult(failure_policy=FailurePolicy.RELAUNCH)
+        assert build_failure_plan(result, config, context, generated_strategy=native) is InstanceReconfigurationStrategy

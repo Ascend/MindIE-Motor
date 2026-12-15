@@ -4155,7 +4155,9 @@ def test_cleared_failure_does_not_reconfigure_from_old_advice(fault_manager_with
 @pytest.mark.parametrize(
     "status,engine_status,relaunch,expected",
     [
-        (InsStatus.ACTIVE, 1, False, None),
+        (InsStatus.ACTIVE, 1, False, InstanceReconfigurationStrategy),
+        (InsStatus.ACTIVE, 2, False, InstanceReconfigurationStrategy),
+        (InsStatus.ACTIVE, 1, True, EngineRelaunchStrategy),
         (InsStatus.ACTIVE, 2, True, EngineRelaunchStrategy),
         (InsStatus.INACTIVE, 1, False, InstanceReconfigurationStrategy),
         (InsStatus.INACTIVE, 2, True, EngineRelaunchStrategy),
@@ -4187,12 +4189,8 @@ def test_disabled_optional_features_keep_native_submission_without_pause(
     ):
         manager._process_instance_strategy(1)
     pause.assert_not_called()
-    if expected is None:
-        assert metadata.strategy is None
-        submit.assert_not_called()
-    else:
-        assert isinstance(metadata.strategy, expected)
-        submit.assert_called_once()
+    assert isinstance(metadata.strategy, expected)
+    submit.assert_called_once()
     runtime = get_ft_runtime_store().get(1)
     assert runtime is None or runtime["recovery_paused"] is False
 

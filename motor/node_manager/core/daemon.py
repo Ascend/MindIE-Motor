@@ -106,28 +106,15 @@ class Daemon(ThreadSafeSingleton):
         self._monitor_stop = threading.Event()
         self._monitor_interval = 5
 
-        # --- Suicide arbitration (single decision point for pod rescheduling) ---
-        # The heartbeat module only reports endpoint-state facts; the Daemon
-        # (process/service lifecycle owner) decides whether to kill the pod:
-        # N consecutive abnormal-endpoint observations after the cold-start
-        # grace period, unless the suicide counter is frozen (engine relaunch
-        # window). A deadline (not a boolean) freeze keeps the fallback alive:
-        # if the abort message is lost the freeze expires and counting resumes.
-        self._suicide_abnormal_count = 0
-        self._suicide_freeze_until = 0.0
-        self._should_suicide = False
-        self._suicide_lock = threading.Lock()
+        # Heartbeat faults are reported to the Controller for recovery.
+        self.abnormal_rounds: dict[int, int] = {}
+        self._arbitration_freeze_until = 0.0
+        self._arbitration_lock = threading.Lock()
         self._engine_ft_transaction_id: str | None = None
         self._engine_ft_transaction_lock = threading.Lock()
         self._last_endpoints_generation = -1
-        # Consecutive abnormal observations that trigger suicide. Arbitrated
-        # in a dedicated loop paced by the configured heartbeat interval
-        # (matching the former heartbeat cadence, which counted per heartbeat
-        # report): threshold x interval = ~15s of continuous unhealthiness
-        # with the default 3s interval — same as before the move.
-        self._suicide_threshold = 5
-        self._suicide_interval = getattr(config.basic_config, "heartbeat_interval_seconds", 3.0)
-        self._suicide_thread: threading.Thread | None = None
+        self._arbitration_interval = getattr(config.basic_config, "heartbeat_interval_seconds", 3.0)
+        self._arbitration_thread: threading.Thread | None = None
         # PIDs whose death was already reported to the Controller (dedup by
         # pid — a relaunched engine gets a fresh PID, so it can be reported
         # again on its next death).
@@ -136,7 +123,7 @@ class Daemon(ThreadSafeSingleton):
         # here because the Daemon is the process-lifecycle owner; the flag is
         # set/cleared inside restart_engine, so the lock only guards access.
         # Engine FT status reporter: the third monitoring source alongside the
-        # process monitor and the suicide arbitration — owned by the Daemon
+        # process monitor and the heartbeat arbitration — owned by the Daemon
         # (the process-lifecycle owner), started when engines are pulled,
         # paused across an engine relaunch.
         self._engine_ft_manager = EngineFtManager(
@@ -159,12 +146,12 @@ class Daemon(ThreadSafeSingleton):
         # Endpoint ids whose ABNORMAL state was already reported (dedup —
         # cleared once all endpoints recover, so a re-failure is reported
         # again).
-        self._reported_abnormal_ep_ids: set[int] = set()
+        self._reported_abnormal_endpoint_ids: set[int] = set()
         # Endpoint ids that have ever been NORMAL. Cold-starting engines
         # (model loading) are never NORMAL yet — their ABNORMAL observations
         # must not be reported as engine death (they would trigger a relaunch
         # that interrupts the loading).
-        self._seen_normal_ep_ids: set[int] = set()
+        self._seen_normal_endpoint_ids: set[int] = set()
 
         self._initialized = True
         self._start_process_monitor()
@@ -245,14 +232,14 @@ class Daemon(ThreadSafeSingleton):
     def restart_engine(self, instance_id: int | None = None) -> None:
         """Relaunch the engine service in place, owned entirely by the Daemon.
 
-        Serializes relaunches (second call raises
-        :class:`EngineRestartInProgressError`), resolves the launch params
-        from the RegisterManager (raises :class:`EngineRestartParamError` when
-        nothing was started or the instance id mismatches), freezes suicide
-        arbitration for the relaunch window (unfrozen on failure so the
-        container-restart fallback stays live), suspends the EngineFtManager
-        while the engines are down and resumes it afterwards. Used by the
-        Controller-driven engine relaunch flow (``/node-manager/engine-restart``).
+        Concurrent relaunches raise :class:`EngineRestartInProgressError`.
+        Missing launch parameters or an instance ID mismatch raise
+        :class:`EngineRestartParamError`.
+
+        Pause EngineFtManager polling and freeze heartbeat arbitration before
+        restarting the engine. If restart setup raises, resume both immediately.
+        After launch, the readiness worker resumes polling and clears the
+        arbitration freeze once all engines are ready.
         """
         with self._engine_restart_lock:
             if self._engine_restart_in_progress:
@@ -276,14 +263,14 @@ class Daemon(ThreadSafeSingleton):
             if restore_full_membership:
                 self._engine_ft_manager.reset_retired_endpoints()
                 self._reported_dead_pids.clear()
-                self._seen_normal_ep_ids.clear()
-                self._reported_abnormal_ep_ids.clear()
+                self._seen_normal_endpoint_ids.clear()
+                self._reported_abnormal_endpoint_ids.clear()
                 self._engine_ready.clear()
             for endpoint in restart_params["endpoints"]:
                 endpoint.engine_rank = None
             with self.config_lock:
                 freeze_sec = self._config.fault_tolerance_config.engine_restart_freeze_sec
-            self.freeze_suicide(freeze_sec)
+            self.freeze_heartbeat_arbitration(freeze_sec)
 
             role = PDRole(restart_params["role"])
             with self._prepare_engine_services(len(restart_params["endpoints"]), role, keep_reservations=False):
@@ -314,7 +301,7 @@ class Daemon(ThreadSafeSingleton):
             ).start()
             readiness_handoff_started = True
         except Exception:
-            self.unfreeze_suicide()
+            self.unfreeze_heartbeat_arbitration()
             self._engine_ft_manager.resume()
             raise
         finally:
@@ -328,14 +315,13 @@ class Daemon(ThreadSafeSingleton):
             if engine.wait_ready(endpoints):
                 self._engine_ready.set()
                 self._engine_ft_manager.resume()
-                with self._suicide_lock:
+                with self._arbitration_lock:
                     # A successful relaunch ends the previous fault episode.
                     # Clear its freeze and endpoint-report dedup atomically so
                     # a subsequent ABNORMAL observation starts a new episode.
-                    self._suicide_freeze_until = 0.0
-                    self._suicide_abnormal_count = 0
-                    self._should_suicide = False
-                    self._reported_abnormal_ep_ids.clear()
+                    self._arbitration_freeze_until = 0.0
+                    self.abnormal_rounds.clear()
+                    self._reported_abnormal_endpoint_ids.clear()
             else:
                 logger.error("Relaunched engines did not become ready; Engine FT polling remains paused")
         except Exception:
@@ -388,12 +374,12 @@ class Daemon(ThreadSafeSingleton):
             self._retired_endpoint_ids.update(endpoint_ids)
 
     def guard_engine_ft_transaction(self, request_id: str, lease_sec: float) -> None:
-        """Acquire or renew the local suicide guard for one scale-down transaction."""
+        """Acquire or renew the local arbitration guard for one scale-down transaction."""
         with self._engine_ft_transaction_lock:
-            if self._engine_ft_transaction_id not in {None, request_id} and self.is_suicide_frozen():
+            if self._engine_ft_transaction_id not in {None, request_id} and self.is_heartbeat_arbitration_frozen():
                 raise RuntimeError("another engine FT transaction is active: %s" % self._engine_ft_transaction_id)
             self._engine_ft_transaction_id = request_id
-            self.freeze_suicide(lease_sec)
+            self.freeze_heartbeat_arbitration(lease_sec)
 
     def finalize_engine_ft_transaction(
         self,
@@ -414,7 +400,7 @@ class Daemon(ThreadSafeSingleton):
                         engine.promote_virtual_inference_target(dp_master_rank)  # type: ignore[attr-defined]
             finally:
                 self._engine_ft_transaction_id = None
-                self.unfreeze_suicide()
+                self.unfreeze_heartbeat_arbitration()
 
     def pull_kv_store(self) -> None:
         """Start/restart the KV store service (if active)."""
@@ -605,9 +591,9 @@ class Daemon(ThreadSafeSingleton):
         if self._monitor_thread is not None and self._monitor_thread.is_alive():
             self._monitor_thread.join(timeout=5.0)
         self._monitor_thread = None
-        if self._suicide_thread is not None and self._suicide_thread.is_alive():
-            self._suicide_thread.join(timeout=5.0)
-        self._suicide_thread = None
+        if self._arbitration_thread is not None and self._arbitration_thread.is_alive():
+            self._arbitration_thread.join(timeout=5.0)
+        self._arbitration_thread = None
         self._engine_ft_manager.stop()
 
         # Stop services in reverse registration order
@@ -654,11 +640,10 @@ class Daemon(ThreadSafeSingleton):
         and reports them itself. Dedup by pid: a relaunched engine gets a
         fresh PID, so the next death is reported again.
 
-        The suicide freeze is only applied after the Controller ACCEPTED the
+        The heartbeat arbitration freeze is only applied after the Controller ACCEPTED the
         report AND when the in-place relaunch is enabled: a rejected or
         undeliverable report means no relaunch is coming, so the arbitration
-        must keep counting and the container-restart fallback (k8s) stays
-        live instead of being frozen.
+        can continue counting and retry reporting.
         """
         if not deaths:
             return
@@ -674,7 +659,7 @@ class Daemon(ThreadSafeSingleton):
                         enable_relaunch = self._config.fault_tolerance_config.enable_engine_relaunch
                         freeze_sec = self._config.fault_tolerance_config.engine_restart_wait_timeout_sec
                     if enable_relaunch:
-                        self.freeze_suicide(freeze_sec)
+                        self.freeze_heartbeat_arbitration(freeze_sec)
                     self._reported_dead_pids.add(pid)
                     logger.error(
                         "Engine death reported to Controller: endpoint_id=%s pid=%s (relaunch expected)",
@@ -713,97 +698,87 @@ class Daemon(ThreadSafeSingleton):
             "instance_id": self._instance_id,
         }
 
-    def start_suicide_arbitration(self) -> None:
-        """Public entry: start suicide arbitration after HeartbeatManager is bound."""
-        self._start_suicide_arbitration()
+    def start_heartbeat_arbitration(self) -> None:
+        """Public entry: start heartbeat arbitration after HeartbeatManager is bound."""
+        self._start_heartbeat_arbitration()
 
-    def _start_suicide_arbitration(self) -> None:
-        """Dedicated 3s suicide-arbitration loop.
-
-        Kept separate from the 5s process monitor so the arbitration cadence
-        (3s, matching the former heartbeat rhythm: 5 x 3s ~ 15s to suicide)
-        does not change the process health-check cadence.
-        """
-        if self._suicide_thread is not None and self._suicide_thread.is_alive():
+    def _start_heartbeat_arbitration(self) -> None:
+        """Sample endpoint health independently of the process monitor."""
+        if self._arbitration_thread is not None and self._arbitration_thread.is_alive():
             return
-        self._suicide_thread = threading.Thread(
-            target=self._suicide_arbitration_loop,
+        self._arbitration_thread = threading.Thread(
+            target=self._heartbeat_arbitration_loop,
             daemon=True,
-            name="suicide_arbitration",
+            name="heartbeat_arbitration",
         )
-        self._suicide_thread.start()
-        logger.info("Suicide arbitration thread started (interval=%ss)", self._suicide_interval)
+        self._arbitration_thread.start()
+        logger.info("Heartbeat arbitration thread started (interval=%ss)", self._arbitration_interval)
 
-    def _suicide_arbitration_loop(self) -> None:
+    def _heartbeat_arbitration_loop(self) -> None:
         while not self._monitor_stop.is_set():
             try:
-                self._check_suicide_condition()
+                self._check_abnormal_endpoints()
             except Exception:
-                logger.exception("Suicide arbitration failed")
+                logger.exception("Heartbeat arbitration failed")
 
-            if self._monitor_stop.wait(self._suicide_interval):
+            if self._monitor_stop.wait(self._arbitration_interval):
                 break
 
     # ------------------------------------------------------------------
-    # suicide arbitration (pod rescheduling decision)
+    # heartbeat arbitration (software fault reporting)
     # ------------------------------------------------------------------
 
-    def _check_suicide_condition(self) -> None:
+    def _check_abnormal_endpoints(self) -> None:
         """One arbitration round: observe endpoint health and update the counter.
 
         State facts come from the HeartbeatManager (endpoint status, grace
         period, endpoint generation); the decision (consecutive abnormal
-        count >= threshold -> should_suicide) lives here.
+        count >= threshold -> report to Controller) lives here.
         """
         hb = HeartbeatManager()
         generation = hb.endpoints_generation()
         if generation != self._last_endpoints_generation:
             # Endpoints were (re)set — restart the counting window.
             self._last_endpoints_generation = generation
-            with self._suicide_lock:
-                self._suicide_abnormal_count = 0
-                self._should_suicide = False
+            with self._arbitration_lock:
+                self.abnormal_rounds.clear()
             return
 
         if (
-            self.is_suicide_frozen()
+            self.is_heartbeat_arbitration_frozen()
             or self._engine_ft_manager.is_fast_recovery_guard_active()
             or hb.is_within_grace_period()
         ):
-            with self._suicide_lock:
-                self._suicide_abnormal_count = 0
+            with self._arbitration_lock:
+                self.abnormal_rounds.clear()
             return
 
-        self._seen_normal_ep_ids.update(hb.normal_endpoint_ids())
-        if hb.has_abnormal_endpoints():
-            self._report_abnormal_engines(hb.abnormal_endpoint_ids())
-            with self._suicide_lock:
-                self._suicide_abnormal_count += 1
-                if self._suicide_abnormal_count >= self._suicide_threshold:
-                    with self.config_lock:
-                        restart_managed = self._config.fault_tolerance_config.effective_container_restart_managed()
-                    if not restart_managed:
-                        logger.error(
-                            "Reached %d consecutive abnormal endpoint observations but "
-                            "container_restart_managed=false; keeping NodeManager alive "
-                            "(no external container supervisor, e.g. docker-only)",
-                            self._suicide_threshold,
-                        )
-                        self._suicide_abnormal_count = 0
-                        return
-                    logger.error(
-                        "Reached %d consecutive abnormal endpoint observations, "
-                        "setting suicide flag for main to handle (k8s pod restart)",
-                        self._suicide_threshold,
-                    )
-                    self._should_suicide = True
-        else:
-            with self._suicide_lock:
-                self._suicide_abnormal_count = 0
-            # All endpoints recovered — allow re-reporting on the next failure.
-            self._reported_abnormal_ep_ids.clear()
+        normal_endpoint_ids = hb.normal_endpoint_ids()
+        abnormal_endpoint_ids = hb.abnormal_endpoint_ids()
+        with self.config_lock:
+            threshold = self._config.basic_config.heartbeat_fault_report_threshold
+        with self._arbitration_lock:
+            self._seen_normal_endpoint_ids.update(normal_endpoint_ids)
+            self._reported_abnormal_endpoint_ids.difference_update(normal_endpoint_ids)
+            counts = {
+                endpoint_id: min(self.abnormal_rounds.get(endpoint_id, 0) + 1, threshold)
+                for endpoint_id in abnormal_endpoint_ids
+                if endpoint_id in self._seen_normal_endpoint_ids
+                and endpoint_id not in self._reported_abnormal_endpoint_ids
+            }
+            self.abnormal_rounds = counts
+            due = [endpoint_id for endpoint_id, count in counts.items() if count >= threshold]
+            if abnormal_endpoint_ids:
+                logger.info(
+                    "Heartbeat arbitration observed abnormal endpoints %s (consecutive rounds: %s, threshold: %d)",
+                    abnormal_endpoint_ids,
+                    counts,
+                    threshold,
+                )
+        if due:
+            self._report_abnormal_engines(due)
 
-    def _report_abnormal_engines(self, abnormal_ep_ids: list[int]) -> None:
+    def _report_abnormal_engines(self, abnormal_endpoint_ids: list[int]) -> None:
         """Report ABNORMAL endpoints as dead engines so the Controller relaunches them.
 
         Covers the case the PID monitor cannot see: the native engine alive
@@ -811,59 +786,52 @@ class Daemon(ThreadSafeSingleton):
         the endpoint ABNORMAL (business-level health failed). Dedup per
         endpoint: a recovered (and re-failed) endpoint is reported again.
 
-        The suicide freeze is only applied after a successful report (see
+        The heartbeat arbitration freeze is only applied after a successful report (see
         :meth:`_handle_engine_deaths`): a Controller that cannot be reached
-        must not keep the fallback frozen.
+        must not prevent later fault reports.
         """
-        for ep_id in abnormal_ep_ids:
-            if ep_id in self._reported_abnormal_ep_ids:
+        for endpoint_id in abnormal_endpoint_ids:
+            if endpoint_id in self._reported_abnormal_endpoint_ids:
                 continue
-            if ep_id not in self._seen_normal_ep_ids:
+            if endpoint_id not in self._seen_normal_endpoint_ids:
                 # Never NORMAL yet = cold start (model loading) — not a death.
                 continue
             try:
-                if self._report_engine_death(ep_id, "Engine process died"):
+                if self._report_engine_death(endpoint_id, "Engine process died"):
                     with self.config_lock:
                         enable_relaunch = self._config.fault_tolerance_config.enable_engine_relaunch
                         freeze_sec = self._config.fault_tolerance_config.engine_restart_wait_timeout_sec
                     if enable_relaunch:
-                        self.freeze_suicide(freeze_sec)
-                    self._reported_abnormal_ep_ids.add(ep_id)
+                        self.freeze_heartbeat_arbitration(freeze_sec)
+                    self._reported_abnormal_endpoint_ids.add(endpoint_id)
                     logger.error(
-                        "Engine death reported to Controller: endpoint_id=%s (ABNORMAL, relaunch expected)",
-                        ep_id,
+                        "Engine death reported to Controller: endpoint_id=%s (ABNORMAL)",
+                        endpoint_id,
                     )
             except Exception as e:  # noqa: BLE001
-                logger.error("Failed to report abnormal engine endpoint %s: %s", ep_id, e)
+                logger.error("Failed to report abnormal engine endpoint %s: %s", endpoint_id, e)
 
-    def freeze_suicide(self, seconds: float) -> None:
-        """Freeze suicide arbitration for ``seconds`` and reset counting state.
+    def freeze_heartbeat_arbitration(self, seconds: float) -> None:
+        """Freeze heartbeat arbitration for ``seconds`` and reset counting state.
 
         Used by the engine relaunch flow: while engines are being re-pulled
         (or a potential engine fault is being reported to the Controller) the
-        abnormal observations must not accumulate the threshold that would
-        kill this pod before recovery completes. Concurrent death reporting
+        abnormal observations must not trigger a new fault report before
+        recovery completes. Concurrent death reporting
         may request a shorter wait window while an explicit engine relaunch
         has already installed a longer freeze. Never shorten the existing
-        deadline in that case; doing so can make the pod suicide before the
-        relaunch completion timeout.
+        deadline while the relaunch is still in progress.
         """
-        with self._suicide_lock:
+        with self._arbitration_lock:
             requested_until = time.monotonic() + seconds
-            self._suicide_freeze_until = max(self._suicide_freeze_until, requested_until)
-            self._suicide_abnormal_count = 0
-            self._should_suicide = False
+            self._arbitration_freeze_until = max(self._arbitration_freeze_until, requested_until)
+            self.abnormal_rounds.clear()
 
-    def unfreeze_suicide(self) -> None:
-        """Resume suicide arbitration immediately (container-restart fallback)."""
-        with self._suicide_lock:
-            self._suicide_freeze_until = 0.0
+    def unfreeze_heartbeat_arbitration(self) -> None:
+        """Resume heartbeat arbitration immediately."""
+        with self._arbitration_lock:
+            self._arbitration_freeze_until = 0.0
 
-    def is_suicide_frozen(self) -> bool:
-        with self._suicide_lock:
-            return time.monotonic() < self._suicide_freeze_until
-
-    def should_suicide(self) -> bool:
-        """True when the pod should reschedule (main loop handles shutdown)."""
-        with self._suicide_lock:
-            return self._should_suicide
+    def is_heartbeat_arbitration_frozen(self) -> bool:
+        with self._arbitration_lock:
+            return time.monotonic() < self._arbitration_freeze_until

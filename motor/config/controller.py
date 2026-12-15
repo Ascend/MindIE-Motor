@@ -173,8 +173,7 @@ class FaultToleranceConfig:
     hardware_ft_correlation_window_sec: float = 5.0
     # Fallback engine relaunch (restart engines in place, then containers):
     # when an engine is reported DEAD or a fast-recovery strategy fails, the
-    # strategy center escalates to EngineRelaunchStrategy. Disabling restores
-    # the legacy behavior (heartbeat suicide -> k8s pod restart only).
+    # strategy center escalates to EngineRelaunchStrategy. Disable this to skip in-place engine relaunch.
     enable_engine_relaunch: bool = True
     #: Total budget for relaunching engines (dispatch + model loading).
     engine_relaunch_complete_timeout_sec: int = 600

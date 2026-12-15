@@ -7,7 +7,7 @@
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
-"""Tests for the EngineRelaunchStrategy two-phase fallback recovery."""
+"""Tests for the EngineRelaunchStrategy relaunch and failure handoff."""
 
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
@@ -125,22 +125,17 @@ def test_strict_success_prepares_publication_without_publishing(nm_a):
 
 
 @pytest.mark.parametrize(
-    "status_script, expect_dispatched, expect_aborted",
+    "status_script, expect_dispatched",
     [
-        # probe fails -> nothing dispatched -> Phase 2 aborts it
-        ([RuntimeError("unreachable")], False, True),
-        # poll fails after dispatch -> already relaunching -> freeze kept, no abort
-        ([{"status": False}, RuntimeError("gone")], True, False),
+        # Probe fails before restart dispatch.
+        ([RuntimeError("unreachable")], False),
+        # Poll fails after restart dispatch.
+        ([{"status": False}, RuntimeError("gone")], True),
     ],
     ids=["probe_fails", "poll_fails"],
 )
-def test_execute_unreachable_nm_escalates_to_container_restart(nm_a, status_script, expect_dispatched, expect_aborted):
-    """An unreachable NodeManager escalates to Phase 2.
-
-    Phase 2 only aborts the NodeManagers that were NOT dispatched: one that
-    already accepted the restart is relaunching in place and keeps its
-    suicide freeze (the deadline provides the fallback).
-    """
+def test_execute_unreachable_nm_returns_failure_without_abort(nm_a, status_script, expect_dispatched):
+    """Probe and polling failures hand off to Controller without an unfreeze request."""
     instance = _make_instance([nm_a])
     with _apply_patch() as (mock_im_cls, mock_client):
         mock_im_cls.return_value.get_instance.return_value = instance
@@ -157,11 +152,11 @@ def test_execute_unreachable_nm_escalates_to_container_restart(nm_a, status_scri
     ]
     assert bool(restart_calls) is expect_dispatched
     abort_calls = [c for c in mock_client.restart_engine.call_args_list if c.kwargs.get("action") == "abort"]
-    assert bool(abort_calls) is expect_aborted
+    assert not abort_calls
 
 
-def test_execute_timeout_escalates_but_keeps_dispatched_freeze(nm_a):
-    """Completion timeout escalates to Phase 2, but the dispatched NM keeps its freeze."""
+def test_execute_timeout_returns_failure_without_abort(nm_a):
+    """Completion timeout returns failure for Controller reconfiguration without abort."""
     instance = _make_instance([nm_a])
     with _apply_patch() as (mock_im_cls, mock_client):
         mock_im_cls.return_value.get_instance.return_value = instance
@@ -180,8 +175,8 @@ def test_execute_timeout_escalates_but_keeps_dispatched_freeze(nm_a):
     assert strategy.recovery_result.evaluate_without_fault
 
 
-def test_execute_partial_dispatch_aborts_only_failed_nm(nm_a, nm_b):
-    """Phase 2 aborts only the NM whose restart dispatch failed."""
+def test_execute_partial_dispatch_returns_failure_without_abort(nm_a, nm_b):
+    """Partial dispatch failure does not send abort to any NodeManager."""
     instance = _make_instance([nm_a, nm_b])
     with _apply_patch() as (mock_im_cls, mock_client):
         mock_im_cls.return_value.get_instance.return_value = instance
@@ -196,7 +191,9 @@ def test_execute_partial_dispatch_aborts_only_failed_nm(nm_a, nm_b):
     assert strategy.context.current_state == RelaunchState.FAILED
     assert strategy.context.dispatch_results == {nm_a.pod_ip: True, nm_b.pod_ip: False}
     abort_calls = [c for c in mock_client.restart_engine.call_args_list if c.kwargs.get("action") == "abort"]
-    assert [c.args[0].pod_ip for c in abort_calls] == [nm_b.pod_ip]
+    assert not abort_calls
+    assert strategy.is_failed()
+    assert strategy.is_finished()
 
 
 def test_execute_instance_deleted_finishes_without_fallback(nm_a):

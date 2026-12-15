@@ -461,10 +461,7 @@ class NativeEngineService:
     def health_check(self) -> list:
         """Return deaths ``[(pid, endpoint_id)]`` for the Daemon's death handling.
 
-        Whether to freeze suicide arbitration and wait for an in-place
-        relaunch, or let the pod self-terminate (k8s restarts the container),
-        is the Daemon's decision — gated by ``enable_engine_relaunch`` in the
-        NodeManager config. This service only surfaces dead PIDs.
+        The Daemon reports these PIDs and handles the arbitration freeze.
         """
         dead = self.supervisor.dead_pids()
         if not dead:

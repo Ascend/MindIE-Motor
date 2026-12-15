@@ -24,14 +24,14 @@ NodeManager (Application)
 │
 ├── NodeManagerAPI (FastAPI thread)
 │     POST /node-manager/start   — spawn engines with StartCmdMsg
-│     POST /node-manager/stop    — kill engines + delayed SIGTERM self (exit -1 →
+│     POST /node-manager/stop    — accept shutdown + delayed SIGTERM self (exit -1 →
 │                                  k8s pod restart) — the "suicide" instruction
 │     POST /node-manager/engine-restart — relaunch engines in place, no pod restart
 │                                  body {"action": "restart"|"abort", "instance_id"?}
 │                                  (thin route: restart delegates the whole
 │                                   relaunch to Daemon.restart_engine, maps
 │                                   its errors to 400/409/500;
-│                                   abort   = unfreeze suicide → heartbeat fallback)
+│                                   abort   = resume heartbeat arbitration)
 │     POST /node-manager/pause   — pause endpoints (upgrade flow)
 │     POST /node-manager/resume  — resume endpoints
 │     GET  /node-manager/status  — strict readiness (relaxed=true permits model loading)
@@ -50,17 +50,17 @@ NodeManager (Application)
 │     Device pinning via ASCEND_RT_VISIBLE_DEVICES env var
 │     SIGKILL on stop (no graceful shutdown — engines are stateless)
 │     5s process monitor thread → svc.health_check() for every service
-│       (PID death → freeze suicide + report ENGINE_DEAD to Controller)
-│     3s suicide-arbitration thread (single pod-rescheduling decision point):
-│       5 consecutive ABNORMAL observations after the grace period → suicide flag;
+│       (PID death → report to Controller; freeze arbitration on acceptance if relaunch is enabled)
+│     3s heartbeat arbitration thread:
+│       consecutive ABNORMAL observations reach heartbeat_fault_report_threshold → report fault;
 │       freeze window (deadline-based) suspends counting; only endpoints that
 │       were NORMAL before are reported as dead (cold-start guard)
 │     restart_engine(instance_id): owns the whole relaunch — serializes
 │       (in-progress flag, EngineRestartInProgressError on overlap), resolves
 │       launch params from RegisterManager (EngineRestartParamError on
-│       missing/mismatch), freezes suicide (unfreezes on failure), pauses the
+│       missing/mismatch), freezes arbitration (unfreezes on failure), pauses the
 │       EngineFtManager for the relaunch window and resumes after readiness;
-│       successful readiness ends the old fault episode by unfreezing suicide
+│       successful readiness ends the old fault episode by unfreezing arbitration
 │       and clearing endpoint-report dedup so a later failure is reported again
 │     EngineFtManager (owned here, third monitoring source): started in
 │       pull_engine only when explicitly enabled or the current role engine
@@ -131,7 +131,7 @@ One scale-down attempt uses this NodeManager contract:
    a new guard. `retired_endpoint_ids` is Pod-local and may be empty on commit when another Pod owns every retired rank.
    Commit retires local ids from heartbeat, status, fault and PID-death reporting, then moves virtual inference to the
    local endpoint matching the committed master rank; abort only releases the guard.
-4. Lease expiry restores local suicide arbitration if finalize is lost. A fully drained committed Pod may keep
+4. Lease expiry restores local heartbeat arbitration if finalize is lost. A fully drained committed Pod may keep
    reporting an empty heartbeat when Pod recycling is disabled.
 
 The FT routes are internal state-mutating management APIs. Deployments must restrict them to Controller callers with
@@ -206,8 +206,7 @@ Lifecycle:
 
    The real orchestration lives in NodeManager(Application) (motor/node_manager/node_manager.py)
    and the Application base class (motor/common/app/application.py): signal handlers,
-   daemon tick loop, module init/start, graceful shutdown. There is no separate
-   suicide_procedure() function — suicide is driven by the tick loop (see Phase 4).
+   daemon tick loop, module init/start, graceful shutdown.
 
 2. NodeManager.init_modules() — registration order:
    Daemon → NodeManagerAPI → [RegisterManager → HeartbeatManager]
@@ -234,7 +233,6 @@ Lifecycle:
 4. Main loop (Application.run()) blocks until stop_event
    - SIGTERM/SIGINT → cleanup and exit
    - stdin EOF → cleanup and exit
-   - each daemon tick also checks the HeartbeatManager suicide flag
 
 ```
 
@@ -378,32 +376,27 @@ Grace period: starts when endpoints are set and ends after the first endpoint
   reaches NORMAL (the per-endpoint NORMAL-history guard continues to protect
   other endpoints that are still loading)
 
-Daemon suicide arbitration (loop paced by heartbeat_interval_seconds,
+Daemon heartbeat arbitration (loop paced by heartbeat_interval_seconds,
 threshold 5 ≈ 15s of continuous ABNORMAL with the default 3s interval):
   - endpoint generation change → counter reset (endpoints were (re)set)
   - freeze window (engine relaunch / successful death report) → counting
     suspended; deadline-based freeze, so a lost abort message still expires
   - has_abnormal_endpoints → counter += 1; else reset + clear report dedup
-  - counter >= 5 → _should_suicide = True
-    → NodeManager._on_daemon_tick() detects the flag → stop_event.set()
-    → main loop exits → shutdown() gracefully stops all modules
-      (Daemon.stop SIGKILLs engine subprocesses — no os._exit(-1))
-    → run() returns exit code -1
-    → Kubernetes restarts the pod → fresh registration
+  - counter >= heartbeat_fault_report_threshold (default 5) → report eligible abnormal endpoints to Controller
 
 Engine death detection (two signal sources, both report to Controller via
-report_software_fault and freeze suicide ONLY on a successful report —
+report_software_fault and freeze arbitration ONLY on a successful report —
 dedup by PID / endpoint id):
   1. process monitor (5s): engine PID death (EngineDeadError)
   2. arbitration: ABNORMAL endpoint that was NORMAL before — covers
      native engine process alive but /health failed (e.g. vLLM EngineCore crash)
   Cold-start guard: an endpoint never NORMAL yet is still loading — no report.
   Report failure (Controller unreachable) → NO freeze: the arbitration keeps
-  counting and the container-restart fallback stays live (freezing on a
-  failed report would leave the pod permanently dead-ended).
+  counting and can retry reporting.
 
 Controller-dispatched suicide — POST /node-manager/stop:
-  Daemon.stop() (kill engines) + delayed SIGTERM self → graceful shutdown →
+  Both stop routes share one delayed SIGTERM per app. HTTP 200 acknowledges
+  acceptance before cleanup. Application.shutdown() calls Daemon.stop() →
   exit -1 → k8s restarts the pod. Used for instance teardown and for
   partial-loss coordination (a surviving NodeManager exits so the whole
   cross-machine instance restarts together).
@@ -448,16 +441,10 @@ non-headless endpoints. `resume` changes only `PAUSED` records back to `NORMAL`.
 ### Phase 4: Fault Detection and Recovery
 
 `Daemon` calls each service's `health_check()` every 5 seconds. `NativeEngineService` surfaces dead
-PIDs (`(pid, endpoint_id)`); the Daemon decides the recovery path. Dead engines are reported to the
-Controller via the software-fault channel; when `enable_engine_relaunch` is set (NodeManager
-`fault_tolerance_config`, mirroring the Controller-side switch of the same name) the suicide
-arbitration is frozen for `engine_restart_wait_timeout_sec` so the in-place relaunch can complete.
-Without the switch the freeze is skipped and the pod self-terminates (k8s restarts the container)
-once the abnormal-report threshold is reached.
-
-`Daemon` counts consecutive `ABNORMAL` observations from `HeartbeatManager`. After five observations
-it sets the suicide flag. The main application tick sees the flag, stops modules, and exits for
-platform rescheduling.
+PIDs (`(pid, endpoint_id)`). The Daemon reports deaths to the Controller. With in-place relaunch enabled,
+an accepted report freezes heartbeat arbitration for `engine_restart_wait_timeout_sec`. A restart command
+freezes arbitration for `engine_restart_freeze_sec`. Readiness clears the freeze and endpoint report dedup.
+Heartbeat arbitration reports eligible abnormal endpoints after `heartbeat_fault_report_threshold` consecutive rounds.
 
 Controller HTTP 503 triggers the existing re-registration path. Heartbeat HTTP requests use a
 shared long-lived client with bounded retry behavior in `ControllerApiClient`.
@@ -500,7 +487,7 @@ Suspend / resume lifecycle stays inside vLLM. NodeManager still owns the Motor-s
    `start_cmd` has completed (`started_after_restore`).
    Native status probing checks this flag before and after each probe, so missing restore
    metadata cannot cause probes against an old endpoint while both IPs still match.
-5. Start suicide arbitration only after `HeartbeatManager` is bound.
+5. Start heartbeat arbitration only after `HeartbeatManager` is bound.
 
 The vLLM sentinel continues to use the engine-only `/health` route internally. During cold start,
 `/snapshot/health` READY means suspend has completed; the `checkpoint` field in snapshot metadata
@@ -512,7 +499,7 @@ barriers heartbeat until the container checkpoint is done. During container snap
 | File | Role |
 |------|------|
 | `motor/node_manager/main.py` | Thin process entrypoint: config, port allocation and `NodeManager.run()` |
-| `motor/node_manager/node_manager.py` | Application lifecycle, module initialization, suicide handling and shutdown |
+| `motor/node_manager/node_manager.py` | Application lifecycle, module initialization, shutdown |
 | `motor/node_manager/api_server/node_manager_api.py` | FastAPI start/stop/pause/resume/status/readiness APIs |
 | `motor/node_manager/core/daemon.py` | Service discovery, preparable-service ordering and process monitor |
 | `motor/node_manager/core/services/native_engine/service.py` | LaunchContext creation, device pinning, native launch and recovery request |
@@ -530,7 +517,7 @@ barriers heartbeat until the container checkpoint is done. During container snap
 | `motor/node_manager/core/services/memcache/` | Standalone Memcache process lifecycle and rank identity. The client config path comes from `MMC_LOCAL_CONFIG_PATH` and defaults to `/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf`. The standalone subprocess uses `mmc-local-standalone.conf` in the same directory. `migration.py` owns directed drain submission, receipt reuse, status and cancellation. The Pod UID and per-launch standalone rank directory identify the journal. Each new worker gets its own journal, and earlier records remain available for reconciliation. PreStop reports `drain_not_started` only after rechecking the source journal under the submission lock. A rejected exit is journaled before replying, preventing later recovery from submitting for the retiring source. Unknown submissions retain the exit budget. PreStop and whole-instance recovery share deadline-bounded terminal polling; a receipt alone does not release the source Pod. Only an enabled NodeManager mounts the migration API router. Ordinary pause and stop use the standard handlers. |
 | Cross-node headless scale-in | A provider with only paused headless endpoints may request the source instance's ingress acknowledgement within its exit budget. With a confirmed plan it submits its own storage label through the standard directed drain. |
 | `motor/node_manager/core/services/mooncake/` | Mooncake standalone store service (`store_mode="standalone"`: prepare phase writes the store config; the official `mooncake_store_service` subprocess is launched after engines and restarted in place on death). `kv_cache_store_config.master_server_address`, when set, is written verbatim (supports `etcd://h1:2379;h2:2379` HA forms) and takes precedence over `service` + `port` |
-| `motor/node_manager/core/heartbeat_manager.py` | Native state polling, status mapping, heartbeat and suicide threshold |
+| `motor/node_manager/core/heartbeat_manager.py` | Native state polling, status mapping, heartbeat reporting |
 | `motor/node_manager/core/engine_ft_manager.py` | Engine FT polling/reporting, active-endpoint validation and NodeManager-owned vLLM FT proxy |
 | `motor/node_manager/core/register_manager.py` | Controller registration, StartCmdMsg validation, physical device ids and snapshot metadata/restore helpers |
 | `motor/node_manager/core/services/native_engine/ascend_device_ids.py` | Device id discovery (`MOTOR_START_DEVICES`/allocation/`/dev/davinci*`) and per-endpoint `ASCEND_RT_VISIBLE_DEVICES` slicing |
