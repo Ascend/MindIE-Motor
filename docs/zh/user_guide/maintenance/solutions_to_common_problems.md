@@ -192,6 +192,19 @@ sudo sysctl -p
 
 K8s 部署时该字段覆盖引擎 Pod 的 `dshm` emptyDir `sizeLimit`；Docker 部署时覆盖容器 `--shm-size`。取值须带单位（如 `"512Gi"`），不能写成纯数字。
 
+**Kubernetes 配置核对**
+
+先确认部署时使用的 `env.json`。在 `motor_common_env.MOTOR_ENABLE_IPC_HOST` 为 `0` 或未设置时，引擎 Pod 使用自己的 `/dev/shm`，上面的 `dshm_size` 决定卷的上限。设置为 `1` 时，引擎 Pod 使用宿主机 IPC 命名空间，部署器移除 `dshm` 卷及其挂载，此时应检查节点可用的共享内存。
+
+将以下命令中的命名空间、Pod 和容器名称替换为实际值，检查重新部署后引擎 Pod 的配置和可用空间：
+
+```bash
+kubectl -n <namespace> get pod <engine-pod> -o jsonpath='{.spec.hostIPC}{"\n"}{.spec.volumes[?(@.name=="dshm")].emptyDir.sizeLimit}{"\n"}'
+kubectl -n <namespace> exec <engine-pod> -c <engine-container> -- df -h /dev/shm
+```
+
+使用独立卷时，第二行应显示配置的容量；使用宿主机 IPC 时，第一行应显示 `true`，第二行为空。若仍看到旧模板中的容量（如 `4Gi`），请核对实际使用的部署器版本、输入配置文件和新生成的 Pod 清单，再检查 Pod 是否已更新。
+
 ## 开 PP 的 PD 分离不能降级为混部
 
 **问题描述**
