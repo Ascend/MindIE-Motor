@@ -25,6 +25,10 @@ python3 slurm_deploy.py start \
   --controller-service <controller-address>
 ```
 
+## 镜像准备
+
+`user_config.json`中的`motor_deploy_config.image_name`填写`.sif`镜像在所有计算节点上的同一绝对路径，例如`/shared/motor.sif`。Slurm部署不使用Docker镜像名，该字段不是`.sif`路径时，部署脚本在提交作业前直接报错。`.sif`的生成方法见[环境准备](./environment_preparation.md#prepare-sif-image)。
+
 ## 参数配置
 
 当前Apptainer启动方式默认共享宿主机IPC和`/dev/shm`，无需额外设置IPC参数。

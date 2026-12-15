@@ -161,10 +161,10 @@ python3 docker_deploy.py --config_dir /home/examples/config \
 
 ## 推理验证
 
-在本机发送如下推理请求，即可进行推理验证：
+在部署服务器上发送如下推理请求，即可进行推理验证。Coordinator推理面监听启动时`--pod-ip`指定的地址，不是回环地址，`127.0.0.1`不可访问；`<本机IP地址>`填写启动服务时使用的`--pod-ip`值：
 
 ```bash
-curl -X POST http://127.0.0.1:1025/v1/chat/completions \
+curl -X POST http://<本机IP地址>:1025/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
     "model": "<模型名称，必须和user_config.json文件中的配置一致>",
@@ -187,7 +187,7 @@ curl -X POST http://127.0.0.1:1025/v1/chat/completions \
 ```output
 容器内服务已终止，可执行以下命令重新部署服务。
 python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/config --start --container-name motor-single --pod-ip <本机 IP地址> --nic-name <本机主网卡名称>
-运行日志:examples/motor_workspace/motor-single/single/log/docker-single-<时间戳>.log
+运行日志：/home/examples/motor_workspace/motor-single/single/log/docker-single-<时间戳>.log
 ```
 
 用户可直接复制上述指令重新部署服务。

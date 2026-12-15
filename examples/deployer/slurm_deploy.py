@@ -116,6 +116,21 @@ def _absolute_directory(value: str) -> str:
     return path
 
 
+def _sif_image_path(value) -> str:
+    """Require the Slurm image to be an absolute .sif path shared by all compute nodes."""
+    image = _as_str(value).strip()
+    field = f"{C.MOTOR_DEPLOY_CONFIG}.{C.IMAGE_NAME}"
+    if not image:
+        raise ValueError(f"{field} is required")
+    if "<" in image or ">" in image:
+        raise ValueError(f"{field} still contains a placeholder: {image}")
+    if not image.endswith(".sif"):
+        raise ValueError(f"{field} must be a .sif image path, not a Docker image name: {image}")
+    if not os.path.isabs(image):
+        raise ValueError(f"{field} must be an absolute .sif path shared by every compute node: {image}")
+    return image
+
+
 def _require_service(name: str, value: str) -> None:
     """Check that a required service address has been set."""
     if not value or "<" in value or ">" in value:
@@ -454,8 +469,7 @@ def start(args: argparse.Namespace) -> int:
         validate_pd_hybrid_config(user_config)
     validate_instance_nums(user_config)
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
-    if not deploy_config.get(C.IMAGE_NAME):
-        raise ValueError(f"{C.MOTOR_DEPLOY_CONFIG}.{C.IMAGE_NAME} is required")
+    _sif_image_path(deploy_config.get(C.IMAGE_NAME))
     if not deploy_config.get(C.WEIGHT_MOUNT_PATH):
         raise ValueError(f"{C.MOTOR_DEPLOY_CONFIG}.{C.WEIGHT_MOUNT_PATH} is required")
     kv_store_config = _init_deploy_flags(user_config)

@@ -7,7 +7,7 @@ Coordinator 接收客户端请求，并将推理分发到 Prefill（P）和 Deco
 | [基础负载均衡](#基础负载均衡) | P、D 的 HTTP 推理地址 |
 | [启用 Prefill KV 亲和](#启用-prefill-kv-亲和) | P、D 的 HTTP 推理地址、Prefill 的 KV 事件端口和 `coordinator.json` |
 
-以下命令使用镜像中的独立包 `mindie-motor-coord`。若需安装，可在容器内执行 `python3 -m pip install mindie-motor-coord`。示例使用模型服务名 `qwen`，部署时将 `192.0.2.10` 替换为 Coordinator 容器的本机 IP，并按实际环境填写模型名和各引擎的 IP、端口。
+以下命令使用镜像中的独立包 `mindie-motor-coord`。该包不在公开 PyPI 发布，直接执行 `python3 -m pip install mindie-motor-coord` 会因找不到发行包而失败；其它环境请从内部索引或随版本提供的离线 wheel 安装，例如 `python3 -m pip install /path/to/mindie_motor_coord-*.whl`。示例使用模型服务名 `qwen`，部署时将 `192.0.2.10` 替换为 Coordinator 容器的本机 IP，并按实际环境填写模型名和各引擎的 IP、端口。
 
 ## 基础负载均衡
 
@@ -16,7 +16,7 @@ Coordinator 接收客户端请求，并将推理分发到 Prefill（P）和 Deco
 **2. 启动 Coordinator。** 在 Coordinator 容器中执行以下命令。每个 `--prefill` 或 `--decode` 注册一个实例。
 
 ```bash
-python3 -m coord \
+python3 -m motor.coord \
   --host 192.0.2.10 \
   --port 8000 \
   --prefill '192.0.2.11:7100' \
@@ -51,7 +51,7 @@ curl 'http://192.0.2.10:8000/v1/completions' \
 
 当多个 Prefill 提供同一模型时，Coordinator 可以优先把请求发给已缓存相同前缀的 Prefill。Render 负责分词，KV Conductor 跟踪各 Prefill 的缓存，Decode 继续使用负载均衡。
 
-**1. 检查 Coordinator 版本。** 在 Coordinator 容器中执行 `python3 -m coord --help`，确认输出包含 `--config FILE`。如果缺少该选项，先更新到支持该选项的独立包或镜像。
+**1. 检查 Coordinator 版本。** 在 Coordinator 容器中执行 `python3 -m motor.coord --help`，确认输出包含 `--config FILE`。如果缺少该选项，先更新到支持该选项的独立包或镜像。
 
 **2. 在两个 Prefill 上启用 KV 事件。** 将以下参数追加到每个 Prefill 原有的 `vllm serve` 命令，再启动引擎。确认 KV Conductor 能访问两台 Prefill 主机的 `28557` 端口。两个 Decode 均按原有方式启动。
 
@@ -66,7 +66,7 @@ curl 'http://192.0.2.10:8000/v1/completions' \
   }'
 ```
 
-**3. 准备 `coordinator.json`。** 可以在 Coordinator 容器的当前目录新建 `coordinator.json`，粘贴下方的完整示例，也可以直接编辑随包提供的同名文件。随包文件的路径见 `python3 -m coord --help` 中的 `--config FILE` 说明。
+**3. 准备 `coordinator.json`。** 可以在 Coordinator 容器的当前目录新建 `coordinator.json`，粘贴下方的完整示例，也可以直接编辑随包提供的同名文件。随包文件的路径见 `python3 -m motor.coord --help` 中的 `--config FILE` 说明。
 
 ```json
 {
@@ -105,7 +105,7 @@ curl 'http://192.0.2.10:8000/v1/completions' \
 **4. 加载配置并注册实例。** 在步骤 3 保存的 `coordinator.json` 所在目录执行以下命令。
 
 ```bash
-python3 -m coord \
+python3 -m motor.coord \
   --host 192.0.2.10 \
   --port 8000 \
   --config ./coordinator.json \

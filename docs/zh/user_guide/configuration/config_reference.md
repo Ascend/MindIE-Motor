@@ -36,7 +36,7 @@ motor_deploy_config字段包含部署与资源配置，供部署工具和相关�
 | single_d_instance_pod_num | int | 单个D实例对应的Pod数，取值范围：大于等于1。 |
 | p_pod_npu_num | int | 单个P实例Pod占用的NPU卡数，每个Pod最大为16卡。 |
 | d_pod_npu_num | int | 单个D实例Pod占用的NPU卡数，每个Pod最大为16卡。 |
-| image_name | string | 默认推理镜像（需包含MindIE Motor与vLLM等运行环境）。Controller / Coordinator / Prefill / Decode 未单独配置 `image_name` 时使用此值。 |
+| image_name | string | 默认推理镜像（需包含MindIE Motor与vLLM等运行环境）。Controller / Coordinator / Prefill / Decode 未单独配置 `image_name` 时使用此值。Docker与Kubernetes部署填写镜像名；**Slurm部署填写`.sif`镜像在各计算节点上的绝对路径**，不能填写Docker镜像名，见[Slurm服务部署](../deployment/slurm/service_deployment.md#镜像准备)。 |
 | job_id | string | 部署任务名，同时作为K8s命名空间使用，例如"mindie-motor"。 |
 | hardware_type | string | 硬件类型：<ul><li>Atlas 800I A2推理服务器：`800I_A2`</li><li>Atlas 800I A3超节点服务器：`800I_A3`</li><li>Ascend 950PR&950DT系列产品：`Ascend950`</li></ul> Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器 的 `nodeSelector` 含 `accelerator: huawei-Ascend910` 与 `accelerator-type`（Atlas 800I A2推理服务器、Atlas 800I A3超节点服务器 的 accelerator 相同，须用 accelerator-type 区分产品形态）；Ascend 950PR&950DT系列产品 为 `accelerator: huawei-npu`，不带 accelerator-type。<br>**主备/容错场景建议必填**：未配置时默认按未知硬件处理，linkdown（CardNetworkUnhealthy）故障会按 legacy 行为存储并可能压制 ENGINE_DEAD 故障、阻塞引擎重启；配置为非 Atlas 800I A2推理服务器（如 800I_A3）后，链路误报将作为噪声被忽略，不再影响容错决策。 |
 | auto_gen_hccl_root_info | boolean | 仅用于 A5 引擎 Pod。缺省或为 `false` 时，从宿主机挂载 `/etc/hccl_rootinfo.json`；为 `true` 时省略该挂载，文件由运行时自动生成。 |

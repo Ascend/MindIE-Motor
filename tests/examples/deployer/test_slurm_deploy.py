@@ -441,6 +441,22 @@ def test_start_rejects_invalid_identity_mode_before_rebuilding_job_script(tmp_pa
     assert job_script.read_text(encoding="utf-8") == "previous job"
 
 
+def test_start_rejects_docker_image_name_before_rebuilding_job_script(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    user_config = _user_config()
+    user_config["motor_deploy_config"]["image_name"] = "mindie-motor-vllm:dev-26.1.0.B081-800I-A3-py311-lts-aarch64"
+    (tmp_path / "user_config.json").write_text(json.dumps(user_config), encoding="utf-8")
+    (tmp_path / "env.json").write_text("{}", encoding="utf-8")
+    job_script = slurm_deploy.JOB_SCRIPT
+    job_script.parent.mkdir()
+    job_script.write_text("previous job", encoding="utf-8")
+    args = argparse.Namespace(config_dir=str(tmp_path), user_config_path=None, env_config_path=None)
+
+    with pytest.raises(ValueError, match=r"must be a \.sif image path"):
+        slurm_deploy.start(args)
+    assert job_script.read_text(encoding="utf-8") == "previous job"
+
+
 def test_start_submits_basic_memcache_pool_and_kv_conductor(tmp_path, monkeypatch):
     source = tmp_path / "conf"
     source.mkdir()
@@ -717,3 +733,30 @@ def test_stop_failure_preserves_complete_job_record(tmp_path, monkeypatch):
     assert workspace.exists()
     assert configmap.exists()
     assert json.loads(state_file.read_text(encoding="utf-8")) == state
+
+
+def test_sif_image_path_accepts_shared_compute_node_sif():
+    assert slurm_deploy._sif_image_path(" /shared/motor.sif ") == "/shared/motor.sif"
+
+
+@pytest.mark.parametrize(
+    "image_name",
+    [
+        "mindie-motor-vllm:dev-26.1.0.B081-800I-A3-py311-Ubuntu24.04-lts-aarch64",
+        "docker://swr.cn-south-1.myhuaweicloud.com/motor/motor:3.1.0",
+        "shared/motor.sif",
+    ],
+)
+def test_sif_image_path_rejects_docker_names_and_relative_paths(image_name):
+    with pytest.raises(ValueError, match=r"\.sif"):
+        slurm_deploy._sif_image_path(image_name)
+
+
+def test_sif_image_path_rejects_template_placeholder():
+    with pytest.raises(ValueError, match="placeholder"):
+        slurm_deploy._sif_image_path("<请手动填写镜像名称，例如：mindie-motor-vllm:dev>")
+
+
+def test_sif_image_path_rejects_empty_value():
+    with pytest.raises(ValueError, match="required"):
+        slurm_deploy._sif_image_path("")

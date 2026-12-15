@@ -298,7 +298,7 @@ curl -X POST http://<coordinator管理服务所在服务器的IP地址>:1025/v1/
 ```output
 容器内服务已终止，可执行以下命令重新部署服务。
 python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/config --start --container-name motor-ctrl --role coordinator,controller --pod-ip <本机IP地址> --nic-name <本机主网卡名称>
-运行日志：examples/motor_workspace/motor-ctrl/ctrl/log/docker-coordinator_controller-<时间戳>.log
+运行日志：/home/examples/motor_workspace/motor-ctrl/ctrl/log/docker-coordinator_controller-<时间戳>.log
 ```
 
 ## 调优指导

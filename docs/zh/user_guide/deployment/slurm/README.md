@@ -11,7 +11,7 @@
 | 阶段 | 文档 | 主要内容 |
 |------|------|----------|
 | 1 | [环境准备](./environment_preparation.md) | 安装Slurm和Apptainer，配置Munge、NPU GRES与cgroup。 |
-| 2 | [服务部署](./service_deployment.md) | 使用`examples/deployer/slurm_deploy.py`提交、查看和停止服务作业。 |
+| 2 | [服务部署](./service_deployment.md) | 使用`examples/deployer/slurm_deploy.py`提交和停止服务作业，使用`squeue`和`scontrol`查看作业。 |
 
 ## 节点角色
 

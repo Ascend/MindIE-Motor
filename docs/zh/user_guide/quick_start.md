@@ -252,7 +252,7 @@
 ```output
 容器内服务已终止，可执行以下命令重新部署服务。
 python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/config --start --container-name motor-single --pod-ip <本机 IP地址> --nic-name <本机主网卡名称>
-运行日志:examples/motor_workspace/motor-single/single/log/docker-single-<时间戳>.log
+运行日志：/home/examples/motor_workspace/motor-single/single/log/docker-single-<时间戳>.log
 ```
 
 直接复制提示中的命令即可再次拉起。修改模型服务名、最大序列长度、推理端口或 P/D 进程环境变量后，沿用原容器在容器内执行 `--start` 即可生效。更换镜像、挂载目录或设备时，回到宿主机重新创建容器。

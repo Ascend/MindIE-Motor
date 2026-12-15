@@ -316,6 +316,26 @@ srun -N <节点数> -n <节点数> --ntasks-per-node=1 \
 
 `.sif` 与模型权重须在各计算节点上的路径一致。
 
+<a id="prepare-sif-image"></a>
+
+## 准备SIF镜像
+
+Motor 以 Apptainer 实例运行，启动时直接使用计算节点本地的`.sif`镜像文件，不会从镜像仓库拉取。需先用 MindIE Motor 推理镜像生成`.sif`，按镜像来源选择以下一种方式：
+
+- 镜像已在本机 Docker 中：
+
+```bash
+apptainer build /shared/motor.sif docker-daemon://<镜像名>:<tag>
+```
+
+- 镜像位于镜像仓库中：
+
+```bash
+apptainer pull /shared/motor.sif docker://<registry>/<镜像名>:<tag>
+```
+
+生成的`.sif`文件放在所有计算节点都能访问的同一路径下，并将该绝对路径填入`user_config.json`的`motor_deploy_config.image_name`。Slurm 部署中该字段填写`.sif`文件路径，不是 Docker 镜像名。
+
 ## 启动服务
 
 确认所有节点上的 `apptainer version` 一致，且 `.sif` 镜像和模型权重路径一致后，按[服务部署](./service_deployment.md)启动 Motor。
