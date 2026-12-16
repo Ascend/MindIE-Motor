@@ -10,6 +10,7 @@
     "image_name": "<请按实际情况填写镜像名称>",
     "job_id": "mindie-motor",
     "hardware_type": "Ascend950",
+    "auto_gen_hccl_root_info": true,
     "weight_mount_path": "<请按实际情况填写模型权重文件的访问路径>",
     "dshm_size": "500Gi"
   },

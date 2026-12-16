@@ -10,6 +10,7 @@
     "image_name": "<请按实际情况填写镜像名称>",
     "job_id": "mindie-motor",
     "hardware_type": "Ascend950",
+    "auto_gen_hccl_root_info": true,
     "weight_mount_path": "<请填写GLM-5.1-w4a4c8-mxfp4权重目录>"
   },
   "motor_controller_config": {},
