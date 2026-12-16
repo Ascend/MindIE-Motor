@@ -5,6 +5,7 @@
     "enable_multi_service": false,
     "job_id": "epd-pr-dt-pod",
     "hardware_type": "Ascend950",
+    "auto_gen_hccl_root_info": true,
     "e_instances_num": 1,
     "p_instances_num": 1,
     "d_instances_num": 1,
