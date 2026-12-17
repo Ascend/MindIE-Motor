@@ -982,6 +982,7 @@ def resolve_runtime_identity(
     kv_conductor_ip: str | None = None,
     kv_conductor_enabled: bool = False,
     infer_sidecar_ips: bool = True,
+    user_config: dict | None = None,
 ) -> DockerRuntimeIdentity | None:
     if role is not None:
         role = normalize_docker_role(role)

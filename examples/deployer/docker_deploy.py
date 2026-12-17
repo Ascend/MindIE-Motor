@@ -330,6 +330,7 @@ def _prepare_and_render(args, deployer_dir: str):
             kv_conductor_ip=getattr(args, "kv_conductor_ip", None),
             kv_conductor_enabled=params.kv_conductor_enabled,
             infer_sidecar_ips=False,
+            user_config=user_config,
         )
     except ValueError as exc:
         logger.error("%s", exc)
@@ -1215,6 +1216,7 @@ def _append_host_sidecar_ips(args, argv: list[str]) -> None:
             kv_store_enabled=params.kv_store_enabled,
             nic_name=getattr(args, "nic_name", None),
             kv_conductor_enabled=True,
+            user_config=user_config,
         )
         if identity is not None and identity.role != D.ROLE_KV_CONDUCTOR and identity.kv_conductor_ip:
             argv += ["--kv-conductor-ip", identity.kv_conductor_ip]
@@ -1327,6 +1329,7 @@ def _validate_one_click_identity(args, deployer_dir: str, *, check_ports: bool =
         nic_name=getattr(args, "nic_name", None),
         kv_conductor_ip=getattr(args, "kv_conductor_ip", None),
         kv_conductor_enabled=params.kv_conductor_enabled,
+        user_config=user_config,
     )
     engine_ports = D.engine_port_overrides_from_args(args)
     D.validate_engine_port_overrides(identity, engine_ports)
