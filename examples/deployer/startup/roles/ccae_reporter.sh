@@ -28,7 +28,7 @@ export CCAE_REPORTER_LOG_UPLOAD="${CCAE_REPORTER_LOG_UPLOAD:-0}"
 # unset lets the backend fall back to POD_IP + user_config.json (the documented
 # manual-start behaviour).
 
-setup_motor_log_path
+setup_log_paths --role ccae_reporter || exit 1
 
 # Exactly one process: exec replaces this shell so reporter owns the container
 # lifetime and Ctrl+C / container stop signals reach it directly.
