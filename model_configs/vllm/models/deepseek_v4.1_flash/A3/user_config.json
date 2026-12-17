@@ -58,11 +58,8 @@
         "kv_connector": "MultiConnector",
         "kv_role": "kv_producer",
         "kv_port": "30000",
-      "kv_transfer_config": {
-        "kv_connector": "MultiConnector",
-        "kv_role": "kv_producer",
-        "kv_port": "30000",
         "engine_id": "0",
+        "kv_connector_extra_config": {
           "connectors": [
             {
               "kv_connector": "MooncakeHybridConnector",
