@@ -90,7 +90,7 @@ fi
 
 # ---------- 1. 解析基础镜像（tag / nightly）----------
 log "解析基础镜像: BASE_IMAGE_TYPE=${BASE_IMAGE_TYPE} DEVICE=${DEVICE:-a2} OS=${OS_NAME}"
-BASE_ENV="$(python3 "${HERE}/resolve_base_image.py")"
+BASE_ENV="$(python3 "${HERE}/nightly_resolve_base_image.py")"
 eval "${BASE_ENV}"
 log "基础镜像: ${HARBOR_REGISTRY}/${BASE_REPO}:${BASE_TAG}"
 

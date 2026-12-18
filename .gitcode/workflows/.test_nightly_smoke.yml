@@ -18,6 +18,10 @@ on:
         type: string
         default: "Dislocated"
         description: "测试环境部署形态（透传 main.py --env_deploy_model）"
+      artifact_name_prefix:
+        required: false
+        type: string
+        default: ""
   workflow_call:
     inputs:
       image_label:
@@ -35,7 +39,10 @@ on:
         type: string
         default: "Dislocated"
         description: "测试环境部署形态（透传 main.py --env_deploy_model）"
-
+      artifact_name_prefix:
+        required: false
+        type: string
+        default: ""
 jobs:
   JOB_test_nightly:
     name: Test_nightly_smoke
@@ -64,7 +71,7 @@ jobs:
         with:
           testcase-config-file: ${{ inputs.testcase_config_file }}
           scheduler-secret: ${{ secrets.SCHEDULER_SECRET }}
-          testcase-repo: qq_62645240/pytest-infra
+          testcase-repo: qq_62645240/pytest-infra_1217
           testcase-branch: main
           image-label: ${{ inputs.image_label }}
           env-deploy-model: ${{ inputs.env_deploy_model }}
@@ -77,7 +84,7 @@ jobs:
         uses: upload-artifact
         continue-on-error: true
         with:
-          name: 所有用例执行日志
+          name: ${{ inputs.artifact_name_prefix }}所有用例执行日志
           path: ${{ steps.run-nightly-smoke.outputs.case-logs }}
           overwrite: true
           if-no-files-found: error
@@ -90,7 +97,7 @@ jobs:
         uses: upload-artifact
         continue-on-error: true
         with:
-          name: 所有用例环境日志
+          name: ${{ inputs.artifact_name_prefix }}所有用例环境日志
           path: ${{ steps.run-nightly-smoke.outputs.case-env-log }}
           overwrite: true
           if-no-files-found: error
@@ -103,7 +110,7 @@ jobs:
         uses: upload-artifact
         continue-on-error: true
         with:
-          name: 所有失败用例执行日志
+          name: ${{ inputs.artifact_name_prefix }}所有失败用例执行日志
           path: ${{ steps.run-nightly-smoke.outputs.case-logs-fail }}
           overwrite: true
           if-no-files-found: error
@@ -116,7 +123,7 @@ jobs:
         uses: upload-artifact
         continue-on-error: true
         with:
-          name: 所有失败用例环境日志
+          name: ${{ inputs.artifact_name_prefix }}所有失败用例环境日志
           path: ${{ steps.run-nightly-smoke.outputs.case-env-log-fail }}
           overwrite: true
           if-no-files-found: error

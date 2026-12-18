@@ -112,7 +112,7 @@ jobs:
           GITCODE_TOKEN: ${{ atomgit.token }}
         run: |
           cd "${ATOMGIT_WORKSPACE}"
-          bash .gitcode/workflows/scripts/build_image.sh
+          bash .gitcode/workflows/scripts/nightly_build_image.sh
   Image_mindie_motor_vllm_910b_ubuntu_x86:
     name: Image_910b_ubuntu_x86
     select: selected_by_default
@@ -162,7 +162,7 @@ jobs:
           GITCODE_TOKEN: ${{ atomgit.token }}
         run: |
           cd "${ATOMGIT_WORKSPACE}"
-          bash .gitcode/workflows/scripts/build_image.sh
+          bash .gitcode/workflows/scripts/nightly_build_image.sh
   Image_mindie_motor_vllm_910b_openeuler_arm:
     name: Image_910b_openeuler_arm
     select: selected_by_default
@@ -211,7 +211,7 @@ jobs:
           GITCODE_TOKEN: ${{ atomgit.token }}
         run: |
           cd "${ATOMGIT_WORKSPACE}"
-          bash .gitcode/workflows/scripts/build_image.sh
+          bash .gitcode/workflows/scripts/nightly_build_image.sh
   Image_mindie_motor_vllm_910b_openeuler_x86:
     name: Image_910b_openeuler_x86
     select: selected_by_default
@@ -260,7 +260,7 @@ jobs:
           GITCODE_TOKEN: ${{ atomgit.token }}
         run: |
           cd "${ATOMGIT_WORKSPACE}"
-          bash .gitcode/workflows/scripts/build_image.sh
+          bash .gitcode/workflows/scripts/nightly_build_image.sh
   Image_mindie_motor_vllm_a3_ubuntu_arm:
     name: Image_a3_ubuntu_arm
     select: selected_by_default
@@ -309,7 +309,7 @@ jobs:
           GITCODE_TOKEN: ${{ atomgit.token }}
         run: |
           cd "${ATOMGIT_WORKSPACE}"
-          bash .gitcode/workflows/scripts/build_image.sh
+          bash .gitcode/workflows/scripts/nightly_build_image.sh
   Image_mindie_motor_vllm_a3_ubuntu_x86:
     name: Image_a3_ubuntu_x86
     select: selected_by_default
@@ -359,7 +359,7 @@ jobs:
           GITCODE_TOKEN: ${{ atomgit.token }}
         run: |
           cd "${ATOMGIT_WORKSPACE}"
-          bash .gitcode/workflows/scripts/build_image.sh
+          bash .gitcode/workflows/scripts/nightly_build_image.sh
   Image_mindie_motor_vllm_a3_openeuler_arm:
     name: Image_a3_openeuler_arm
     select: selected_by_default
@@ -408,7 +408,7 @@ jobs:
           GITCODE_TOKEN: ${{ atomgit.token }}
         run: |
           cd "${ATOMGIT_WORKSPACE}"
-          bash .gitcode/workflows/scripts/build_image.sh
+          bash .gitcode/workflows/scripts/nightly_build_image.sh
   Image_mindie_motor_vllm_a3_openeuler_x86:
     name: Image_a3_openeuler_x86
     select: selected_by_default
@@ -457,7 +457,7 @@ jobs:
           GITCODE_TOKEN: ${{ atomgit.token }}
         run: |
           cd "${ATOMGIT_WORKSPACE}"
-          bash .gitcode/workflows/scripts/build_image.sh
+          bash .gitcode/workflows/scripts/nightly_build_image.sh
   Image_mindie_motor_vllm_a5_ubuntu_arm:
     name: Image_a5_ubuntu_arm
     select: selected_by_default
@@ -506,7 +506,7 @@ jobs:
           GITCODE_TOKEN: ${{ atomgit.token }}
         run: |
           cd "${ATOMGIT_WORKSPACE}"
-          bash .gitcode/workflows/scripts/build_image.sh
+          bash .gitcode/workflows/scripts/nightly_build_image.sh
   Image_mindie_motor_vllm_a5_ubuntu_x86:
     name: Image_a5_ubuntu_x86
     select: selected_by_default
@@ -556,7 +556,7 @@ jobs:
           GITCODE_TOKEN: ${{ atomgit.token }}
         run: |
           cd "${ATOMGIT_WORKSPACE}"
-          bash .gitcode/workflows/scripts/build_image.sh
+          bash .gitcode/workflows/scripts/nightly_build_image.sh
   Image_mindie_motor_vllm_a5_openeuler_arm:
     name: Image_a5_openeuler_arm
     select: selected_by_default
@@ -605,7 +605,7 @@ jobs:
           GITCODE_TOKEN: ${{ atomgit.token }}
         run: |
           cd "${ATOMGIT_WORKSPACE}"
-          bash .gitcode/workflows/scripts/build_image.sh
+          bash .gitcode/workflows/scripts/nightly_build_image.sh
   Image_mindie_motor_vllm_a5_openeuler_x86:
     name: Image_a5_openeuler_x86
     select: selected_by_default
@@ -654,7 +654,7 @@ jobs:
           GITCODE_TOKEN: ${{ atomgit.token }}
         run: |
           cd "${ATOMGIT_WORKSPACE}"
-          bash .gitcode/workflows/scripts/build_image.sh
+          bash .gitcode/workflows/scripts/nightly_build_image.sh
   Publish_smoke_latest:
     name: Publish_smoke_latest
     select: selected_by_default
@@ -681,4 +681,4 @@ jobs:
       - name: promote to latest
         run: |
           cd "${ATOMGIT_WORKSPACE}"
-          bash .gitcode/workflows/scripts/publish_latest.sh
+          bash .gitcode/workflows/scripts/nightly_publish_latest.sh

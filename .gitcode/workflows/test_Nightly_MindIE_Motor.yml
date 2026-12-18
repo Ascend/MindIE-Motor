@@ -146,6 +146,7 @@ stages:
         with:
           testcase_config_file: "resources/pytest_mindie_motor_test0.ini"
           image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
+          artifact_name_prefix: "Test_image_pull"
 
       Test_nightly_smoke1:
         name: Test_nightly_smoke1
@@ -159,6 +160,7 @@ stages:
         with:
           testcase_config_file: "resources/pytest_mindie_motor_test1.ini"
           image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
+          artifact_name_prefix: "Test_nightly_smoke1"
 
       Test_nightly_smoke2:
         name: Test_nightly_smoke2
@@ -172,6 +174,8 @@ stages:
         with:
           testcase_config_file: "resources/pytest_mindie_motor_test2.ini"
           image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
+          artifact_name_prefix: "Test_nightly_smoke2"
+
       Test_nightly_smoke3:
         name: Test_nightly_smoke3
         select: selected_by_default
@@ -184,6 +188,7 @@ stages:
         with:
           testcase_config_file: "resources/pytest_mindie_motor_test3.ini"
           image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
+          artifact_name_prefix: "Test_nightly_smoke3"
 
       Test_nightly_smoke4:
         name: Test_nightly_smoke4
@@ -197,3 +202,4 @@ stages:
         with:
           testcase_config_file: "resources/pytest_mindie_motor_test4.ini"
           image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
+          artifact_name_prefix: "Test_nightly_smoke4"
