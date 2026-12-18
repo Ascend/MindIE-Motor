@@ -51,6 +51,9 @@
 
 | 日期 | 模块 | 案例 | 文件 | 关键词 |
 |------|------|------|------|--------|
+| 2026-12-15 | kv_conductor | PD 共享 L2 池场景 Decode 节点事件被 no_target_worker 丢弃且重启后中心池不补注 | [decode-node-pool-events-dropped.md](kv_conductor/decode-node-pool-events-dropped.md) | ROLE_D, hbm_ip_index, no_target_worker, memcache-pool, re_register_interval_sec |
+| 2026-12-15 | kv_conductor | ZMQ 订阅 DONTWAIT 空转、Tokio 512 死锁、LINGER 泄漏与写锁护航 | [zmq-subscriber-scaling-and-linger.md](kv_conductor/zmq-subscriber-scaling-and-linger.md) | DONTWAIT, spawn_blocking, zmq::Context, ZMQ_LINGER, replay_semaphore |
+| 2026-12-15 | kv_conductor | evict_pending_blocks 导致 HBM 淘汰误杀在途 offload 及多 DP 幽灵 CPU 块 | [evict-pending-blocks-ghost.md](kv_conductor/evict-pending-blocks-ghost.md) | evict_pending_blocks, offload_pool_state, ghost block, HBM eviction, multi-DP |
 | 2026-12-14 | controller | 故障收集暂停误取消 token 重推连接 | [recovery-pause-cancelled-token-continuation.md](controller/recovery-pause-cancelled-token-continuation.md) | recovery_paused, token 重推, Node fault, cancel_inflight |
 | 2026-12-14 | common | NodeManager 同步清理可能导致 stop 响应超时 | [nodemanager-stop-ack.md](common/nodemanager-stop-ack.md) | NodeManager, stop, SIGTERM, Application.shutdown |
 | 2026-12-14 | controller | L2 软件故障基础兜底错误依赖 planner 配置组合 | [engine-dead-native-fallback.md](controller/engine-dead-native-fallback.md) | ENGINE_DEAD, level2_strategy, engine relaunch, native fallback |

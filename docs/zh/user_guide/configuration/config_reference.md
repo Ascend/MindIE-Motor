@@ -724,8 +724,8 @@ motor_coordinator_config字段配置样例如下所示：
 | w_npu | float | 互斥 NPU 命中块权重。默认值：`1.0`。 |
 | w_cpu | float | 本地互斥 CPU 命中块权重。默认值：`1.0`。 |
 | w_disk | float | 本地互斥 Disk 命中块权重。默认值：`0.0`。 |
-| w_cpu_remote | float | 共享池全局 CPU 命中中超出本地覆盖部分的权重；`0` 表示不计跨节点命中，`1.0` 表示视同本地复用。默认值：`0.0`。仅在所有节点可访问同一池化后端时启用。 |
-| w_disk_remote | float | 共享池全局 Disk 命中中超出本地覆盖部分的权重。默认值：`0.0`。节点隔离 SSD 应保持 `0`。 |
+| w_cpu_remote | float | 共享池全局 CPU 命中中超出本地覆盖部分的远端权重；`0` 表示不计跨节点命中（即便开启 `global_hit=true`，本地 CPU 评分也会自动收敛回严格本地连续块数），`1.0` 表示视同本地复用（建议先用 `0.5` 验证）。默认值：`0.0`。设为正数时**必须**同时设置 `kv_conductor_config.global_hit=true`（否则配置校验报错）；仅在所有节点可访问同一共享池时启用。 |
+| w_disk_remote | float | 共享池全局 Disk 命中中超出本地覆盖与远端 CPU 部分的远端权重；`0` 表示不计跨节点 Disk 命中，且本地 Disk 评分保持严格本地连续口径（不采纳分散块）。默认值：`0.0`。设为正数时须同时设置 `kv_conductor_config.global_hit=true`；节点隔离本地 SSD 必须保持 `0.0`。 |
 | hit_rate_threshold | float | 亲和性命中率门槛，取值 `[0, 1]`。默认 `0` 只关闭该门槛，其他回退仍生效。大于 0 时，全部候选的最大加权前缀命中率必须 **严格大于** 该阈值；相等也回退 `load_balance`，`1` 始终回退。门槛在 `load_gated` 筛选之前计算，不保证最终 endpoint 自身超过阈值。 |
 | **scheduler_config 动态分桶旧字段（已废弃，仍兼容）** |-|-|
 | dynamic_bucket_border | int | **已废弃**。旧双桶请求初选分界（token）。仅存在旧字段时迁移为 `dynamic_bucket_boundaries=[border]`，缺省 `32768`。 |
@@ -815,17 +815,17 @@ motor_coordinator_config字段配置样例如下所示：
 | conductor_service |string|conductor服务IP或域名，默认为空。|
 | http_server_port |int|KV Conductor的HTTP服务端口，默认值：13333，取值范围：[1024,65535]。|
 | query_encoding |string|Conductor `/query` 请求编码，默认 `msgpack`，合法值为 `msgpack` / `json`。响应按服务器 Content-Type 解码，请求不自动降级。先升级 Conductor 再升级 Coordinator；新 Coordinator 对接仅支持 JSON 的旧 conductor 时显式设为 `json`。不要写在旧 `prefill_kv_event_config` 下，该字段不在旧配置迁移列表中。|
-| global_hit |bool|是否在 `/query` 中计算共享池全局命中（`cpu_global_hit` / `disk_global_hit`）。默认 `false`，需要共享池全局评分时显式设为 `true`；此时 Coordinator 发送 `include_global=true`，Conductor 执行全局走查。设为 `false` 时响应全局字段为 0、默认查询不承担全局走查开销；若同时把任一远端权重设为正数，配置校验会报错。旧版 Conductor 不认识该查询字段，仍按自身行为处理。|
+| global_hit |bool|是否在 `/query` 中计算共享池全局命中（`cpu_global_hit` / `disk_global_hit`）并在有效全局前缀内统计本节点真实持有的 `cpu_blocks` / `disk_blocks`。默认 `false`（跳过全局走查，全局字段为 0，无额外开销）；MemCache/Mooncake 共享池跨节点调度或多机 `random` 打散池需显式设为 `true`（并配合正数 `w_cpu_remote` / `w_disk_remote`）。若 `global_hit=false` 与任一正数远端权重同时出现，配置校验会报错；若 `global_hit=true` 而某介质远端权重为 `0`，该介质评分仍自动收敛回严格本地连续块数。旧版 Conductor 不认识该查询字段，仍按自身行为处理。|
 | block_size |int|正整数，默认 `128`。必须对齐主注意力组 KV 事件的粒度；DeepSeek V4 / 混合 KV 不一定等于引擎 `--block-size`，也不固定为 512。各模型参考值见[常见模型的 block_size 参考](../features/inference_scheduling/kvcache_affinity.md#model-block-size)，排查步骤见[混合 KV 配置](../features/inference_scheduling/kvcache_affinity.md#deepseek-v4)。|
 | endpoint |string|HBM 事件端口的回退模式，默认为空；从 Prefill 或 Union 的 `kv-events-config.endpoint` 推导。格式 `tcp://*:<port>`，注册 HBM 时替换 IP 并加 DP 秩。|
-| replay_endpoint |string|引擎回放端口模式，默认为空；从 Prefill 或 Union 事件配置推导。格式 `tcp://*:<port>`，注册 HBM 时替换 IP 并加 DP 秩。回放受历史缓冲及首次实例注册限制，不保证每个 DP 自动恢复。|
+| replay_endpoint |string|引擎回放端口模式，默认为空；从 Prefill 或 Union 事件配置推导。格式 `tcp://*:<port>`，注册 HBM 时替换 IP 并加 DP 秩。同一实例内首次注册或切换为新的独立 `replay_endpoint` URL 时触发一次启动回放（重注册相同地址或同实例多 DP 共享同一回放地址自动去重），但受引擎历史缓冲限制，不保证全量自动恢复。|
 | engine_type |string|引擎类型，默认值：vLLM。|
-| model_path |string|Coordinator 本地 tokenizer 模型目录，默认空，可从引擎模型配置推导；中心 pool 注册也使用此值。P/U DP 的注册模型名取实例 `model_name`。|
-| store_backend |string|默认空，注册时按 `Mooncake` 处理；支持 `Mooncake` / `MemCache` / `YuanRong`。|
-| pool_endpoint |string|Mooncake/Memcache 中心 pool 的 ZMQ 地址，默认空；`*` 用 `KVS_MASTER_SERVICE` 替换。|
+| model_path |string|Coordinator 本地 tokenizer 模型目录，默认空，可从引擎模型配置推导；中心 pool 注册优先使用此值，留空时回退到 KVA 实例（P/D/U）的 `model_name`。P/D/U DP 的注册模型名取实例 `model_name`。|
+| store_backend |string|池化事件后端类型；支持 `Mooncake` / `Memcache` / `YuanRong`（大小写不敏感）。默认空，**省略或留空时 Coordinator 默认按 `Mooncake` 处理**：若已配置 `pool_endpoint` 会以 `mooncake-pool`（`backend=Mooncake`）注册导致 `/workers` 与日志中的后端标识不符，若同时未配置 `pool_endpoint`（或未注入 `KVS_MASTER_SERVICE`）则会输出 `No pool_endpoint for Mooncake, skipping pool registration` 并跳过中心 pool 注册、导致 `cpu_blocks` 始终为 `0`；使用 MemCache 共享池时须同时显式填写 `"Memcache"` 与 `pool_endpoint`。|
+| pool_endpoint |string|Mooncake/Memcache 中心 pool 的 ZMQ KV 事件广播地址，默认空；典型值为 `"tcp://*:5557"`，`*` 在部署时自动替换为 `KVS_MASTER_SERVICE`（外接存储池可直接填写域名或 IP）。端口须与 MetaService（如 `memcache_meta_service.py` 的 `kv_events_endpoint`）及 K8s Service `kv-events` 端口一致，切勿填写存储读写端口；留空将跳过中心 pool 注册。完整 3 文件配置见[PD 分离 + MemCache 共享池 L2 亲和最小配置清单](../features/inference_scheduling/kvcache_affinity.md#memcache-l2-checklist)。|
 | npu_endpoint |string|HBM 事件端口覆盖模式，默认空；格式 `tcp://*:<port>`，端口加 DP 秩。旧别名 `xpu_endpoint` 在本项为空时使用。|
 | cpu_endpoint / disk_endpoint |string|YuanRong 节点级 CPU/Disk 事件端口，默认空。按 `(IP, model_name)` 注册，使用基础端口，不加 DP 秩；建议显式配置，避免回退到 HBM 事件端口。|
-| re_register_interval_sec |int|周期检查缺失注册的间隔（秒），默认 `0`，小于等于 0 关闭。包含 P/U DP 和 YuanRong 节点池补注册；不等于全量缓存恢复。详见[注册与恢复说明](../../design/kv_conductor.md#registration-lifecycle)。|
+| re_register_interval_sec |int|周期检查缺失注册的间隔（秒），默认 `0`，小于等于 0 关闭。开启后自动对账并补注册缺失的 P/D/U DP、YuanRong 节点池以及 Mooncake/Memcache 中心 pool；不等于全量缓存恢复。详见[注册与恢复说明](../../design/kv_conductor.md#registration-lifecycle)。|
 | **precision_detection_config字段** |-|-|
 | precision_clear_threshold |int|活动精度告警下，Decode 各 endpoint 连续无新增达到该次数后上报清除。默认值：10。检测器开关在引擎 `additional_config.runtime_config.detector.<name>.enabled`，不在本配置中。|
 | **port_allocator_config字段** |-|-|

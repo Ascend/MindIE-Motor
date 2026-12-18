@@ -23,7 +23,7 @@ KV Cache 亲和性调度结合缓存前缀命中和当前负载，为请求选�
 
 - 先完成[PD分离部署](../../deployment/README.md#k8s-pd-disaggregation)或[PD混部部署](../../deployment/k8s/pd_aggregation_deployment.md)，确认基础推理正常。不部署 Controller / Node Manager 时，使用 [Coordinator独立部署](../../deployment/standalone.md)。
 - 本文配置示例面向 vLLM；SGLang 的基线及缓存开关见[PD分离服务部署（基于SGLang推理引擎）](../../deployment/README.md#k8s-pd-disaggregation-sglang)。
-- 引擎需要发布可用的 KV 事件，并具备对应的缓存复用能力。P/U 的事件端口需从 KV Conductor 所在网络可达。
+- 引擎需要发布可用的 KV 事件，并具备对应的缓存复用能力。P/U 的事件端口需从 KV Conductor 所在网络可达（PD 分离开启共享池 L2 亲和并捕获 Decode offload 时，Decode 事件端口也需可达）。
 - Coordinator 必须能得到与引擎一致的 token IDs。默认从引擎配置推导 `model_path`，本地 tokenizer 需要可访问对应模型目录；Render 产生的 token IDs 可复用，配置见 [Render 分词能力部署](render.md)。Tokenizer、chat template、工具调用模板不一致都会影响前缀匹配。
 - 镜像中须能启动 KV Conductor，见下方组件检查方法。
 
@@ -292,7 +292,7 @@ curl --fail "$CONDUCTOR_URL/workers"
 
 按下面顺序验收：
 
-1. **注册**：`/workers` 中应包含每个目标 P/U DP；池化场景还应有相应 pool。Coordinator 实际日志包括 `HBM DP registered`、`Pool registered`、`YuanRong node pool registered`；KV Conductor 日志为 `worker registered`。
+1. **注册**：`/workers` 中应包含每个目标 P/D/U DP；池化场景还应有相应 pool。Coordinator 实际日志包括 `HBM DP registered`、`Pool registered`、`YuanRong node pool registered`；KV Conductor 日志为 `worker registered`。
 2. **事件**：发送推理请求后检查事件接收及解析，确认没有持续的 `block_size_mismatch`、订阅连接或解析错误。CPU/Disk 命中还需要引擎 offload 与后端存储确认两阶段事件。
 3. **命中**：重复发送同一模型、同一模板且前缀超过一个 block 的请求，等待缓存事件可见后，检查 `conductor query response` 中各 DP 的覆盖。不要用不足一个 block 的请求验收命中。
 4. **最终选点**：关联请求的 `scheduled` 日志，检查 `policy`、`matched`、`hbm/cpu/disk`、`instance/endpoint` 和 `repicked`。`policy=load_balance` 时结合门槛及回退原因解释结果。
@@ -306,22 +306,68 @@ curl --fail "$CONDUCTOR_URL/workers"
 
 #### MemCache：在 vLLM PD 分离部署上开启 CPU 亲和
 
-1. 按 [MemCache 的 KV events 配置](kv_cache_store/memcache.md#kv-events-affinity)开启 MetaService 广播。当前启动脚本中的 `kv_events_enable` 等配置默认被注释，需要按该指导启用，设置事件端口、模型标识和块粒度，并重启 kv_store。所用 MemCache 版本须支持这些事件配置项。
-2. 检查引擎能发布 Store Connector 的 offload 事件。当前官方配套 vLLM-Ascend 已支持 MultiConnector 下的子 Connector 事件转发，无需额外补丁。
-3. 在已有 `user_config.json` 顶层 `kv_conductor_config` 中合并以下增量：
+<a id="memcache-l2-checklist"></a>
+
+##### PD 分离 + MemCache 共享池 L2 亲和最小配置清单
+
+启用 PD 分离 + MemCache 共享池 L2 亲和调度**必须同时核对以下 3 个文件**（缺任一处都会导致池化写入为空或 `cpu_blocks=0`），在此之前请确认已按 [MemCache 后端特性](kv_cache_store/memcache.md) 完成 `kv_cache_store_config` 与 `MultiConnector`（含 `AscendStoreConnector`）基础池化配置，并在 Prefill（需要捕获多轮 Decode offload 时同步在 Decode）的 `engine_config` 中保留 `kv-events-config`：
+
+1. **`user_config.json`（增量合并到已有配置）**
 
     ```json
     {
+      "motor_coordinator_config": {
+        "scheduler_config": {
+          "prefill_scheduler_type": "kv_cache_affinity",
+          "kv_affinity": {
+            "w_cpu_remote": 0.5
+          }
+        }
+      },
       "kv_conductor_config": {
+        "http_server_port": 13333,
         "store_backend": "Memcache",
-        "pool_endpoint": "tcp://*:5557"
+        "pool_endpoint": "tcp://*:5557",
+        "block_size": 128,
+        "global_hit": true
       }
     }
     ```
 
-    `5557` 是示例广播端口，必须与 MetaService 的 `kv_events_endpoint` 和 Service 暴露端口一致。这里的 `*` 由 K8s 注入的 `KVS_MASTER_SERVICE` 替换；外接存储池时填写 KV Conductor 可访问的实际域名或 IP。`pool_endpoint` 填事件广播地址，存储服务的读写端口不能用于此项。
-4. 核对 MetaService 的 `kv_events_model_name` 填写模型名，与目标 P/U 注册的 `model_name` 一致，不要填 `kv_conductor_config.model_path` 权重目录；`kv_events_block_size` 与 `kv_conductor_config.block_size` 一致。后端事件携带的节点 IP 需能关联到目标 P/U 节点；MemCache 的 `backend_id` 按后端部署指导自动注入。
-5. 按[使用样例](#使用样例)应用Motor配置，再按下方[池化验收](#pool-affinity-validation)检查CPU的默认权重 `w_cpu=1.0`，无需额外配置评分开关。
+    >[!WARNING] 注意
+    >- `kv_conductor_config.store_backend` 与 `pool_endpoint` **须同时显式填写**：`store_backend` 留空时 Coordinator 默认按 `Mooncake` 处理，若仅配置了 `pool_endpoint` 会以 `mooncake-pool`（`backend=Mooncake`）注册，导致 `/workers` 与日志中的后端标识不符、影响观测与排障；若同时漏配 `pool_endpoint`（或未注入 `KVS_MASTER_SERVICE`），则会打印 `No pool_endpoint for Mooncake, skipping pool registration` 并跳过中心 pool 注册，导致 `cpu_blocks` 始终为 `0`。
+    >- `5557` 为示例广播端口，须与 MetaService 的 `kv_events_endpoint` 和 K8s Service 暴露端口一致；`*` 在部署时自动替换为 `KVS_MASTER_SERVICE`（外接存储池直接填写 KV Conductor 可访问的域名或 IP），切勿填写存储服务的读写端口。
+    >- `block_size: 128` 适用于常规 128 粒度模型；DeepSeek-V4 与混合 KV 模型请先核对[表 4](#model-block-size)。
+
+2. **`examples/deployer/startup/roles/kv_store_backends/memcache/memcache_meta_service.py`（开启 MetaService KV 事件广播）**
+
+    取消脚本中 4 行 `kv_events_*` 配置的注释（所用 `memcache_hybrid` 须 ≥ v1.2.0），按实际服务填写模型名与块粒度：
+
+    ```python
+    config.kv_events_enable = True
+    config.kv_events_endpoint = f"tcp://{_format_address(pod_ip, 5557)}"
+    config.kv_events_model_name = "<served_model_name>"
+    config.kv_events_block_size = 128
+    ```
+
+    >[!IMPORTANT] 重要
+    >`config.kv_events_model_name` **必须与引擎注册的 `served_model_name`（模型服务名）完全一致**，切勿填写权重目录路径（`engine_config.model` / `kv_conductor_config.model_path`）；`config.kv_events_block_size` 必须与 `kv_conductor_config.block_size` 一致。详见 [MemCache 的 KV events 配置](kv_cache_store/memcache.md#kv-events-affinity)。
+
+3. **`examples/deployer/startup/roles/kv_store_backends/memcache/mmc-local-standalone.conf`（配置实际 DRAM 容量与通信协议）**
+
+    仓库模板中 `ock.mmc.local_service.dram.size` 默认为 `0GB`，不修改会导致 LocalService 不分配 DRAM、任何前缀都无法入池。请改为节点实际可用 DRAM 容量（例如 `64GB`），并按硬件平台设置 `ock.mmc.local_service.protocol`（Atlas 800I A3 超节点服务器为 `device_sdma`，Atlas 800I A2 推理服务器为 `device_rdma`，Ascend 950PR系列产品 Device UB 为 `device_urma`）：
+
+    ```ini
+    ## 通信协议按硬件平台选择：Atlas 800I A3 填 device_sdma，Atlas 800I A2 填 device_rdma，Ascend 950PR系列产品 Device UB 填 device_urma
+    ock.mmc.local_service.protocol = device_sdma
+    ## 模板默认 0GB 不会分配 DRAM，必须改为节点实际可用容量（注释请单独成行，切勿写在配置值同行末尾）
+    ock.mmc.local_service.dram.size = 64GB
+    ```
+
+    >[!NOTE] 说明
+    >- 以上为 `standalone` 模式配置（此时 `mmc-local-inprocess.conf` 保持 `dram.size = 0GB`）；若使用 `inprocess` 模式，请改为调整 `mmc-local-inprocess.conf` 中的 `dram.size` 与 `protocol`，详见 [MemCache 后端特性](kv_cache_store/memcache.md)。
+    >- `ock.mmc.local_service.backend_id` 会在部署时由启动脚本自动替换为本节点 Pod IP，无需手工修改。当前官方配套 vLLM-Ascend（0.30.0 / 0.32.0+）已支持 MultiConnector 子 Connector 事件转发（`vllm_ascend 0.30.0` + DeepSeek-V4 特殊限制见 [MemCache 常见问题](kv_cache_store/memcache.md#vllm-ascend-030-deepseek-v4-cpu-zero)）。
+    >- 修改完已有服务的 `memcache_meta_service.py` / `mmc-local-*.conf` 后，需执行 `python3 deploy.py --config_dir <配置目录> --update_config` 同步 ConfigMap 并重启 `kv_store` 与引擎 Pod，再按下方[部署后 3 步快速自检与日志解读](#pool-affinity-self-check)验收。
 
 #### Mooncake / YuanRong：已有事件源时的 Motor 配置
 
@@ -358,8 +404,19 @@ curl --fail "$CONDUCTOR_URL/workers"
 
 共享池部署中，引擎可以从池内任意节点拉取前缀，Conductor 会同时返回两种口径：
 
-- **本地命中**：`cpu_blocks` / `disk_blocks`，表示当前 DP 所在节点持有这些块。
-- **全局命中**：实例级与每 DP 的 `cpu_global_hit` / `disk_global_hit`，表示整个共享 pool 能连续覆盖的范围（可跨节点拼接）。
+- **本地命中**：`cpu_blocks` / `disk_blocks`。当 `global_hit=false` 时表示本节点从第 0 块（或上层断点）起连续持有的块数；当 `global_hit=true` 时表示在共享池有效连续前缀 `[npu_end, cpu_global_end)`（及 Disk 对应的 `[max(npu_end, cpu_global_end), disk_global_end)`，并保留本节点位于 `cpu_global_end` 之前的本地连续 Disk 块）内，实际存储在本节点的真实块数（多机 `random` 随机分配下也可统计出本机实存的非连续块，并在全池断链处严格截断）。当某介质的远端权重为 `0`（`w_cpu_remote=0` 或 `w_disk_remote=0`）时，Coordinator 评分会自动将该介质的本地块数收敛回严格本地连续口径（`min(cpu_blocks, max(0, cpu_end - npu_end))` / `min(disk_blocks, max(0, disk_end - max(npu_end, cpu_end)))`），确保节点隔离存储（如本地 SSD）或纯观测模式不受分散块影响。
+- **全局命中**：实例级与每 DP 的 `cpu_global_hit` / `disk_global_hit`，表示整个共享 pool 能连续覆盖的范围（可跨节点拼接）。Coordinator 派生远端块数时同时受本地最远连续终点 `local_end = max(npu_end, cpu_end, disk_end)` 与已计入的本地块数约束，既避免重复计分，也避免位于 `cpu_global_end` 之前的本地连续 Disk 块把远端 Disk 块错误抵消：
+
+```text
+cpu_global_end      = npu_end + cpu_global_hit
+disk_global_end     = max(npu_end, cpu_global_end) + disk_global_hit
+local_disk_below_cg = min(disk_blocks, max(0, min(disk_end, cpu_global_end) - max(npu_end, cpu_end)))
+cpu_remote  = min(max(0, cpu_global_end - local_end),
+                  max(0, cpu_global_hit - cpu_blocks),
+                  max(0, cpu_global_end - (npu_end + cpu_blocks + local_disk_below_cg)))
+disk_remote = min(max(0, disk_global_end - max(local_end, cpu_global_end)),
+                  max(0, disk_global_end - (npu_end + cpu_blocks + disk_blocks + cpu_remote)))
+```
 
 全局命中默认关闭（`kv_conductor_config.global_hit=false`），默认查询不执行全局走查。需要使用共享池远端评分时，显式设置 `global_hit=true`，并同时配置正数 `w_cpu_remote` / `w_disk_remote`；此时响应中的全局字段生效。若 `global_hit=false` 与任一正数远端权重同时出现，配置校验会报错，避免静默退化为纯本地评分。
 
@@ -379,17 +436,47 @@ curl --fail "$CONDUCTOR_URL/workers"
 ```
 
 - 权重是相对本地复用的折扣：`1.0` 表示远端拉取与本地复用等价，`0` 表示不计分；建议先用 `0.5` 左右验证，再结合跨节点带宽和尾部时延调整。
-- 远端权重也参与 `hit_rate_threshold` 和最终 `scheduled` 的 `matched`；日志里的 `hbm/cpu/disk` 仍显示本地覆盖，便于区分本地/远端。
+- 远端权重也参与 `hit_rate_threshold` 和最终 `scheduled` 的 `matched`；当配置正数 `w_cpu_remote` / `w_disk_remote` 时，`scheduled` 日志里的 `cpu/disk` 命中覆盖也会体现 `cpu_global_hit` / `disk_global_hit`，便于观测跨节点共享池收益。
+- 大规模 PD 集群（512~2,048 DP）统一注册 P/D/U 时，每个 ZMQ SUB 订阅约占用 ~3 个文件描述符，建议在 `kv-conductor` 容器或 systemd 环境中将 `ulimit -n` 配置为 `>= 16384`。
 - 只有确认共享池对所有节点可达时才启用。节点隔离池（例如本地 SSD 不可跨节点读取）应保持远端权重为 0，或只启用 CPU 远端权重、保持 `w_disk_remote=0`。
 - 全局命中来自事件索引，不查询 pool 的实时可达性；租约、驱逐和网络故障仍可能造成偏差。
+- **滚动升级顺序**：默认 `global_hit=false` 时 Coordinator 与 KV Conductor 可按任意顺序独立升级；若已开启 `global_hit=true`，请先升级（或同步升级）Coordinator 再升级 KV Conductor，避免旧版 Coordinator 临时将新版 Conductor 返回的分散本地块与远端块重复计分。
 
 <a id="pool-affinity-validation"></a>
 
 #### 池化验收
 
-1. 按[验证特性](#验证特性)检查 `/workers`：除 P/U HBM DP 外，MemCache/Mooncake 还应有对应中心 pool，YuanRong 应有节点池。注册成功后继续确认引擎 offload 与后端存储确认事件均已到达。
-2. 构造 **HBM 未覆盖、但 CPU 或 Disk 仍保留目标前缀**的请求，在 `conductor query response` 中检查目标 DP 的 `cpu_blocks` / `disk_blocks`（本地命中）以及 `cpu_global_hit` / `disk_global_hit`（共享池全局命中）。返回覆盖按 HBM → CPU → Disk 互斥计算，完全由 HBM 命中时，CPU/Disk 为零不能用于判定池化失败。
-3. 关联最终 `scheduled` 日志，检查实际 `policy`、`matched`、`hbm/cpu/disk` 和选中的 Endpoint。结合介质权重、远端权重、命中率门槛及负载判断结果；索引命中仍需通过引擎日志或指标确认实际 KV 复用。
+<a id="pool-affinity-self-check"></a>
+
+##### 部署后 3 步快速自检与日志解读
+
+1. **检查 Coordinator 注册日志**
+   - 在 Coordinator 日志中确认同时出现 `Pool registered: backend=Memcache` 以及各 P/D/U 实例的 `HBM DP registered`（YuanRong 场景为 `YuanRong node pool registered`），并在 `GET /workers` 中看到 `memcache-pool` 与全部 P/D/U DP。
+   - 若开启了 `re_register_interval_sec`（例如 `30`），Coordinator 每隔 30 秒打印 `re_register_kv_instances started.` 属于**正常的周期对账巡检**，不是断连或报错。
+   - 若出现 `No pool_endpoint for Mooncake, skipping pool registration`，说明 `pool_endpoint` 未配置（或未注入 `KVS_MASTER_SERVICE`），同时 `kv_conductor_config.store_backend` 留空而按默认 `Mooncake` 打印日志；若仅出现 `Pool registered: backend=Mooncake` 而非 `backend=Memcache`，则说明漏配了 `store_backend: "Memcache"`。
+
+2. **解读 `conductor query response` 日志（`local_first` 与多机 `random` 对比）**
+   - 构造 **HBM 未覆盖（或已淘汰）、但 DRAM 池仍保留目标前缀**的请求，在 Coordinator 日志中查看 `conductor query response` 的 `cpu_blocks` 与 `cpu_global_hit`（完全由 HBM 命中时 `cpu_blocks` 为 0 属预期互斥切分，不能用于判定池化失败）：
+     - **`local_first` 分配模式**：新前缀集中写入单个节点，写入节点通常表现为 `cpu_blocks == cpu_global_hit`，其他未落盘节点表现为 `cpu_blocks == 0` 且 `cpu_global_hit > 0`。
+     - **多机 `random` 分配模式**：开启 `global_hit=true` 后，KV Conductor 在全池有效连续前缀 `[npu_end, cpu_global_end)` 内统计每个节点**实际存储在本机的真实块数**填入 `cpu_blocks`（即使 block 0 落在其他节点导致 `cpu_end == 0`，也不会截断为 0）。在单副本打散且各节点 `npu_end` 相同（如 `npu_end=0`）时，各节点本地占比满足 **`sum(各节点 cpu_blocks) == cpu_global_hit`**（多副本时总和可能大于 `cpu_global_hit`），Coordinator 据此优先路由到本地 DRAM 占比更高的节点。
+
+3. **两条 `curl` 核验数据入池与索引指标**
+   - 检查 MemCache MetaService 池容量（默认 `metrics_port` 为 `50090`），发送长前缀请求后确认 `used_bytes > 0`（为 0 时重点排查 `mmc-local-*.conf` 的 `dram.size` 是否仍为 `0GB`）：
+
+     ```bash
+     curl --fail "http://<kv-store-service>:50090/api/v1/capacity/segment_remaining"
+     ```
+
+   - 检查 KV Conductor Prometheus `/metrics`（默认端口 `13333`），确认 `kv_conductor_events_total{source="zmq_pool",status="applied"}` 与 `kv_conductor_index_blocks{tier="cpu"}` 均大于 `0`：
+
+     ```bash
+     curl -s --fail "http://<kv-conductor-service>:13333/metrics" | \
+       grep -E 'kv_conductor_events_total\{source="zmq_pool"|kv_conductor_index_blocks\{tier="cpu"'
+     ```
+
+   - 若 `source="zmq_pool"` 有增量但 `tier="cpu"` 始终为 `0`，说明缺少引擎 offload 事件或两侧模型名/块粒度不一致，请按[常见问题](#cpu-disk-zero)及 [MemCache 常见问题](kv_cache_store/memcache.md#常见问题)排查。
+
+最后关联请求的 `scheduled` 日志，核对 `policy`、`matched`、`hbm/cpu/disk` 和选中的 Endpoint；索引命中仍需结合引擎侧指标确认实际 KV 复用。
 
 ## 调优建议
 
@@ -438,7 +525,7 @@ curl --fail "$CONDUCTOR_URL/workers"
 
 **解决步骤**
 
-1. 核对 `prefill_scheduler_type` 是否为 `kv_cache_affinity`、P/U 事件发布是否开启，以及 `kv_conductor_config.conductor_service` 是否指向可访问的 KV Conductor。
+1. 核对 `prefill_scheduler_type` 是否为 `kv_cache_affinity`、P/U（以及开启 PD 共享池 offload 捕获时的 D）事件发布是否开启，以及 `kv_conductor_config.conductor_service` 是否指向可访问的 KV Conductor。
 2. 检查 Coordinator 是否能加载模型目录中的 tokenizer、模板是否与引擎一致，并确认请求的实际 token 数不少于一个 `block_size`。
 3. 在 `/workers` 中确认目标实例及 DP 已注册，核对事件端口、主注意力组事件粒度，以及查询中的模型标识与注册值是否一致。
 4. 若 KV Conductor 已返回原始命中但实际 `policy=load_balance`，检查介质权重和 `hit_rate_threshold`。默认 `w_disk=0`，门槛判断要求加权命中率严格大于阈值。
@@ -457,6 +544,8 @@ Coordinator 日志出现 KV Conductor 连接或查询错误，请求回退到负
 2. 新 Coordinator 对接仅支持 JSON 的旧 KV Conductor 时，将 `kv_conductor_config.query_encoding` 设为 `json`。不要将该字段写在旧 `prefill_kv_event_config` 下。
 3. 若日志显示查询熔断，修复连接或查询错误后等待 30 秒冷却窗口结束，再检查后续查询是否恢复。
 
+<a id="cpu-disk-zero"></a>
+
 ### HBM命中正常，CPU/Disk始终为零
 
 **问题描述**
@@ -465,8 +554,8 @@ KV Conductor 查询已有 HBM 命中，但在期望使用 CPU/Disk 缓存的请�
 
 **解决步骤**
 
-1. 检查 `store_backend` 及 pool / 介质事件端口配置，确认相应服务已启动并完成注册。
-2. 确认引擎 offload 事件和后端存储确认事件均已到达 KV Conductor。
+1. 对照 [PD 分离 + MemCache 共享池 L2 亲和最小配置清单](#memcache-l2-checklist) 逐项检查 3 个文件：确认 `kv_conductor_config.store_backend` 已显式填写（如 `"Memcache"`，留空默认按 `Mooncake` 注册为 `mooncake-pool`；若 `pool_endpoint` 同时为空或未注入 `KVS_MASTER_SERVICE` 则会输出 `No pool_endpoint for Mooncake, skipping pool registration` 并跳过注册）、`pool_endpoint` 指向事件广播端口、`mmc-local-*.conf` 中 `dram.size > 0GB`，且 `GET /workers` 中对应 pool 已注册。
+2. 确认引擎 offload 事件和后端存储确认事件均已到达 KV Conductor：核对 `memcache_meta_service.py` 的 `kv_events_model_name` 严格等于引擎 `served_model_name`（不是权重目录路径）且 `kv_events_block_size == kv_conductor_config.block_size`；若 `/metrics` 中 `kv_conductor_events_total{source="zmq_pool"}` 递增但 `kv_conductor_index_blocks{tier="cpu"}` 始终为 `0`，请排查是否命中 [vllm_ascend 0.30.0 + DeepSeek-V4 CPU 索引为 0](kv_cache_store/memcache.md#vllm-ascend-030-deepseek-v4-cpu-zero) 或 MultiConnector 事件转发问题。
 3. YuanRong CPU/Disk 使用节点基础端口，不加 `dp_rank`；核对节点 IP、模型标识及目标 DP。
 4. 若本地 `cpu_blocks` / `disk_blocks` 为零，但实例级或 DP 级 `cpu_global_hit` / `disk_global_hit` 非零，说明前缀只存在于共享池的其他节点；确认所有节点可访问同一 pool 后，按[全局池化命中与远端权重](#global-pool-hit)启用 `w_cpu_remote` / `w_disk_remote`。
 5. 若事件齐备仍无命中，按[跨介质匹配说明](../../../design/kv_conductor.md#匹配逻辑与查询流程)检查前缀是否连续、续查是否属于同一 `(instance_id, dp_rank)`、以及全局走查是否被缺失边截断。

@@ -249,24 +249,29 @@ MemCache 由集中式的 `MetaService`（管理全局元数据）和运行在各
 
    **适用场景**：需要让 Coordinator 按 DRAM / SSD 池化缓存位置选择 Prefill 节点。只需基础 MemCache 池化、无需按缓存位置调度时，跳过本步骤。
 
-   以下步骤仅配置 MemCache 侧的事件广播和订阅地址，还需配置 Motor 的缓存感知调度，包括 Coordinator 策略、`kv-conductor` 和引擎侧事件；完整步骤及验证方法参见 [池化亲和配置](../kvcache_affinity.md#pool-affinity)。启用前请确认 `memcache_hybrid` 版本不低于 v1.2.0。操作步骤如下：
+   启用 PD 分离 + MemCache 共享池 L2 亲和需同时核对 **3 个文件**（完整可复制配置与部署后 3 步自检见 [PD 分离 + MemCache 共享池 L2 亲和最小配置清单](../kvcache_affinity.md#memcache-l2-checklist)）：
+   - **`user_config.json`**：配置 `prefill_scheduler_type: "kv_cache_affinity"`、引擎 `kv-events-config`，以及顶层 `kv_conductor_config`（**须同时显式设置 `"store_backend": "Memcache"` 与 `pool_endpoint`**；仅省略 `store_backend` 会按默认 `Mooncake` 注册为 `mooncake-pool` 影响观测与排障，若同时漏配 `pool_endpoint` 或未注入 `KVS_MASTER_SERVICE` 则会输出 `No pool_endpoint for Mooncake, skipping pool registration` 并跳过注册导致 `cpu_blocks=0`；另须配置 `block_size`、`global_hit: true` 及 `kv_affinity.w_cpu_remote`）。
+   - **`examples/deployer/startup/roles/kv_store_backends/memcache/memcache_meta_service.py`**：取消 4 行 `kv_events_*` 注释，确保 `kv_events_model_name` 严格等于引擎 `served_model_name`（不要填权重目录路径 `model`）。
+   - **`examples/deployer/startup/roles/kv_store_backends/memcache/mmc-local-standalone.conf`**（`inprocess` 模式对应 `mmc-local-inprocess.conf`）：确认 `ock.mmc.local_service.dram.size > 0GB`（模板默认 `0GB` 不会分配 DRAM）且 `protocol` 与当前硬件平台匹配。
+
+   启用前请确认 `memcache_hybrid` 版本不低于 v1.2.0。MemCache 侧事件广播操作步骤如下：
 
    **步骤一：开启 MetaService 广播**
 
-      取消 `examples/deployer/startup/roles/kv_store_backends/memcache/memcache_meta_service.py` 中「KV events broadcast」配置块的注释并填写参数：
-      - `kv_events_model_name`：填写模型名（与 P/U 注册的 `model_name` / 引擎 `served_model_name` 一致，不要填权重目录路径）。
+      取消 `examples/deployer/startup/roles/kv_store_backends/memcache/memcache_meta_service.py` 中「KV events broadcast」配置块的 4 行注释并填写参数：
+      - `kv_events_model_name`：填写模型服务名（严格等于引擎 `served_model_name` / P/D/U 注册的 `model_name`，不要填权重目录路径 `model`）。
       - `kv_events_block_size`：与 `kv_conductor_config.block_size` 保持一致。
 
-   **步骤二：配置订阅地址**
+   **步骤二：配置订阅地址与后端标识**
 
-      在 `kv_conductor_config.pool_endpoint` 中填写广播地址，如 `"tcp://*:5557"`（`*` 会自动替换为 `KVS_MASTER_SERVICE` 域名，端口须与 `kv_events_endpoint` 及 K8s Service `kv-events` 端口一致，默认 `5557`）。
+      在 `user_config.json` 顶层 `kv_conductor_config` 中显式设置 `"store_backend": "Memcache"`，并在 `pool_endpoint` 中填写广播地址，如 `"tcp://*:5557"`（`*` 会自动替换为 `KVS_MASTER_SERVICE` 域名，端口须与 `kv_events_endpoint` 及 K8s Service `kv-events` 端口一致，默认 `5557`）。
 
    **步骤三：配置生效**
 
       首次部署时，按后续步骤继续部署即可。若在已有服务上开启，先运行 `python3 deploy.py --config_dir <配置目录> --update_config`，将修改后的 `memcache_meta_service.py` 同步到 `motor-config` ConfigMap，再重启 `kv_store` Pod。
 
    >[!NOTE] 说明
-   >`ock.mmc.local_service.backend_id` 会在部署时由启动脚本自动替换为本节点 Pod IP，无需手工配置。
+   >`ock.mmc.local_service.backend_id` 会在部署时由启动脚本自动替换为本节点 Pod IP，无需手工配置。部署后可按[部署后 3 步快速自检与日志解读](../kvcache_affinity.md#pool-affinity-self-check)快速核验注册、入池容量与索引指标。
 
 6. （可选）开启 SSD 三级缓存
 
@@ -377,13 +382,13 @@ MemCache 由集中式的 `MetaService`（管理全局元数据）和运行在各
 
 **原因分析**
 
-`pool_endpoint` 配置的广播地址与 `memcache_meta_service.py` 中的 `kv_events_endpoint` 端口不一致，或 `kv_events_model_name` / `kv_events_block_size` 与 `kv_conductor_config` 中注册的值不匹配。
+`kv_conductor_config.pool_endpoint` 漏配或未注入 `KVS_MASTER_SERVICE`（同时省略 `store_backend` 时会按默认 `Mooncake` 打印 `No pool_endpoint for Mooncake, skipping pool registration` 并跳过注册；仅省略 `store_backend` 则会误注册为 `mooncake-pool`）、`pool_endpoint` 与 `memcache_meta_service.py` 中的 `kv_events_endpoint` 端口不一致，或 `kv_events_model_name` / `kv_events_block_size` 与 `kv_conductor_config` 中注册的值不匹配。
 
 **解决步骤**
 
-1. 确认 `kv_conductor_config.pool_endpoint` 中的端口与脚本中 `kv_events_endpoint` 一致。
-2. 确认 `kv_events_model_name` 填写的是模型名（与 P/U 注册的 `model_name` 一致，不要填 `model_path` 权重目录），`kv_events_block_size` 与 `kv_conductor_config.block_size` 一致。
-3. 重启 kv_store 使配置生效。
+1. 确认 `user_config.json` 顶层 `kv_conductor_config` 已显式填写 `"store_backend": "Memcache"`，且 `pool_endpoint` 中的端口与脚本中 `kv_events_endpoint` 一致。
+2. 确认 `kv_events_model_name` 填写的是引擎 `served_model_name`（与 P/D/U 注册的 `model_name` 一致，不要填 `model` / `model_path` 权重目录），`kv_events_block_size` 与 `kv_conductor_config.block_size` 一致。
+3. 执行 `--update_config` 同步 ConfigMap 并重启 `kv_store` 使配置生效。
 
 ### 使用 MultiConnector 时，KV events 无法订阅
 
@@ -397,8 +402,25 @@ vLLM 上游 `MultiConnector` 仍未实现 `get_kv_connector_kv_cache_events()`�
 
 **解决步骤**
 
-1. 确认镜像中的 vLLM-Ascend 版本。**0.30.0 / 0.32.0 无需打补丁**，请改查 MetaService 广播、`pool_endpoint` 和 `kv_events_model_name`。
+1. 确认镜像中的 vLLM-Ascend 版本。**0.30.0 / 0.32.0 无需打 MultiConnector 转发补丁**，请改查 MetaService 广播、`pool_endpoint` 和 `kv_events_model_name`（若在 `vllm_ascend 0.30.0` 上运行 DeepSeek-V4 出现 `zmq_pool > 0` 但 `tier="cpu" = 0`，参见下一节排查）。
 2. 仅当引擎为 vLLM 0.20.2～0.26.0 时，应用 `examples/deployer/patch/vllm_ascend_multi_connector_kv_events.patch`，再重启服务。
+
+<a id="vllm-ascend-030-deepseek-v4-cpu-zero"></a>
+
+### vllm_ascend 0.30.0 + DeepSeek-V4 下 zmq_pool 事件递增但 tier="cpu" 为 0
+
+**问题描述**
+
+在 `vllm_ascend 0.30.0` 镜像上部署 DeepSeek-V4（如引擎配置 `block-size: 32` 或 `PCP > 1`）并开启 MemCache 共享池亲和调度时，KV Conductor `/metrics` 中的 `kv_conductor_events_total{source="zmq_pool",status="applied"}` 持续递增，但 `kv_conductor_index_blocks{tier="cpu"}` 与查询返回的 `cpu_blocks` / `cpu_global_hit` 始终为 `0`。
+
+**原因分析**
+
+KV Conductor 建立 CPU 索引需要“引擎 offload 事件 + MemCache 池确认事件”两阶段匹配。由于 PR `!1529` 在 `examples/deployer/patch/patch_apply_ascend_store_connector.py` 中跳过了 `vLLM 0.30.0` 正式版的 AscendStore 运行时补丁（脚本按 `vllm` 包版本号匹配 `TARGET_VLLM_VERSIONS`，原补丁按 `v0.30.0rc2` 源码上下文编写，无法直接应用于正式 `0.30.0` 镜像），`vLLM / vLLM-Ascend 0.30.0` 缺少针对 DeepSeek-V4 混合 KV 压缩粒度（`block-size: 32` 对齐 C4 主组 `128`）与 `PCP > 1` 场景的 AscendStore CPU offload 事件补丁，导致引擎侧 offload 事件缺失或粒度不匹配、两阶段匹配无法合拢。
+
+**解决步骤**
+
+1. **推荐方案**：升级至 **`vLLM / vLLM-Ascend 0.32.0` 及以上**配套镜像。`0.32.0` 已提供适配后的独立补丁集（`examples/deployer/patch/0.32.0/`）并在部署时按版本号自动应用；更高版本镜像依赖上游原生实现（不套用 `0.32.0/` 补丁）。
+2. **临时适配方案**：若必须停留在 `vllm_ascend 0.30.0`，请参考 `examples/deployer/patch/0.32.0/` 下的 3 个 AscendStore 补丁（`vllm_ascend_store_metadata_infer_ratio.patch`、`vllm_ascend_store_connector_kv_events.patch`、`vllm_ascend_store_cpu_event_grain.patch`），对照镜像内 `vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/` 源码适配并合入后重启引擎，再通过 `/metrics` 确认 `kv_conductor_index_blocks{tier="cpu"} > 0`。
 
 ### 把宿主机盘路径写进 ubsio.disk.path 后 SSD 不生效
 

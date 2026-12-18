@@ -169,8 +169,9 @@ Engine Worker           Pool Master               KV Conductor
   - CPU：从 HBM 断点续查（仅同一 `(instance_id, dp_rank)`）；root 链（首块副本）无条件走——更长副本不会被上游较短命中掩盖
   - Disk：从 `max(HBM, CPU)` 断点续查（同样按 `(instance_id, dp_rank)` 对齐；CPU 更长时优先接 CPU）；root 链同 CPU 层无条件走
 - **连续匹配**：走到第一个缺失边即停；同一 worker 多条候选链（root + 断点）取绝对终点最远者
-- **全局视图**：本地走查之外再忽略 owner 走一遍同一张边图（CPU：root + 每 DP HBM 断点；Disk：root + 每 DP `max(HBM, 全局 CPU)`），得到共享池跨节点命中 `cpu_global_hit` / `disk_global_hit`；本地字段仍保持节点归属语义
-- **匹配缓存保留**：pool 确认后将 `(tokens_hash, parent_hash)` 保留在 `content`，默认 TTL 300 秒，跨 tier 移除存活，供后续 Disk store 使用。未确认的 `offload` 默认 TTL 600 秒，`pending_pool` 默认 TTL 60 秒；后台每 30 秒清扫，匹配成功或显式移除也会提前清理。这些 TTL 约束临时匹配状态，不是引擎 KV 缓存寿命，也不构成固定内存容量上限
+- **全局视图**：开启 `include_global=true` 时，在本地走查之外忽略 owner 走一遍同一张边图（CPU：root + 本地 CPU 终点 + 每 DP HBM 断点；Disk：root + 本地 Disk 终点 + 每 DP `max(HBM, 全局 CPU)`），得到共享池跨节点命中 `cpu_global_hit` / `disk_global_hit`；同时 `cpu_blocks` / `disk_blocks` 统计有效全池连续前缀内实际落在本节点的真实块数（`cpu_end` / `disk_end` 仍表示严格本地连续终点，`include_global=false` 时严格退回本地连续计数）
+- **匹配缓存保留与淘汰隔离**：pool 确认后将 `(tokens_hash, parent_hash)` 保留在 `content`，默认 TTL 300 秒，跨 tier 移除存活，供后续 Disk store 使用。未确认的 `offload` 默认 TTL 600 秒，`pending_pool` 默认 TTL 60 秒；后台每 30 秒清扫，匹配成功或显式移除也会提前清理。HBM 淘汰（`Npu | Unknown`）不触碰 `offload_pool_state`，CPU/Disk 淘汰清理未确认 `offload` 后仍继续推进树删除以防多 DP 残留幽灵块。
+- **大集群订阅与回放模型**：每个 ZMQ 订阅者运行在 1 MiB 栈限独立命名 OS 线程上（`rcvtimeo=100ms` 阻塞接收、`ZMQ_LINGER=0`），复用 8-Context 共享池（~8,184 并发槽位）；`hbm_ip_index` 对重注册自动去重；并发重注册/注销在写锁外并行停止订阅者；启动回放通过 `replay_semaphore`（并发上限 32）限流并自动跳过已注销实例。
 
 各后端的 CPU/Disk 适配差异：
 
@@ -219,22 +220,23 @@ Coordinator                                  KV Conductor
 
 字段计算（每 DP / rank）：
 
-1. 收集各介质本地绝对覆盖终点 `npu_end` / `cpu_end` / `disk_end`
-2. 本地互斥切分（优先级 NPU > CPU > Disk）：
+1. 收集各介质本地绝对连续覆盖终点 `npu_end` / `cpu_end` / `disk_end`
+2. 默认 `include_global=false` 时按本地连续终点互斥切分（优先级 NPU > CPU > Disk）：
    - `npu_blocks = npu_end`
    - `cpu_blocks = max(0, cpu_end - npu_end)`
    - `disk_blocks = max(0, disk_end - max(npu_end, cpu_end))`
-3. `matched_tokens = (npu + cpu + disk) × block_size`（本地未加权覆盖）
-4. `longest_matched = max(各 DP matched_tokens)`
-5. 全局走查忽略 owner，得到 `cpu_pool_end` / `disk_pool_end`，再互斥切分：
+3. 全局走查（仅 `include_global=true` 时执行）忽略 owner，得到 `cpu_pool_end` / `disk_pool_end`，再互斥切分：
    - `cpu_global_hit = max(0, cpu_pool_end - npu_end)`
    - `disk_global_hit = max(0, disk_pool_end - max(npu_end, cpu_pool_end))`
-   实例级同名字段只取 pool root 走查，作为缺失 DP 的回退。
+   - 同步把 `cpu_blocks` 更新为有效全池连续前缀 `[npu_end, cpu_pool_end)` 内本节点实存块数；`disk_blocks` 更新为 `disk_base = max(npu_end, cpu_pool_end)` 之前的本地连续 Disk 块（扣除该子区间内已被 NPU 与本节点 CPU 覆盖的块）加上 `[disk_base, disk_pool_end)` 内本节点实存 Disk 块；`cpu_end` / `disk_end` 保持严格本地连续终点。实例级同名字段只取 pool root 走查，作为缺失 DP 的回退。
+4. `matched_tokens = (npu_blocks + cpu_blocks + disk_blocks) × block_size`（`include_global=false` 时等于 `max(npu_end, cpu_end, disk_end) × block_size`；`include_global=true` 时累加有效全池前缀内本节点实存块数）
+5. `longest_matched = max(各 DP matched_tokens)`
 
 | 字段 | 含义 |
 |------|------|
-| `npu_blocks` / `cpu_blocks` / `disk_blocks` | 该 DP 本地互斥命中块数（同前缀副本只归最高优先级介质） |
-| `matched_tokens` | 本地互斥块数之和 × `block_size`（本地覆盖长度） |
+| `npu_blocks` / `cpu_blocks` / `disk_blocks` | 该 DP 本地互斥命中块数（`include_global=false` 为严格本地连续切分；`include_global=true` 为有效全池连续前缀内本节点实存块数，同前缀副本只归最高优先级介质） |
+| `npu_end` / `cpu_end` / `disk_end` | 各介质严格本地连续覆盖绝对终点（块） |
+| `matched_tokens` | 本地互斥块数之和 × `block_size`（本地未加权覆盖长度） |
 | `longest_matched` | 该实例所有 DP 本地 `matched_tokens` 最大值 |
 | DP 级 `cpu_global_hit` / `disk_global_hit` | 共享池全局互斥命中块数（含本 DP HBM 断点续查，可跨节点拼接） |
 | 实例级 `cpu_global_hit` / `disk_global_hit` | 仅 pool root 的全局命中，供响应中缺失的 DP 回退 |
@@ -242,8 +244,21 @@ Coordinator                                  KV Conductor
 调度器读取 `DP[<dp_rank>]` 的本地 `*_blocks` 与全局字段，按
 `scheduler_config.kv_affinity` 中的 `w_npu/w_cpu/w_disk`（默认 `1.0/1.0/0.0`）和
 `w_cpu_remote/w_disk_remote`（默认 `0.0/0.0`）加权后再算亲和分（见亲和性调度文档）。
-远端块由本地最远终点 `max(npu_end, cpu_end, disk_end)` 与全局命中派生，避免与本地
-已覆盖前缀重复计算。
+当某介质的远端权重为 `0`（`w_cpu_remote=0` 或 `w_disk_remote=0`）时，调度器会自动将该介质的
+本地评分块数收敛回严格本地连续值（`min(cpu_blocks, max(0, cpu_end - npu_end))` / `min(disk_blocks, max(0, disk_end - max(npu_end, cpu_end)))`），
+确保节点隔离 SSD 或纯观测模式不受分散块影响。远端块同时受本地最远连续终点
+`local_end = max(npu_end, cpu_end, disk_end)` 与已计入本地块数约束（`cg_end = npu_end + cpu_global_hit`，`dg_end = max(npu_end, cg_end) + disk_global_hit`）：
+
+```text
+local_disk_below_cg = min(disk_blocks, max(0, min(disk_end, cg_end) - max(npu_end, cpu_end)))
+cpu_remote  = min(max(0, cg_end - local_end),
+                  max(0, cpu_global_hit - cpu_blocks),
+                  max(0, cg_end - (npu_end + cpu_blocks + local_disk_below_cg)))
+disk_remote = min(max(0, dg_end - max(local_end, cg_end)),
+                  max(0, dg_end - (npu_end + cpu_blocks + disk_blocks + cpu_remote)))
+```
+
+这样既避免已按本地计分的分散块重复计分，也防止 `cg_end` 之前的本地连续 Disk 块错误抵消远端 Disk 块。
 
 `/query` 与 `/query_by_hash` 接受可选的 `include_global`（默认 `false`）。设为 `true`
 时才执行全局走查；关闭时响应中的 `cpu_global_hit` / `disk_global_hit` 为 0。匹配阶段耗时写入
@@ -303,15 +318,15 @@ Coordinator 通过 `ConductorApiClient` 与 conductor 通信。`user_config.json
 }
 ```
 
-以上为已有部署的增量，还需在 P/U 引擎启用 `kv-events-config`。
+以上为已有部署的增量，还需在 P/U 引擎启用 `kv-events-config`；在 PD 分离且开启共享池 L2 DRAM/Disk 亲和调度时，建议同步在 D 引擎启用 `kv-events-config` 以捕获 Decode 侧生成的 offload 事件（未开启时仍兼容旧部署，Coordinator 会统一注册 D 节点 IP）。
 `npu_endpoint` 用于覆盖自动从引擎配置推导的端口；应与引擎 `--kv-events-config` 的 `endpoint` 一致；
 模式中的 `*` 会被替换为 endpoint IP，端口会加上 `dp_rank`，conductor 主动 connect 到各引擎节点绑定的事件端口。
 注册时写入 conductor 的 `medium_endpoints` key 为 `"npu"`。
 
 YuanRong CPU/Disk 按 `(节点 IP, model_name)` 注册，使用 `cpu_endpoint` / `disk_endpoint` 基础端口，
-不加 DP 秩；这些 pool 事件按 IP 关联节点内各 DP。周期重注册默认关闭，启用后会补齐缺失的 HBM DP
-和 YuanRong 节点池；Mooncake/Memcache 中心 pool 不在当前周期补注册分支中。
-回放只在首次实例注册携带回放地址时启动，查询不会等待回放完成，不能以注册成功代替索引恢复验收。
+不加 DP 秩；这些 pool 事件按 IP 关联节点内各 DP。周期重注册默认关闭，启用后会补齐缺失的 P/D/U HBM DP、
+YuanRong 节点池以及 Mooncake/Memcache 中心 pool。
+多 DP 实例首次注册或切换为新的独立 `replay_endpoint` URL 时触发回放（同一实例内已有相同 `replay_endpoint` URL 时自动去重），查询不会等待回放完成，不能以注册成功代替索引恢复验收。
 
 详见 [KV Cache 亲和性调度文档](../../docs/zh/user_guide/features/inference_scheduling/kvcache_affinity.md)。
 

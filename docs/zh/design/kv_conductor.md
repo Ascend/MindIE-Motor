@@ -236,28 +236,23 @@ CPU/Disk 不使用完整 RadixTree，而是轻量的 **continuation-edge 图**�
 
 ### 注册、重注册与注销生命周期
 
-- 首次注册会创建 `(model_name, tenant_id)` 对应的 `IndexerEntry`，并按去重后的 endpoint
-  创建 ZMQ subscriber；HTTP-only 注册允许 endpoint 为空。
-- 同一 `(instance_id, dp_rank)` 重注册时，旧 subscriber 会先停止。后端未变化时保留已有
-  索引，仅更新 endpoint；后端变化时清除该实例/DP 的 NPU/CPU/Disk 索引和旧 HBM IP 映射。
-- `replay_endpoint` 只在该 `instance_id` 首次出现时通过 `spawn_blocking` 执行历史事件回放，
-  不是按 `(instance_id, dp_rank)` 首次出现判定。因此同一实例后续注册的 DP 不会各自触发回放。
-- 回放和实时订阅共用注册时解析的路由身份、MatchMode 和 HBM IP 索引。YuanRong 节点池从
-  CPU/Disk endpoint 提取节点 IP，缺少 `backend_id` 的 pool 回放事件也能关联节点内 DP。
-  Pool 回放走 pool 格式分流，避免无 `type` 的事件被 vLLM 解析器吞掉。
+- Coordinator 统一注册 **Prefill、Decode、Union** 三类角色（`_KVA_ROLES = {ROLE_P, ROLE_D, ROLE_U}`，Decode 实例 ID 命名为 `{engine}-decode-{id}`），确保共享池落在 Decode 节点上的 KV 事件通过 `hbm_ip_index` 正常归属、捕获 Decode 多轮对话 offload，并为未来 Decode HBM 亲和预留索引。
+- 首次注册会创建 `(model_name, tenant_id)` 对应的 `IndexerEntry`，按去重后的 endpoint 创建 ZMQ subscriber（同时对 `hbm_ip_index` 中同一 `(instance_id, dp_rank)` 去重）；HTTP-only 注册允许 endpoint 为空。
+- 每个 ZMQ subscriber 运行在 1 MiB 栈限的独立命名 OS 线程上（脱离 `tokio::task::spawn_blocking` 512 线程上限），共享进程级 8-Context 池（`io_threads=1`、`ZMQ_LINGER=0`、`rcvtimeo=100ms` 阻塞接收，重连退避支持 100ms 切片取消）。
+- 同一 `(instance_id, dp_rank)` 重注册或注销时，先在 `zmq_subscribers` 写锁内摘出待停 subscriber 并立即释放写锁，再并行取消并等待 `shutdown().await`，避免大集群并发扩缩容在写锁上串行护航。后端未变化时保留已有索引，仅更新 endpoint；后端变化时清除该实例/DP 的 NPU/CPU/Disk 索引和旧 HBM IP 映射。
+- `replay_endpoint` 按实例内未登记过的新 `replay_endpoint` URL 触发历史事件回放（在注册表写锁内校验 `!replay_ep_already_registered`，既保证多 DP 实例各独立端口 DP 启动及原地切换新回放 URL 时都能回放 HBM，又避免重注册相同 URL 或共享 ROUTER 的多 DP 重复回放），经 `replay_semaphore`（并发上限 32）限流后进入 `spawn_blocking` 执行，并在获得许可后校验单调 `generation` 与注册状态（跳过已注销或被新注册取代的陈旧回放）；回放路径按注册的 `default_media` 与 `dp_rank` 兜底，避免省略 `medium`/`dp_rank` 的事件被静默丢弃或误归 DP 0。DEALER socket 同样配置 `ZMQ_LINGER=0`，避免不可达节点泄漏 socket 槽位。
+- 回放和实时订阅共用注册时解析的路由身份、MatchMode 和 HBM IP 索引。YuanRong 节点池从 CPU/Disk endpoint 提取节点 IP，缺少 `backend_id` 的 pool 回放事件也能关联节点内 DP。Pool 回放走 pool 格式分流，避免无 `type` 的事件被 vLLM 解析器吞掉。
 - 回放与查询并行，没有索引恢复就绪门禁；只能回放发布端仍保留的历史事件。
-- 注销会停止该实例/DP 的全部 subscriber，删除 HBM IP 映射及三层索引；删除最后一个 DP
-  时，使用**注册记录中的** model/tenant 回收空 `IndexerEntry`，不信任注销请求里的同名字段。
+- 注销会停止该实例/DP 的全部 subscriber，删除 HBM IP 映射及三层索引；删除最后一个 DP 时，使用**注册记录中的** model/tenant 回收空 `IndexerEntry`，不信任注销请求里的同名字段。
+- 淘汰状态机（`evict_pending_blocks`）：HBM 淘汰（`Npu | Unknown`）直接返回全量待删块，绝不触碰 `offload_pool_state`；CPU/Disk 淘汰清掉未确认 `offload` 记录后仍继续推进树删除，避免同机多 DP 重复 offload 后残留永久幽灵 CPU 块。
 - `POST /events` 的 `shutdown=true` 当前只记录日志，完整释放仍需显式调用 `/unregister`。
 
 Coordinator 的 `re_register_interval_sec` 默认 0，周期对账关闭。开启后调用 `GET /workers`：
 
-- 补注册缺失的 P/U HBM DP；YuanRong 同时对账按 `(节点 IP, model_name)` 缓存的节点池标记，
-  节点池单独缺失时只重建池订阅，避免重建仍存在的 HBM 订阅。
+- 补注册缺失的 **P/D/U** HBM DP；YuanRong 同时对账按 `(节点 IP, model_name)` 缓存的节点池标记，节点池单独缺失时只重建池订阅，避免重建仍存在的 HBM 订阅。
 - YuanRong 节点池按 DP 引用计数注销；最后一个 DP 离开才注销对应节点/模型的池。
-- Mooncake/Memcache 的 `_pool_registered` 仍是进程内标记，当前周期分支不补注册中心 pool。
-- Coordinator 为 HBM 注册透传 `replay_endpoint`，当前不为 YuanRong 节点池自动附加回放地址。
-  Rust 接口支持显式携带该地址的节点池注册，但不能据此推断部署配置已启用 L2 回放。
+- Mooncake/Memcache 中心 pool 同样纳入周期对账：当 `(<backend>-pool, 0)` 不在 `GET /workers` 中时自动复位 `_pool_registered` 并补注册（`model_path` 为空时自动回落至实例 `model_name`，避免落入 `"default"` 隔离树）。
+- Coordinator 为 HBM 注册透传 `replay_endpoint`，当前不为 YuanRong 节点池自动附加回放地址。Rust 接口支持显式携带该地址的节点池注册，但不能据此推断部署配置已启用 L2 回放。
 
 ---
 
@@ -611,20 +606,28 @@ Conductor 响应同时给出**本地覆盖**和**池化全局覆盖**。`matched
 互斥块数。Coordinator 按介质权重计算用于调度的匹配长度，并截断到 prompt 长度 `isl`：
 
 ```text
-# 本地部分（原有口径）
+# 本地部分（include_global=false 时严格本地连续；include_global=true 时为有效全局前缀内本节点实存块数）
 raw_matched_tokens = (npu_blocks + cpu_blocks + disk_blocks) × block_size
 
-# 全局部分：Coordinator 由每 DP 的 global hit 与本地终点派生 remote 块
-local_end   = max(npu_end, cpu_end, disk_end)
-cg_end      = npu_end + cpu_global_hit
-dg_end      = max(npu_end, cg_end) + disk_global_hit
-cpu_remote  = max(0, cg_end − local_end)
-disk_remote = max(0, dg_end − max(local_end, cg_end))
+# 远端权重关闭时（w_cpu_remote <= 0 / w_disk_remote <= 0），对应介质本地评分收敛回严格本地连续块数
+eff_cpu_blocks  = cpu_blocks  if w_cpu_remote > 0  else min(cpu_blocks, max(0, cpu_end − npu_end))
+eff_disk_blocks = disk_blocks if w_disk_remote > 0 else min(disk_blocks, max(0, disk_end − max(npu_end, cpu_end)))
+
+# 全局部分：Coordinator 由每 DP 的 global hit、本地终点与本地块数派生 remote 块
+local_end           = max(npu_end, cpu_end, disk_end)
+cg_end              = npu_end + cpu_global_hit
+dg_end              = max(npu_end, cg_end) + disk_global_hit
+local_disk_below_cg = min(disk_blocks, max(0, min(disk_end, cg_end) − max(npu_end, cpu_end)))
+cpu_remote  = min(max(0, cg_end − local_end),
+                  max(0, cpu_global_hit − cpu_blocks),
+                  max(0, cg_end − (npu_end + cpu_blocks + local_disk_below_cg)))
+disk_remote = min(max(0, dg_end − max(local_end, cg_end)),
+                  max(0, dg_end − (npu_end + cpu_blocks + disk_blocks + cpu_remote)))
 
 affinity_matched_tokens = min(round((
     npu_blocks × w_npu
-  + cpu_blocks × w_cpu + cpu_remote × w_cpu_remote
-  + disk_blocks × w_disk + disk_remote × w_disk_remote
+  + eff_cpu_blocks × w_cpu + cpu_remote × w_cpu_remote
+  + eff_disk_blocks × w_disk + disk_remote × w_disk_remote
 ) × block_size), isl)
 prefill_cost = max(0, isl − overlap_credit × affinity_matched_tokens)
 ```
@@ -633,14 +636,20 @@ prefill_cost = max(0, isl − overlap_credit × affinity_matched_tokens)
 是本文对评分量的命名，对应最终 `scheduled` 日志中的 `matched`。旧版裸整数或仅含
 `matched_tokens` 的响应按原值兼容。这些量来自缓存索引，不能直接视为引擎最终实际复用量。
 
-远端权重默认 `w_cpu_remote = w_disk_remote = 0.0`，即全局命中只上报、不参与评分；
-只有共享池部署才建议启用。`scheduled` 日志中的 `hbm/cpu/disk` 仍显示本地覆盖，
-`matched` 则包含已启用的远端加分。
+远端权重默认 `w_cpu_remote = w_disk_remote = 0.0`，即全局命中只上报、不参与评分，且对应介质
+的本地评分自动收敛回严格本地连续块数（不影响节点隔离 SSD 或纯观测模式下的路由、DP pinning
+及回退行为）；只有共享池对所有节点可达时才建议启用正数远端权重。`scheduled` 日志中的
+`hbm/cpu/disk` 在默认远端权重为 0 时显示本地覆盖（有非零本地块时按上层覆盖终点起算，无独占
+本地块时仍保留 `cpu_end`/`disk_end` 以体现同前缀副本）；启用正数 `w_cpu_remote` /
+`w_disk_remote` 时，对应介质的 `cpu` / `disk` 也会体现 `cpu_global_hit` / `disk_global_hit`
+带来的共享池全局覆盖，与 `matched` 中的远端加分保持一致。
 
 全局命中默认**关闭**（`kv_conductor_config.global_hit=false`，查询请求 `include_global`
 缺省为 `false`）。需要共享池全局视图时显式设置 `global_hit=true`（并配合正数
 `w_cpu_remote` / `w_disk_remote`）；关闭时 Conductor 跳过 Phase 4，响应中的全局字段为
-0，默认部署不承担全局走查开销。
+0，默认部署不承担全局走查开销。滚动升级兼容性：默认 `global_hit=false` 时 Coordinator 与
+KV Conductor 可按任意顺序升级；已开启 `global_hit=true` 时应先升级（或同步升级）Coordinator
+再升级 KV Conductor，防止旧版 Coordinator 将新版 Conductor 返回的分散本地块同时按远端块重复计分。
 
 <a id="per-dp-hits"></a>
 
@@ -685,7 +694,7 @@ npu_blocks  = npu_end
 cpu_blocks  = max(0, cpu_end − npu_end)
 disk_blocks = max(0, disk_end − max(npu_end, cpu_end))
 matched_tokens = (npu_blocks + cpu_blocks + disk_blocks) × block_size
-               = max(npu_end, cpu_end, disk_end) × block_size
+               = max(npu_end, cpu_end, disk_end) × block_size   # 仅 include_global=false 时恒等
 ```
 
 全局命中用同一套互斥语义，只是把本地终点换成池化全局终点（`cpu_pool_end` /
@@ -696,15 +705,36 @@ cpu_global_hit  = max(0, cpu_pool_end  − npu_end)
 disk_global_hit = max(0, disk_pool_end − max(npu_end, cpu_pool_end))
 ```
 
-`matched_tokens` 是本地未加权覆盖，跨介质副本不会重复计入；全局总覆盖块数为
-`npu_blocks + cpu_global_hit + disk_global_hit`。Coordinator 的亲和评分使用本地互斥块
-加远端派生块（见上节公式），而不是把两套总量直接相加。
+开启 `include_global=true`（共享池跨节点可达）时，`cpu_blocks` 统计有效全池连续前缀
+`[npu_end, cpu_pool_end)` 中**实际落在本节点的真实块数**；`disk_blocks` 统计位于
+`disk_base = max(npu_end, cpu_pool_end)` 之前的本地连续 Disk 块（扣除该子区间内已被
+NPU 与本节点 CPU 覆盖的块）加上 `[disk_base, disk_pool_end)` 中实际落在本节点的真实
+Disk 块，并满足 `matched_tokens = (npu_blocks + cpu_blocks + disk_blocks) × block_size`
+（此时可大于 `max(npu_end, cpu_end, disk_end) × block_size`）。`cpu_end` / `disk_end`
+仍保留严格本地连续终点语义，且 `include_global=false` 时严格退回本地连续计数。这样在
+多机 `random` 打散池中，既能真实反映本机实存的 ~1/N 块（无需因中间某块落在远端而截断为
+0~2 块），又在全池真正缺块时严格停止，不会计入断链之后的不可用孤立块；同时当对应介质
+远端权重为 0（`w_cpu_remote=0` 或 `w_disk_remote=0`）时，Coordinator 会将该介质的本地
+评分块数收敛回 `min(cpu_blocks, max(0, cpu_end − npu_end))` / `min(disk_blocks, max(0, disk_end − max(npu_end, cpu_end)))`，
+确保节点隔离 SSD 或纯观测模式不受分散块影响。
 
 #### 远端部分的派生
 
-远端起点必须取**本地三层的最远终点** `local_end = max(npu_end, cpu_end, disk_end)`，不能
-只用同介质的本地终点：否则 local Disk 已覆盖的前缀会被 remote CPU 再计一次。派生后的
-`cpu_remote` / `disk_remote` 与本地块互不重叠。
+远端部分同时受**本地三层最远连续终点** `local_end = max(npu_end, cpu_end, disk_end)` 与
+**本机已计入块数**共同约束（记 `cpu_global_end = npu_end + cpu_global_hit`、`disk_global_end = max(npu_end, cpu_global_end) + disk_global_hit`）：
+
+```text
+local_disk_below_cpu_global = min(disk_blocks, max(0, min(disk_end, cpu_global_end) − max(npu_end, cpu_end)))
+cpu_remote  = min(max(0, cpu_global_end − local_end),
+                  max(0, cpu_global_hit − cpu_blocks),
+                  max(0, cpu_global_end − (npu_end + cpu_blocks + local_disk_below_cpu_global)))
+disk_remote = min(max(0, disk_global_end − max(local_end, cpu_global_end)),
+                  max(0, disk_global_end − (npu_end + cpu_blocks + disk_blocks + cpu_remote)))
+```
+
+这样既防止 local Disk 已覆盖的前缀被 remote CPU 再计一次，也防止 `cpu_global_end` 之前
+的本地连续 Disk 块把 `disk_remote` 错误扣减为 0，同时防止共享池内已按 `cpu_blocks` /
+`disk_blocks` 计为本地的分散块被远端权重重复计分。
 
 #### 池化场景下的 DP 差异
 
@@ -712,7 +742,9 @@ disk_global_hit = max(0, disk_pool_end − max(npu_end, cpu_pool_end))
 - **本地 CPU/Disk 命中按节点归属**：Conductor 按事件 `backend_id`（节点 IP）经
   `hbm_ip_index` 扇出到该节点上的所有 DP（`MatchMode::IpOnly`）。同一节点（通常同一 Pod）
   的多个 DP 会拿到完全相同的本地 CPU/Disk 边，`cpu_end` / `disk_end` 相同；
-  `cpu_blocks` / `disk_blocks` 只在扣除各自 HBM 覆盖后不同。
+  `include_global=false` 时 `cpu_blocks` / `disk_blocks` 只在扣除各自 HBM 覆盖后不同；
+  开启 `include_global=true` 时，同节点不同 DP 还可能因各自的 HBM 断点续查出更远的全池链路，
+  导致 `cpu_blocks` / `disk_blocks` 以及 `cpu_global_hit` / `disk_global_hit` 进一步出现差异。
 - **全局命中跨节点拼接**：`cpu_global_hit` / `disk_global_hit` 的走查忽略 owner——边存在
   即表示池中至少有一个节点还持有该块。因此节点 A 存 block 0–5、节点 B 存 6–10 时，全局
   走查可以拼出 0–10；这是引擎 Store Connector 在共享池中真正能看到的范围。本地字段仍
@@ -761,26 +793,27 @@ HBM 不同：
 Pod0/DP0 与 DP1 的本地 CPU/Disk 终点相同，HBM 覆盖分别为 6 块和 2 块，所以互斥
 `cpu_blocks` 分别为 4 和 8；本地未加权总量都等于 Disk 终点 12 块。
 
-**全局视角**：节点 A 的 pool 存 CPU block 0–5，节点 B 存 6–10；节点 B 上的 DP 只有
-HBM 0–2（3 块），本地 CPU 无命中。查询 11 块前缀：
+**全局视角（`include_global=true`）**：节点 A 的 pool 存 CPU block 0–5，节点 B 存 6–10；
+节点 B 上的 DP 还持有 HBM 0–2（3 块），本地连续 CPU 终点 `cpu_end=0`。查询 11 块前缀：
 
-| 实例/DP | npu_end | 本地 cpu_blocks | 全局 cpu_global_hit | 说明 |
-|---------|---------|-----------------|----------------------|------|
-| 节点 B 的 DP | 3 | 0 | 8 | 全局 11 块减去 3 块 NPU |
-| 节点 A 的 DP | 0 | 6 | 11 | 本地 0–5 + 全局 6–10 |
+| 实例/DP | npu_end | cpu_end | 本地 cpu_blocks | 全局 cpu_global_hit | 说明 |
+|---------|---------|---------|-----------------|----------------------|------|
+| 节点 B 的 DP | 3 | 0 | 5 | 8 | 全局 `[3, 11)` 共 8 块，其中 6–10（5 块）实存在本节点 |
+| 节点 A 的 DP | 0 | 6 | 6 | 11 | 本地 0–5（6 块）+ 远端 6–10（5 块） |
 
 实例级 `cpu_global_hit` 对两个实例都是 11（root 全链）。Coordinator 派生：
 
 ```text
-节点 B 的 DP: local_end=3, cg_end=3+8=11, cpu_remote=8
-  默认权重: matched = 3 × 128 = 384
-  w_npu=1.0, w_cpu_remote=0.5: matched = (3 + 8×0.5) × 128 = 896
-节点 A 的 DP: local_end=6, cg_end=0+11=11, cpu_remote=5
-  w_npu=1.0, w_cpu=1.0, w_cpu_remote=0.5: matched = (6 + 5×0.5) × 128 = 1088
+节点 B 的 DP: local_end=3, cg_end=3+8=11, cpu_remote=min(8, 8−5, 11−(3+5))=3
+  默认权重 (w_cpu_remote=0): 本地 CPU 收敛回 max(0, cpu_end−npu_end)=0, matched = 3 × 128 = 384
+  w_npu=1.0, w_cpu=1.0, w_cpu_remote=0.5: matched = (3 + 5×1.0 + 3×0.5) × 128 = 1216
+节点 A 的 DP: local_end=6, cg_end=0+11=11, cpu_remote=min(5, 11−6, 11−6)=5
+  w_npu=1.0, w_cpu=1.0, w_cpu_remote=0.5: matched = (6×1.0 + 5×0.5) × 128 = 1088
 ```
 
-节点 A 仍因本地覆盖更多而优先；若 B 负载明显更低，远端加分可以让 B 进入候选。把
-`w_cpu_remote` 调到 `1.0` 表示远端与本地等价，选点更多交给负载。
+开启 `w_cpu_remote=0.5` 后，节点 B 因本地实存 8 块（3 块 HBM + 5 块本机 DRAM，只需跨节点拉取
+3 块）优于节点 A（本地 6 块 DRAM，需跨节点拉取 5 块）；而默认 `w_cpu_remote=0` 时节点 B 的
+分散块不会被误计入本地评分。把 `w_cpu_remote` 调到 `1.0` 表示远端与本地等价，选点更多交给负载。
 
 Disk 同理：节点 A 的 CPU 0–5、节点 B 的 Disk 6–9 时，实例级 `cpu_global_hit=6`、
 `disk_global_hit=4`；节点 B 上 HBM 0–2 的 DP 得到 `cpu_global_hit=3`、`disk_global_hit=4`

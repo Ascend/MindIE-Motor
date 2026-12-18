@@ -353,8 +353,8 @@ curl -X POST "http://<coordinator_node_ip>:1025/v1/chat/completions" \
 
 - `npu_endpoint` 与 P 引擎 `--kv-events-config` 一致；`block_size` 必须对齐主注意力组事件粒度，常规模型等于引擎 `--block-size`（默认 128），DeepSeek V4 / 混合 KV 模型可能不同，见[常见模型的 block_size 参考](../features/inference_scheduling/kvcache_affinity.md#model-block-size)，否则命中率恒为 0。
 - 默认按 `npu_endpoint` 的端口加 DP rank 订阅 KV events。
-- 同一台机器部署多个 Prefill 实例且各实例的 DP rank 都从 0 开始时，可为每个实例显式指定不同的起始端口。
-- 参数顺序与 `--prefill` 组的顺序一致，组内各 DP 使用起始端口加 endpoint id：
+- 同一台机器部署多个实例且各实例的 DP rank 都从 0 开始时，可为每个实例显式指定不同的起始端口。
+- `--kv-events-port` 可按 `--prefill` 组顺序仅传 Prefill 组，或按 `--prefill` + `--decode` 顺序覆盖全部 P/D 组；组内各 DP 使用起始端口加 endpoint id：
 
   ```bash
   python3 -m motor.coordinator.register add \
@@ -366,7 +366,7 @@ curl -X POST "http://<coordinator_node_ip>:1025/v1/chat/completions" \
       --kv-replay-port 7667
   ```
 
-- `--kv-replay-port` 独立指定每个 Prefill 实例的 replay 起始端口，顺序与 `--prefill` 一致，组内按 DP 偏移。
+- `--kv-replay-port` 独立指定各实例组的 replay 起始端口，同样支持仅传 `--prefill` 组或覆盖全部 `--prefill` + `--decode` 组，组内按 DP 偏移。
 - 需配置 `kv_conductor_config.replay_endpoint`（例如 `tcp://*:6667`）提供地址模板；未配置时不启用 replay。
 - 不传该参数时沿用全局 replay 基址加 rank。引擎侧须分别配置匹配的实际 events/replay 监听端口。
 - 该注册命令不会修改引擎监听配置。已有实例修改端口请使用默认 `set`，`add` 会拒绝同 ID 的端口变更。
