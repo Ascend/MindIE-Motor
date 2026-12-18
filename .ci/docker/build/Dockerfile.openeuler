@@ -1,0 +1,92 @@
+# Stage 1: Install Python
+ARG OS_VERSION=22.03
+FROM openeuler/openeuler:${OS_VERSION}
+
+# Python Environment variables
+ARG PY_VERSION=3.12.13
+ENV PATH=/usr/local/python${PY_VERSION}/bin:${PATH}
+
+RUN yum update -y && \
+    yum install -y \
+        gcc \
+        gcc-c++ \
+        make \
+        cmake \
+        curl \
+        zlib-devel \
+        bzip2-devel \
+        openssl-devel \
+        ncurses-devel \
+        sqlite-devel \
+        readline-devel \
+        tk-devel \
+        gdbm-devel \
+        libpcap-devel \
+        xz-devel \
+        libev-devel \
+        expat-devel \
+        libffi-devel \
+        systemtap-sdt-devel \
+        glibc-langpack-en \
+        unzip \
+        wget \
+        git \
+        zeromq-devel \
+        pkg-config \
+    && yum clean all \
+    && rm -rf /var/cache/yum \
+    && rm -rf /tmp/*
+
+# Install Python
+RUN PY_SHORT="${PY_VERSION%.*}" && echo ${PY_SHORT} && \
+    curl -fsSL https://repo.huaweicloud.com/python/${PY_VERSION}/Python-${PY_VERSION}.tgz -o /tmp/Python-${PY_VERSION}.tgz && \
+    tar -xf /tmp/Python-${PY_VERSION}.tgz -C /tmp && \
+    cd /tmp/Python-${PY_VERSION} && \
+    mkdir -p /usr/local/python${PY_VERSION}/lib && \
+    ./configure --enable-shared --enable-shared LDFLAGS="-Wl,-rpath /usr/local/python${PY_VERSION}/lib" --prefix=/usr/local/python${PY_VERSION} && \
+    make -j $(nproc) && \
+    make altinstall && \
+    ln -sf /usr/local/python${PY_VERSION}/bin/python${PY_SHORT} /usr/local/python${PY_VERSION}/bin/python3 && \
+    ln -sf /usr/local/python${PY_VERSION}/bin/pip${PY_SHORT} /usr/local/python${PY_VERSION}/bin/pip3 && \
+    ln -sf /usr/local/python${PY_VERSION}/bin/python3 /usr/local/python${PY_VERSION}/bin/python && \
+    ln -sf /usr/local/python${PY_VERSION}/bin/pip3 /usr/local/python${PY_VERSION}/bin/pip && \
+    rm -rf /tmp/*
+
+# configure pip
+RUN mkdir /root/.pip && \
+    echo "[global]" > /root/.pip/pip.conf && \
+    echo "index-url=https://repo.huaweicloud.com/repository/pypi/simple" >> /root/.pip/pip.conf && \
+    echo "trusted-host=repo.huaweicloud.com" >> /root/.pip/pip.conf && \
+    echo "timeout=120" >> /root/.pip/pip.conf
+
+#rustup&cargo for MindIE-Motor
+ENV RUSTUP_DIST_SERVER=https://rsproxy.cn \
+    RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup
+RUN curl --proto 'https' --tlsv1.2 -sSf https://rsproxy.cn/rustup-init.sh | sh -s -- -y \
+    && . "$HOME/.cargo/env" \
+    && rustup --version \
+    && rustc --version \
+    && cargo --version \
+    && command -v rustup rustc cargo
+
+#install dependency for MindIE-Motor
+RUN git clone https://gitcode.com/ascend/MindIE-Motor.git /tmp/MindIE-Motor && \
+    cd /tmp/MindIE-Motor && \
+    git checkout master && \
+    #build and install motor dependency
+    pip install -r requirements.txt -i https://repo.huaweicloud.com/repository/pypi/simple && \
+    cd examples/features/observability && \
+    pip install -r requirements.txt -i https://repo.huaweicloud.com/repository/pypi/simple && \
+    rm -rf /tmp/MindIE-Motor
+
+# install obsutil
+RUN mkdir -p /opt/buildtools && cd /opt/buildtools && \
+    case "$(uname -m)" in \
+      x86_64)  OBS_ARCH=amd64 ;; \
+      aarch64) OBS_ARCH=arm64 ;; \
+      *) echo "Unsupported arch: $(uname -m)" && exit 1 ;; \
+    esac && \
+    wget https://aoe-flow.obs.cn-north-4.myhuaweicloud.com/inference/dockerfile/obsutil_linux_${OBS_ARCH}.tar.gz && \
+    tar -zxvf obsutil_linux_${OBS_ARCH}.tar.gz && \
+    ln -sf /opt/buildtools/obsutil_linux_${OBS_ARCH}_5.5.12/obsutil /usr/local/bin/obsutil && \
+    rm -rf obsutil_linux_${OBS_ARCH}.tar.gz
