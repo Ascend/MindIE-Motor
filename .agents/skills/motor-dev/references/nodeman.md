@@ -585,9 +585,11 @@ Important test areas:
 - `tests/node_manager/core/services/native_engine/virtual_inference/test_capabilities.py`: `should_enable_vllm_virtual_inference` gates (config / DP0 / headless / threshold).
 - `tests/common/utils/test_ai_cube.py`: npu-smi watch support detection and usage parsing.
 
-## A5 Device UB 独立 DRAM 池
+## A5 MemCache 独立 DRAM 池
 
-显式 A5 standalone 支持 combined、vLLM 和每个引擎 Pod 一个 NodeManager。冷启动时，NodeManager 先向 Controller 注册。收到 `/node-manager/start` 后，`Daemon.pull_engine()` 调用 `LocalService.prepare()` 校验 Device UB 环境、两份 conf 和 Pod 的 DRAM 预算，随后用客户端 inprocess conf 启动引擎。两份 conf 的协议必须一致。使用 `host_shm:device_urma` 时，两份都须显式配置 `deployment_mode=standalone`。旧 `device_urma` 配置可省略该字段。
+显式 A5 standalone 支持 combined、vLLM 和每个引擎 Pod 一个 NodeManager。冷启动时，NodeManager 先向 Controller 注册。收到 `/node-manager/start` 后，`Daemon.pull_engine()` 调用 `LocalService.prepare()` 校验本地通信资源、两份 conf 和 Pod 的 DRAM 预算，随后用客户端 inprocess conf 启动引擎。两份 conf 的协议必须一致。使用 `host_shm:device_urma` 时，两份都须显式配置 `deployment_mode=standalone`。旧 `device_urma` 配置可省略该字段。
+
+P/D 可通过 `ASCEND_GLOBAL_RESOURCE_CONFIG` 选择传输协议。NodeManager 不据此限制独立池启动或改写池化开关。在支持 UBoE 的机型上，MemFabric 1.5 可通过 `MF_DEVICE_URMA_ENABLE_UBOE=1` 为 `device_urma` 启用 UBoE。启动检查仍要求 `ASCEND_LOCAL_COMM_RES={"version":"1.3"}`、`ASCEND_LOCAL_COMM_RES_PATH` 为空且 `MF_HYBM_RDMA_USE_HCOMM` 不为 `1`。
 
 A5 standalone 按计算节点管理 LocalService。同机引擎 Pod 共享宿主机目录 `/run/mindie-motor/memcache`。在 P/D 部署中，P 的 NodeManager 初始化时按命名空间及池的两组端点持有节点上的共享登记锁，启动前会再次校验并登记。同节点新建 provider 时优先选择已登记的 P；只有没有同池 P 时，D 才能取得独占 provider 锁。已有 D provider 继续持有池段，直到正常退出或重建；下一代重新选主。多个同角色 Pod 仍由节点锁选出一个，跨机各自选主。启动定向 KV 迁移要求本 Pod 持有本地 provider 的 PID 和 rank，无法取得节点锁时在引擎启动前报错。模型加载与建池可以重叠。仅重启引擎时，存活的独立进程继续持有缓存池。
 
