@@ -115,14 +115,17 @@ def _size(value: str) -> int:
 
 def validate_provider_config(worker_path: Path, provider_path: Path) -> tuple[str, str]:
     """Validate the rendered pair before starting a provider or any consumers."""
+    # P/D can set ASCEND_GLOBAL_RESOURCE_CONFIG independently of MemFabric's MF_DEVICE_URMA_ENABLE_UBOE.
     local_resources = json.loads(os.environ.get("ASCEND_LOCAL_COMM_RES") or "{}")
     if (
         local_resources != {"version": "1.3"}
-        or os.environ.get("ASCEND_GLOBAL_RESOURCE_CONFIG")
         or os.environ.get("ASCEND_LOCAL_COMM_RES_PATH")
         or os.environ.get("MF_HYBM_RDMA_USE_HCOMM") == "1"
     ):
-        raise ValueError("A5 standalone requires the local Device UB profile; check ASCEND_LOCAL_COMM_RES and fabric")
+        raise ValueError(
+            'A5 standalone requires ASCEND_LOCAL_COMM_RES={"version":"1.3"}, '
+            "an empty ASCEND_LOCAL_COMM_RES_PATH and MF_HYBM_RDMA_USE_HCOMM unset or different from 1"
+        )
     worker = _read_config(worker_path)
     provider = _read_config(provider_path)
     for key in ("ock.mmc.meta_service_url", LOCAL + "config_store_url"):

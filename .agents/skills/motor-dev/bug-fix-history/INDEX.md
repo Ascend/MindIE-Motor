@@ -56,7 +56,7 @@
 | 2026-12-14 | controller | L2 软件故障基础兜底错误依赖 planner 配置组合 | [engine-dead-native-fallback.md](controller/engine-dead-native-fallback.md) | ENGINE_DEAD, level2_strategy, engine relaunch, native fallback |
 | 2026-12-08 | testing | 固定延时导致 Agent Hint 驱逐单测偶发失败 | [agent-hint-idle-evict-timing.md](testing/agent-hint-idle-evict-timing.md) | Agent Hint, asyncio.Event, idle evict, fixed sleep |
 | 2026-12-07 | common | Mooncake V2 逐层传输被误判为 Handoff | [mooncake-v2-layerwise-dispatch.md](common/mooncake-v2-layerwise-dispatch.md) | MooncakeConnectorV2, use_layerwise, TRIGGER |
-| 2026-12-07 | node_manager | A5 standalone 拒绝共享池的双协议配置 | [a5-standalone-mixed-transport.md](node_manager/a5-standalone-mixed-transport.md) | A5, MemCache, Device UB, host_shm, 准入 |
+| 2026-12-18 | node_manager | A5 standalone 误拒双协议或 P/D UBoE 配置 | [a5-standalone-mixed-transport.md](node_manager/a5-standalone-mixed-transport.md) | A5, MemCache, Device UB, host_shm, UBoE, ASCEND_GLOBAL_RESOURCE_CONFIG |
 | 2026-11-28 | node_manager | 旧配置中的子连接器编号导致 vLLM 冷启动失败 | [multi-connector-child-engine-id.md](node_manager/multi-connector-child-engine-id.md) | MultiConnector, engine_id, vLLM, 旧配置 |
 | 2026-11-28 | kv_conductor | ANSI 转义字节混入 conductor 日志导致采集文件不可读 | [log-ansi-escape-encoding.md](kv_conductor/log-ansi-escape-encoding.md) | tracing-subscriber, ANSI, UTF-8, show_log, 日志乱码 |
 | 2026-11-25 | deployer | TUI 内部署触发 NodePort 冲突时按键无响应、界面卡死 | [tui-nodeport-prompt-raw-mode.md](deployer/tui-nodeport-prompt-raw-mode.md) | TUI, NodePort, input(), raw mode, setraw, 卡死 |

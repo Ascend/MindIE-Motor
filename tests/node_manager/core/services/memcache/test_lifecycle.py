@@ -889,11 +889,30 @@ def test_a5_rejects_unsupported_service_profile(a5_config, monkeypatch, mode, mi
         lifecycle._create_local_service("Ascend950", a5_config).prepare()
 
 
+@pytest.mark.parametrize("pool_uboe", [None, "1"])
+def test_a5_pd_uboe_does_not_override_memcache_transport(a5_config, monkeypatch, pool_uboe):
+    monkeypatch.setenv("ASCEND_GLOBAL_RESOURCE_CONFIG", '{"comm_resource_config.protocol_desc":["uboe:device"]}')
+    if pool_uboe is None:
+        monkeypatch.delenv("MF_DEVICE_URMA_ENABLE_UBOE", raising=False)
+    else:
+        monkeypatch.setenv("MF_DEVICE_URMA_ENABLE_UBOE", pool_uboe)
+    service = lifecycle._create_local_service("Ascend950", a5_config)
+    with patch("subprocess.Popen") as spawn:
+        spawn.return_value.poll.return_value = None
+        try:
+            service.prepare()
+            service.pull()
+            spawn.assert_called_once()
+            assert spawn.call_args.kwargs["env"].get("MF_DEVICE_URMA_ENABLE_UBOE") == pool_uboe
+        finally:
+            service.stop()
+
+
 @pytest.mark.parametrize("operation", ["prepare", "pull"])
 def test_a5_unsupported_fabric_fails_before_spawn(a5_config, monkeypatch, operation):
-    monkeypatch.setenv("ASCEND_GLOBAL_RESOURCE_CONFIG", '{"comm_resource_config.protocol_desc":["uboe:device"]}')
+    monkeypatch.setenv("ASCEND_LOCAL_COMM_RES_PATH", "/etc/hixlep")
     service = lifecycle._create_local_service("Ascend950", a5_config)
-    with patch("subprocess.Popen") as spawn, pytest.raises(ValueError, match="Device UB"):
+    with patch("subprocess.Popen") as spawn, pytest.raises(ValueError, match="ASCEND_LOCAL_COMM_RES"):
         getattr(service, operation)()
     spawn.assert_not_called()
 
