@@ -265,9 +265,11 @@ Host RoCE 场景使用 `device_rdma`。协议由用户配置，启动脚本不�
 
   2. 修改 `env.json`。在 `motor_common_env`、`motor_engine_prefill_env`、`motor_engine_decode_env` 中写入：
 
-      ```text
-      ASCEND_GLOBAL_RESOURCE_CONFIG={"comm_resource_config.protocol_desc":["ub_rtp:device"]}
-      ASCEND_LOCAL_COMM_RES={"version":"1.3"}
+      ```json
+      {
+        "ASCEND_GLOBAL_RESOURCE_CONFIG": "{\"comm_resource_config.protocol_desc\":[\"ub_rtp:device\"]}",
+        "ASCEND_LOCAL_COMM_RES": "{\"version\":\"1.3\"}"
+      }
       ```
 
       >[!NOTE] 说明
@@ -289,18 +291,13 @@ Host RoCE 场景使用 `device_rdma`。协议由用户配置，启动脚本不�
 
   2. 修改 `env.json`。在 `motor_common_env`、`motor_engine_prefill_env`、`motor_engine_decode_env` 中写入：
 
-      ```text
-      ASCEND_GLOBAL_RESOURCE_CONFIG={"comm_resource_config.protocol_desc":["uboe:device"]}
-      ASCEND_LOCAL_COMM_RES={"version":"1.3"}
+      ```json
+      {
+        "ASCEND_GLOBAL_RESOURCE_CONFIG": "{\"comm_resource_config.protocol_desc\":[\"uboe:device\"]}",
+        "ASCEND_LOCAL_COMM_RES": "{\"version\":\"1.3\"}",
+        "MF_DEVICE_URMA_ENABLE_UBOE": "1"
+      }
       ```
 
       >[!NOTE] 说明
       > 该场景会自动开启推理引擎所在容器的 root 权限，并额外挂载 `/dev/ummu`、`/dev/uburma` 两条宿主机路径。
-
-  3. 修改 `examples/deployer/startup/roles/kv_store_backends/memcache/` 下的 `mmc-local-inprocess.conf` 和 `mmc-local-standalone.conf`，将两份文件中的协议项均改为：
-
-      ```ini
-      ock.mmc.local_service.protocol = device_uboe
-      ```
-
-      需使用支持 `device_uboe` 的 MemCache、MemFabric 配套版本。`protocol_desc` 不会修改此配置项。
