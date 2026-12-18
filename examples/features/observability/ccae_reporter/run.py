@@ -44,7 +44,6 @@ def resolve_identities(argv: list[str] | None = None) -> list[str]:
 
 
 def _has_north_config():
-    ConfigUtil.config = None
     return bool(ConfigUtil.get_config("north_config"))
 
 
