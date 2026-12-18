@@ -443,12 +443,16 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
 
     @staticmethod
     def _remote_matched_blocks(matched_raw: object) -> tuple[int, int]:
-        """Derive remote CPU/Disk blocks from local ends and global hits.
+        """Derive disjoint remote CPU/Disk blocks from local ends, local counts, and global hits.
 
         The conductor reports pool-global hits exclusive against NPU (CPU) and
-        max(NPU, global CPU) (Disk). Remote coverage starts after the local
-        coverage's farthest end, so a locally covered prefix is never counted
-        again as remote.
+        max(NPU, global CPU) (Disk), while ``cpu_blocks`` / ``disk_blocks`` may
+        include scattered locally owned blocks inside the global prefix (and
+        non-overlapping local contiguous Disk coverage below ``cpu_global_end``).
+        Bound remote counts by both the unreached tail beyond ``local_end`` and
+        the remaining global budget after subtracting locally owned blocks so no
+        local block is double-counted as remote and local Disk under remote CPU
+        does not erase remote Disk beyond ``cpu_global_end``.
         """
         if not isinstance(matched_raw, dict):
             return 0, 0
@@ -462,12 +466,52 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
         if npu_end is None or cpu_end is None or disk_end is None:
             return 0, 0
         npu_end = int(npu_end or 0)
-        local_end = max(npu_end, int(cpu_end or 0), int(disk_end or 0))
+        cpu_end_i = int(cpu_end or 0)
+        disk_end_i = int(disk_end or 0)
+        local_end = max(npu_end, cpu_end_i, disk_end_i)
+        cpu_blocks = int(matched_raw.get("cpu_blocks", 0) or 0)
+        disk_blocks = int(matched_raw.get("disk_blocks", 0) or 0)
         cpu_global_end = npu_end + cpu_global
         disk_global_end = max(npu_end, cpu_global_end) + disk_global
-        cpu_remote = max(0, cpu_global_end - local_end)
-        disk_remote = max(0, disk_global_end - max(local_end, cpu_global_end))
+        local_disk_below_cpu_global = min(
+            disk_blocks,
+            max(0, min(disk_end_i, cpu_global_end) - max(npu_end, cpu_end_i)),
+        )
+        cpu_remote = min(
+            max(0, cpu_global_end - local_end),
+            max(0, cpu_global - cpu_blocks),
+            max(0, cpu_global_end - (npu_end + cpu_blocks + local_disk_below_cpu_global)),
+        )
+        disk_remote = min(
+            max(0, disk_global_end - max(local_end, cpu_global_end)),
+            max(0, disk_global_end - (npu_end + cpu_blocks + disk_blocks + cpu_remote)),
+        )
         return cpu_remote, disk_remote
+
+    @staticmethod
+    def _has_non_scattered_dp_entry(dp_map: object) -> bool:
+        """Return True if ``dp_map`` has legacy rows or at least one contiguous local hit.
+
+        When ``global_hit=true`` is enabled for observability only (both remote
+        weights are 0), the conductor may still emit a DP row with all ``*_end``
+        equal to 0 solely for scattered cross-node blocks. Ignore such rows when
+        deciding whether affinity has local signal so scheduling still falls
+        back cleanly to ``load_balance``.
+        """
+        if not isinstance(dp_map, dict) or not dp_map:
+            return True
+        for raw in dp_map.values():
+            if not isinstance(raw, dict):
+                return True
+            if "npu_end" not in raw and "cpu_end" not in raw and "disk_end" not in raw:
+                return True
+            if (
+                int(raw.get("npu_end", 0) or 0) > 0
+                or int(raw.get("cpu_end", 0) or 0) > 0
+                or int(raw.get("disk_end", 0) or 0) > 0
+            ):
+                return True
+        return False
 
     @staticmethod
     def _matched_raw_for_endpoint(
@@ -555,10 +599,13 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
         """
         Score a DP match for affinity.
 
-        Prefer exclusive ``*_blocks`` × tier weights × ``block_size``. When
-        remote weights are enabled, add pool-global blocks beyond the local
-        coverage at their own weights. Fall back to conductor
-        ``matched_tokens`` (or a plain int) when blocks are unavailable.
+        Prefer exclusive ``*_blocks`` × tier weights × ``block_size``. When a
+        lower tier's remote weight is disabled (``<= 0``) and ``*_end`` fields
+        are present, clamp that tier back to strict local contiguous coverage so
+        scattered cross-node blocks sitting behind unreachable remote gaps are
+        never credited. When remote weights are enabled, add disjoint remote
+        blocks at their own weights. Fall back to conductor ``matched_tokens``
+        (or a plain int) when blocks are unavailable.
         """
         if isinstance(matched_raw, dict):
             npu = matched_raw.get("npu_blocks")
@@ -566,7 +613,21 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
             disk = matched_raw.get("disk_blocks")
             if npu is not None or cpu is not None or disk is not None:
                 if block_size > 0:
-                    effective = float(npu or 0) * w_npu + float(cpu or 0) * w_cpu + float(disk or 0) * w_disk
+                    npu_val = int(npu or 0)
+                    cpu_val = int(cpu or 0)
+                    disk_val = int(disk or 0)
+                    npu_end = matched_raw.get("npu_end")
+                    cpu_end = matched_raw.get("cpu_end")
+                    disk_end = matched_raw.get("disk_end")
+                    if npu_end is not None and cpu_end is not None and disk_end is not None:
+                        npu_e = int(npu_end or 0)
+                        cpu_e = int(cpu_end or 0)
+                        disk_e = int(disk_end or 0)
+                        if w_cpu_remote <= 0:
+                            cpu_val = min(cpu_val, max(0, cpu_e - npu_e))
+                        if w_disk_remote <= 0:
+                            disk_val = min(disk_val, max(0, disk_e - max(npu_e, cpu_e)))
+                    effective = float(npu_val) * w_npu + float(cpu_val) * w_cpu + float(disk_val) * w_disk
                     if w_cpu_remote > 0 or w_disk_remote > 0:
                         cpu_remote, disk_remote = KvCacheAffinityPolicy._remote_matched_blocks(matched_raw)
                         effective += float(cpu_remote) * w_cpu_remote + float(disk_remote) * w_disk_remote
@@ -578,12 +639,18 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
     def _tier_hit_tokens(
         matched_raw: object,
         block_size: int,
+        include_remote_cpu: bool = False,
+        include_remote_disk: bool = False,
     ) -> tuple[int, int, int] | None:
-        """Return HBM/CPU/Disk hit tokens for the scheduled log.
+        """Return cumulative HBM/CPU/Disk hit tokens for the scheduled log.
 
         Prefer absolute ``*_end`` coverage so a same-prefix CPU replica is visible
-        even when exclusive ``cpu_blocks`` is 0. Fall back to exclusive ``*_blocks``.
-        Scoring still uses exclusive blocks via ``_weighted_matched_tokens``.
+        even when exclusive ``cpu_blocks`` is 0, and anchor non-zero scattered
+        ``cpu_blocks`` / ``disk_blocks`` on top of upstream tier coverage end.
+        When shared-pool remote weights are active, reflect ``cpu_global_hit`` /
+        ``disk_global_hit`` beyond local coverage so operators do not misread
+        cross-node L2 hits as 0. Fall back to exclusive ``*_blocks``. Scoring
+        still uses exclusive blocks via ``_weighted_matched_tokens``.
         """
         if not isinstance(matched_raw, dict) or block_size <= 0:
             return None
@@ -591,10 +658,25 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
         cpu_end = matched_raw.get("cpu_end")
         disk_end = matched_raw.get("disk_end")
         if npu_end is not None or cpu_end is not None or disk_end is not None:
+            npu_cov = int(npu_end or 0)
+            cpu_blocks = int(matched_raw.get("cpu_blocks", 0) or 0)
+            disk_blocks = int(matched_raw.get("disk_blocks", 0) or 0)
+            cpu_cov = max(int(cpu_end or 0), npu_cov + cpu_blocks) if cpu_blocks > 0 else int(cpu_end or 0)
+            disk_cov = (
+                max(int(disk_end or 0), max(npu_cov, cpu_cov) + disk_blocks) if disk_blocks > 0 else int(disk_end or 0)
+            )
+            cpu_global = int(matched_raw.get("cpu_global_hit", 0) or 0)
+            if include_remote_cpu and cpu_global > 0:
+                cpu_cov = max(cpu_cov, npu_cov + cpu_global)
+            if include_remote_disk:
+                disk_global = int(matched_raw.get("disk_global_hit", 0) or 0)
+                if disk_global > 0:
+                    cpu_global_base = max(cpu_cov, npu_cov + max(0, cpu_global))
+                    disk_cov = max(disk_cov, max(npu_cov, cpu_global_base) + disk_global)
             return (
-                int(npu_end or 0) * block_size,
-                int(cpu_end or 0) * block_size,
-                int(disk_end or 0) * block_size,
+                npu_cov * block_size,
+                cpu_cov * block_size,
+                disk_cov * block_size,
             )
         npu = matched_raw.get("npu_blocks")
         cpu = matched_raw.get("cpu_blocks")
@@ -663,7 +745,8 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
                 instance_data = {"DP": {}}
                 instance_global = tenant_global
             else:
-                any_instance = True
+                if remote_enabled or KvCacheAffinityPolicy._has_non_scattered_dp_entry(instance_data.get("DP")):
+                    any_instance = True
                 instance_global = (
                     (
                         int(instance_data.get("cpu_global_hit", tenant_global[0]) or 0) if w_cpu_remote > 0 else 0,
@@ -720,7 +803,12 @@ class KvCacheAffinityPolicy(BaseSchedulingPolicy):
                     routed_dp_ranks[(instance.id, ep.id)] = folded_rank
                 prefill_cost = max(0.0, isl - overlap_credit * matched_tokens)
                 load_cost = ep.workload.calculate_workload_score()
-                tier_hit = KvCacheAffinityPolicy._tier_hit_tokens(matched_raw, block_size)
+                tier_hit = KvCacheAffinityPolicy._tier_hit_tokens(
+                    matched_raw,
+                    block_size,
+                    include_remote_cpu=w_cpu_remote > 0,
+                    include_remote_disk=w_disk_remote > 0,
+                )
                 candidates.append((load_cost, matched_tokens, prefill_cost, instance, ep, tier_hit, unweighted_tokens))
         KvCacheAffinityPolicy._set_routed_dp_ranks(req_info, routed_dp_ranks)
         return candidates, any_instance, routed_dp_ranks

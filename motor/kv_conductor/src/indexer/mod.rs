@@ -41,7 +41,7 @@ use crate::concurrent_tree::{ConcurrentRadixTree, PrefixMatch, WorkerLookup};
 use crate::error::KvConductorError;
 use crate::hashing::compute_block_hash_for_seq;
 use crate::identity::{CacheIdentity, IdentityConfig};
-use crate::lower_tier::{ContiguousHit, LowerTierContinuation, LowerTierIndexer};
+use crate::lower_tier::{ContiguousHit, GlobalWalkResult, LowerTierContinuation, LowerTierIndexer};
 use crate::metrics::QueryObservation;
 use crate::protocols::*;
 
@@ -88,6 +88,58 @@ struct MediumEnds {
     /// include blocks stored by other nodes of the same shared pool.
     cpu_global: u32,
     disk_global: u32,
+    /// When global coverage is enabled (`include_global = true`), exact count
+    /// of blocks owned locally by this DP inside the valid pool-global
+    /// continuous prefix (`[npu, cpu_global)` for CPU; non-overlapping local
+    /// contiguous Disk in `[npu, min(disk_end, disk_base))` plus locally owned
+    /// Disk blocks in `[disk_base, disk_global)` for Disk). `None` when
+    /// `include_global = false`.
+    cpu_local_in_global: Option<u32>,
+    disk_local_in_global: Option<u32>,
+}
+
+/// Tracks which walked chain won global coverage so local-in-global counts can
+/// be derived without re-walking `LowerTierIndexer`.
+enum GlobalChainSource {
+    /// Local contiguous prefix already covers `[0, end_pos)`.
+    LocalFull,
+    /// A single global walk (from root or an HBM/upstream breakpoint).
+    Walk(Arc<GlobalWalkResult>),
+    /// Local contiguous prefix `[0, local_end)` followed by a global tail walk.
+    LocalThenTail {
+        local_end: usize,
+        tail: Arc<GlobalWalkResult>,
+    },
+}
+
+impl GlobalChainSource {
+    /// Count blocks owned by `(instance_id, dp_rank)` in `[min_pos, max_pos)`.
+    fn count_in_range(
+        &self,
+        instance_id: &str,
+        dp_rank: DpRank,
+        min_pos: usize,
+        max_pos: usize,
+    ) -> usize {
+        if min_pos >= max_pos {
+            return 0;
+        }
+        match self {
+            Self::LocalFull => max_pos.saturating_sub(min_pos),
+            Self::Walk(walk) => walk.count_in_range(instance_id, dp_rank, min_pos, max_pos),
+            Self::LocalThenTail { local_end, tail } => {
+                let prefix_end = (*local_end).min(max_pos);
+                let prefix_local = prefix_end.saturating_sub(min_pos);
+                let tail_start = (*local_end).max(min_pos);
+                let tail_local = if tail_start < max_pos {
+                    tail.count_in_range(instance_id, dp_rank, tail_start, max_pos)
+                } else {
+                    0
+                };
+                prefix_local.saturating_add(tail_local)
+            }
+        }
+    }
 }
 
 /// Pool-root global coverage (blocks) shared by every DP.
@@ -428,18 +480,52 @@ impl IndexerEntry {
     ) -> PoolRootHits {
         let len = block_hashes.len();
         let mut cpu_walker = self.cpu_tiers.global_walker(block_hashes);
-        let cpu_root = cpu_walker.root();
+        let cpu_root_walk = cpu_walker.root();
+        let cpu_root = cpu_root_walk.hit;
         let mut disk_walker = self.disk_tiers.global_walker(block_hashes);
-        let mut disk_root = disk_walker.root();
+        let disk_root_walk = disk_walker.root();
+        let mut disk_root_win = Arc::clone(&disk_root_walk);
         if let Some((pos, hash)) = Self::hit_start(&cpu_root) {
-            if Self::should_walk_seed(&disk_root, pos, hash) {
-                disk_root = Self::farther_hit(disk_root, disk_walker.tail(pos, hash));
+            if Self::should_walk_seed(&disk_root_win.hit, pos, hash) {
+                let tail = disk_walker.tail(pos, hash);
+                if tail.hit.count > 0 && tail.hit.end_pos() >= disk_root_win.hit.end_pos() {
+                    disk_root_win = tail;
+                }
             }
         }
+        let disk_root = disk_root_win.hit;
         let pool_roots = PoolRootHits {
             cpu: cpu_root.end_pos() as u32,
             disk: disk_root.end_pos().saturating_sub(cpu_root.end_pos()) as u32,
         };
+
+        // Ensure every DP that owns at least one effective block along the
+        // winning root-accessible global CPU/Disk prefix has an entry in
+        // `medium_ends`, even when block 0 landed on another node (common under
+        // multi-node random placement). Skip shadowed Disk owners whose
+        // positions all fall below `cpu_root.end_pos()` so zero-local-hit DPs
+        // are never spuriously emitted into `QueryResponse`.
+        let missing_owners: Vec<(String, DpRank)> = {
+            let mut seen: FxHashSet<(&str, DpRank)> = medium_ends
+                .keys()
+                .map(|(iid, dp)| (iid.as_str(), *dp))
+                .collect();
+            let mut missing = Vec::new();
+            cpu_root_walk.for_each_owner_from(0, |iid, dp| {
+                if seen.insert((iid, dp)) {
+                    missing.push((iid.to_string(), dp));
+                }
+            });
+            disk_root_win.for_each_owner_from(cpu_root.end_pos(), |iid, dp| {
+                if seen.insert((iid, dp)) {
+                    missing.push((iid.to_string(), dp));
+                }
+            });
+            missing
+        };
+        for key in missing_owners {
+            medium_ends.insert(key, MediumEnds::default());
+        }
 
         let mut hbm_break_map: FxHashMap<(&str, DpRank), &TierBreakpoint> = FxHashMap::default();
         for b in hbm_breaks {
@@ -459,28 +545,43 @@ impl IndexerEntry {
             let hbm_break = hbm_break_map
                 .get(&(instance_id.as_str(), *dp_rank))
                 .copied();
+            let npu = ends.npu as usize;
 
             // CPU: local full coverage wins; otherwise resume globally from
             // the local end, and from the HBM breakpoint when it is farther.
-            let mut cpu_global = if ends.cpu as usize >= len {
-                Self::full_hit(len, ends.cpu_last)
+            let (mut cpu_global, mut cpu_source) = if ends.cpu as usize >= len {
+                (
+                    Self::full_hit(len, ends.cpu_last),
+                    GlobalChainSource::LocalFull,
+                )
             } else {
-                cpu_root
+                (
+                    cpu_root,
+                    GlobalChainSource::Walk(Arc::clone(&cpu_root_walk)),
+                )
             };
             if cpu_global.end_pos() < len {
                 if let Some(last) = ends.cpu_last {
                     let pos = ends.cpu as usize;
                     if Self::should_walk_seed(&cpu_global, pos, last) {
-                        cpu_global = Self::farther_hit(cpu_global, cpu_walker.tail(pos, last));
+                        let tail = cpu_walker.tail(pos, last);
+                        if tail.hit.count > 0 && tail.hit.end_pos() >= cpu_global.end_pos() {
+                            cpu_global = tail.hit;
+                            cpu_source = GlobalChainSource::LocalThenTail {
+                                local_end: pos,
+                                tail,
+                            };
+                        }
                     }
                 }
                 if cpu_global.end_pos() < len {
                     if let Some(b) = hbm_break {
                         if Self::should_walk_seed(&cpu_global, b.end_pos, b.last_seq) {
-                            cpu_global = Self::farther_hit(
-                                cpu_global,
-                                cpu_walker.tail(b.end_pos, b.last_seq),
-                            );
+                            let tail = cpu_walker.tail(b.end_pos, b.last_seq);
+                            if tail.hit.count > 0 && tail.hit.end_pos() >= cpu_global.end_pos() {
+                                cpu_global = tail.hit;
+                                cpu_source = GlobalChainSource::Walk(tail);
+                            }
                         }
                     }
                 }
@@ -489,33 +590,91 @@ impl IndexerEntry {
             // change or a missed seed must not report less than the local end.
             if (ends.cpu as usize) > cpu_global.end_pos() {
                 cpu_global = Self::prefix_hit(ends.cpu as usize, ends.cpu_last);
+                cpu_source = GlobalChainSource::LocalFull;
             }
-            ends.cpu_global = cpu_global.end_pos() as u32;
+            let cpu_end_pos = cpu_global.end_pos();
+            ends.cpu_global = cpu_end_pos as u32;
+
+            let raw_cpu_local = cpu_source.count_in_range(instance_id, *dp_rank, npu, cpu_end_pos);
+            let cpu_global_hit = cpu_end_pos.saturating_sub(npu);
+            let cpu_local = raw_cpu_local
+                .max((ends.cpu as usize).saturating_sub(npu))
+                .min(cpu_global_hit);
+            ends.cpu_local_in_global = Some(cpu_local as u32);
 
             // Disk: local/root full coverage wins; otherwise resume from the
             // farthest of HBM, global CPU, and local Disk.
-            let mut disk_global = if cpu_global.end_pos() >= len
-                || disk_root.end_pos() >= len
-                || ends.disk as usize >= len
-            {
-                Self::full_hit(len, ends.disk_last.or(disk_root.last_matched_hash))
+            let disk_base = npu.max(cpu_end_pos);
+            let (mut disk_global, mut disk_source) = if cpu_end_pos >= len {
+                (
+                    Self::full_hit(len, ends.disk_last.or(disk_root.last_matched_hash)),
+                    GlobalChainSource::Walk(Arc::clone(&disk_root_win)),
+                )
+            } else if ends.disk as usize >= len {
+                (
+                    Self::full_hit(len, ends.disk_last),
+                    GlobalChainSource::LocalFull,
+                )
+            } else if disk_root.end_pos() >= len {
+                (
+                    Self::full_hit(len, disk_root.last_matched_hash),
+                    GlobalChainSource::Walk(Arc::clone(&disk_root_win)),
+                )
             } else {
-                disk_root
+                (
+                    disk_root,
+                    GlobalChainSource::Walk(Arc::clone(&disk_root_win)),
+                )
             };
             if disk_global.end_pos() < len {
                 if let Some((pos, hash)) =
                     Self::disk_global_start(hbm_break, &cpu_global, ends.disk, ends.disk_last)
                 {
                     if Self::should_walk_seed(&disk_global, pos, hash) {
-                        disk_global = Self::farther_hit(disk_global, disk_walker.tail(pos, hash));
+                        let tail = disk_walker.tail(pos, hash);
+                        if tail.hit.count > 0 && tail.hit.end_pos() >= disk_global.end_pos() {
+                            disk_global = tail.hit;
+                            let seeded_from_local_disk = pos == ends.disk as usize
+                                && ends.disk_last == Some(hash)
+                                && pos > disk_base;
+                            disk_source = if seeded_from_local_disk {
+                                GlobalChainSource::LocalThenTail {
+                                    local_end: pos,
+                                    tail,
+                                }
+                            } else {
+                                GlobalChainSource::Walk(tail)
+                            };
+                        }
                     }
                 }
             }
             // Same floor as CPU: local Disk coverage is always reachable.
             if (ends.disk as usize) > disk_global.end_pos() {
                 disk_global = Self::prefix_hit(ends.disk as usize, ends.disk_last);
+                disk_source = GlobalChainSource::LocalFull;
             }
-            ends.disk_global = disk_global.end_pos() as u32;
+            let disk_end_pos = disk_global.end_pos();
+            ends.disk_global = disk_end_pos as u32;
+
+            let raw_disk_local =
+                disk_source.count_in_range(instance_id, *dp_rank, disk_base, disk_end_pos);
+            let disk_global_hit = disk_end_pos.saturating_sub(disk_base);
+            // Local contiguous Disk coverage sitting below `disk_base` (under
+            // remote global CPU, in `[npu, min(ends.disk, disk_base))`) remains
+            // locally reachable on this node for any block not already covered
+            // by local CPU within that exact sub-range.
+            let local_disk_cap = (ends.disk as usize).min(disk_base);
+            let cpu_in_local_disk = cpu_source
+                .count_in_range(instance_id, *dp_rank, npu, local_disk_cap)
+                .max((ends.cpu as usize).min(local_disk_cap).saturating_sub(npu))
+                .min(local_disk_cap.saturating_sub(npu));
+            let local_disk_under_cpu = local_disk_cap
+                .saturating_sub(npu)
+                .saturating_sub(cpu_in_local_disk);
+            let disk_local =
+                local_disk_under_cpu.saturating_add(raw_disk_local.min(disk_global_hit));
+            ends.disk_local_in_global = Some(disk_local as u32);
         }
 
         pool_roots
@@ -540,23 +699,12 @@ impl IndexerEntry {
     /// Walk a seed when it is beyond the baseline, or when it ends at the same
     /// position but from a different chain hash. Equal-position chains are
     /// possible in legacy identity mode (token-only local hashes vs engine
-    /// sequence hashes with extra keys); `farther_hit` still rejects a walk
-    /// that matches nothing.
+    /// sequence hashes with extra keys); callers still reject a zero-count walk.
     fn should_walk_seed(baseline: &ContiguousHit, pos: usize, hash: SequenceBlockHash) -> bool {
         match pos.cmp(&baseline.end_pos()) {
             std::cmp::Ordering::Greater => true,
             std::cmp::Ordering::Less => false,
             std::cmp::Ordering::Equal => baseline.last_matched_hash != Some(hash),
-        }
-    }
-
-    /// Keep `tail` only when it actually matched past `baseline`; a zero-count
-    /// tail's `end_pos` is just its uncovered start point.
-    fn farther_hit(baseline: ContiguousHit, tail: ContiguousHit) -> ContiguousHit {
-        if tail.count > 0 && tail.end_pos() >= baseline.end_pos() {
-            tail
-        } else {
-            baseline
         }
     }
 
@@ -1593,7 +1741,7 @@ impl Indexer {
         tenant_id: &str,
         block_size: u32,
     ) -> Result<QueryResponse, KvConductorError> {
-        if overlap.is_empty() {
+        if overlap.is_empty() && medium_ends.is_empty() {
             return Err(KvConductorError::NoWorkers {
                 model_name: model_name.to_string(),
                 tenant_id: tenant_id.to_string(),
@@ -1604,8 +1752,12 @@ impl Indexer {
 
         for ((instance_id, dp_rank), ends) in medium_ends {
             let npu = ends.npu;
-            let cpu = ends.cpu.saturating_sub(ends.npu);
-            let disk = ends.disk.saturating_sub(ends.npu.max(ends.cpu));
+            let cpu = ends
+                .cpu_local_in_global
+                .unwrap_or_else(|| ends.cpu.saturating_sub(ends.npu));
+            let disk = ends
+                .disk_local_in_global
+                .unwrap_or_else(|| ends.disk.saturating_sub(ends.npu.max(ends.cpu)));
             let covered = npu.saturating_add(cpu).saturating_add(disk);
             let cpu_global_hit = ends.cpu_global.saturating_sub(ends.npu);
             let disk_global_hit = ends

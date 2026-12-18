@@ -279,19 +279,30 @@ pub struct QueryByHashRequest {
 /// Per-DP matched block counts across storage media.
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct DpBlocks {
-    /// Unweighted coverage for this DP, in tokens:
+    /// Unweighted locally-owned coverage for this DP, in tokens:
     /// `(npu_blocks + cpu_blocks + disk_blocks) × block_size`.
     ///
-    /// Per-medium `*_blocks` are exclusive contributions after partitioning
-    /// absolute coverage ends with priority NPU > CPU > Disk (replicas of the
-    /// same prefix are attributed to the highest tier only). Coordinator
-    /// applies tier affinity weights when scoring.
+    /// When `include_global` is false, per-medium `*_blocks` partition local
+    /// continuous coverage ends with priority NPU > CPU > Disk (`matched_tokens
+    /// = max(npu_end, cpu_end, disk_end) × block_size`). When `include_global`
+    /// is true, `cpu_blocks` and `disk_blocks` sum locally-owned blocks within
+    /// the valid pool-global continuous prefix (still exclusive with priority
+    /// NPU > CPU > Disk). Coordinator applies tier affinity weights when scoring.
     pub matched_tokens: u32,
     /// Exclusive HBM (NPU) matched block count.
     pub npu_blocks: u32,
-    /// Exclusive CPU matched block count (beyond NPU coverage).
+    /// Exclusive CPU matched block count (beyond NPU coverage). When
+    /// `include_global` is false this is the local contiguous contribution
+    /// (`max(0, cpu_end - npu_end)`); when `include_global` is true it counts
+    /// all locally owned CPU blocks within the valid pool-global continuous
+    /// prefix `[npu_end, cpu_global_end)`.
     pub cpu_blocks: u32,
-    /// Exclusive Disk matched block count (beyond max(NPU, CPU) coverage).
+    /// Exclusive Disk matched block count. When `include_global` is false this
+    /// is the local contiguous contribution (`max(0, disk_end - max(npu_end,
+    /// cpu_end))`); when `include_global` is true it sums non-overlapping local
+    /// contiguous Disk blocks below `disk_base = max(npu_end, cpu_global_end)`
+    /// (excluding positions covered by local CPU in that sub-range) plus locally
+    /// owned Disk blocks within `[disk_base, disk_global_end)`.
     pub disk_blocks: u32,
     /// Absolute HBM coverage end (blocks), before exclusive partition.
     pub npu_end: u32,
@@ -310,7 +321,10 @@ pub struct DpBlocks {
 /// Per-instance match data returned in query response.
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct InstanceMatchData {
-    /// Longest continuous prefix match across all DP ranks, in tokens.
+    /// Maximum `dp.matched_tokens` across all reported DP ranks, in tokens
+    /// (longest local continuous prefix when `include_global` is false; largest
+    /// locally-owned block total within the valid pool-global prefix when
+    /// `include_global` is true).
     pub longest_matched: u32,
     /// Pool-root exclusive CPU hit blocks (no DP-local context). The
     /// Coordinator uses this as the global fallback for DP ranks absent from
