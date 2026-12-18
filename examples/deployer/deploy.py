@@ -249,9 +249,7 @@ def generate_yaml_ccae_reporter_if_enabled(paths, user_config):
     """The Reporter workload exists only when north_config.name selects it."""
     if not ccae_reporter_enabled(user_config):
         return
-    generate_yaml_ccae_reporter(
-        paths["ccae_reporter_input_yaml"], paths["ccae_reporter_output_yaml"], user_config
-    )
+    generate_yaml_ccae_reporter(paths["ccae_reporter_input_yaml"], paths["ccae_reporter_output_yaml"], user_config)
 
 
 def deploy_services_multi_yaml(paths, user_config, dry_run=False, log_root=None):

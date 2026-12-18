@@ -90,9 +90,7 @@ def _service_ports(user_config: dict) -> tuple[int, int, int]:
     """Controller API / Controller observability / Coordinator observability ports."""
     return (
         _api_port(user_config, C.MOTOR_CONTROLLER_CONFIG, "controller_api_port", C.DEFAULT_CONTROLLER_API_PORT),
-        _api_port(
-            user_config, C.MOTOR_CONTROLLER_CONFIG, "observability_api_port", C.DEFAULT_CONTROLLER_OBS_PORT
-        ),
+        _api_port(user_config, C.MOTOR_CONTROLLER_CONFIG, "observability_api_port", C.DEFAULT_CONTROLLER_OBS_PORT),
         _api_port(user_config, C.MOTOR_COORDINATOR_CONFIG, "coordinator_obs_port", C.DEFAULT_COORDINATOR_OBS_PORT),
     )
 

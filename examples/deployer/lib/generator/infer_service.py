@@ -460,12 +460,7 @@ def _configure_ccae_reporter_role(infer_doc, user_config):
         target = get_infer_role(infer_doc, role_name)
         if not target:
             return None
-        labels = (
-            target.get(C.SPEC, {})
-            .get(C.TEMPLATE, {})
-            .get(C.METADATA, {})
-            .get("labels", {})
-        )
+        labels = target.get(C.SPEC, {}).get(C.TEMPLATE, {}).get(C.METADATA, {}).get("labels", {})
         return labels.get(C.APP)
 
     controller_label = _role_app_label(C.CONTROLLER)
