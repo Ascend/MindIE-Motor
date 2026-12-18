@@ -1,7 +1,7 @@
 # user_config.json配置文件全量参数说明
 
 本文档详细说明user_config.json配置文件中Controller、Coordinator等组件的全量可配置项，其结构与`examples/features/config_sample.json`结构一一对应。
-部署时，系统会将user_config.json中对应模块合并至组件运行时配置，未配置的字段采用代码默认值，显式用户配置覆盖默认值。只有[热更新白名单](update_config_whitelist.md)中的配置支持运行时更新；静态候选地址、目标端口和 ETCD 连接配置修改后需重启对应进程。配置文件位于`model_configs/`目录下（如：`model_configs/vllm/user_config.json`），请根据实际使用的引擎类型和模型选择对应配置。
+部署时，系统会将user_config.json中对应模块合并至组件运行时配置，未配置的字段采用代码默认值，显式用户配置覆盖默认值。只有[配置参数热更新说明](update_config_whitelist.md)中的配置支持运行时更新；静态候选地址、目标端口和 ETCD 连接配置修改后需重启对应进程。配置文件位于`model_configs/`目录下（如：`model_configs/vllm/user_config.json`），请根据实际使用的引擎类型和模型选择对应配置。
 
 ## motor_deploy_config
 
@@ -68,7 +68,7 @@ motor_deploy_config字段包含部署与资源配置，供部署工具和相关�
 | 配置项 | 类型 | 说明 |
 |--------|------|------|
 | name | string | RoleBasedGroup名称，用作Pod名前缀、RBG原生Headless Service前缀和`rbg.workloads.x-k8s.io/group-name`标签值。未配置时使用`logical_service_name`；两者均未配置时最终使用`vllm`。必须是长度不超过63个字符的DNS label。|
-| logical_service_name | string | 业务Service名称中缀，默认值为`vllm`；必须是长度不超过63的DNS label。|
+| logical_service_name | string | 业务Service名称中缀，默认值为`vllm`；必须是长度不超过63个字符的DNS label。|
 | gang_scheduling | bool | 是否启用组级Gang Scheduling，首次部署默认值为`true`。启用时必须使用Volcano；所有启用Role须使用相同scheduler和每实例硬件调度策略，且不能配置Role依赖。|
 | scheduler_name | string | 写入Pod模板的`schedulerName`，首次部署默认值为`volcano`。启用Gang Scheduling时必须为`volcano`；关闭Gang Scheduling且未使用昇腾硬件调度注解时可配置为`default-scheduler`。|
 | restart_policy_by_role | object | 按引擎Role配置Pod重启后的实例处理策略，键使用完整Role名称（如`prefill`、`decode`），值支持`None`和`RecreateRoleInstanceOnPodRestart`。通常默认为后者；满足DP降级条件的Decode/Union默认且只能使用`None`。|
@@ -213,9 +213,13 @@ ETCD 服务端须与客户端的协议和认证配置匹配。服务端接入要
 |--------|------|------|
 | template_spec | object | 可选；角色工作负载的覆盖片段。`multi_deployment` 模式下与 Deployment 结构相同，从顶层字段（`metadata`、`spec` 等）开始；`infer_service_set` 模式下与 InferServiceSet 角色对象结构相同，从角色顶层字段（`spec`、`services` 等）开始。字段无需全部定义，合并规则：字典字段递归合并覆盖模板值；元素全为对象的列表（如 `containers`、`tolerations`）按索引递归合并，覆盖元素中未提到的字段保留模板值，覆盖列表更长时多余元素追加；其余类型（标量列表、混合列表、空列表等）整体替换；未定义的字段保持模板原值。兼容 `templateSpec` 写法，两者同时存在时以 `template_spec` 为准。 |
 
-字段生效优先级从高到低为：1）零散定义的组件字段（如 `image_name`、`additional_labels` 等）；2）`template_spec`；3）默认模板。即部署器生成的镜像、环境变量、调度约束等字段始终以零散字段为准，`template_spec` 不会覆盖它们。
+字段生效优先级从高到低为：
 
->[!NOTE]说明
+1. 零散定义的组件字段（如 `image_name`、`additional_labels` 等）；
+2. `template_spec`；
+3. 默认模板，即部署器生成的镜像、环境变量、调度约束等字段始终以零散字段为准，`template_spec` 不会覆盖它们。
+
+>[!NOTE] 说明
 >
 >`multi_deployment` 模式下 `template_spec` 仅作用于角色的工作负载（Deployment）文档，不修改模板中已有的 Service、RBAC 等其他资源；`infer_service_set` 模式下作用于 InferServiceSet 中的对应角色对象，不要覆盖角色的 `name`。`single_container` 部署模式下暂不支持该字段。
 
@@ -656,7 +660,7 @@ motor_coordinator_config字段配置样例如下所示：
 | enable | bool | 是否启用与数据混淆权重配套的 token 混淆。默认值：`false`。要求 `render_config.enable=true` 且 `render_config.enable_token_only_decode=true`。开启后支持流式和非流式 vLLM Render token-only 请求，任何混淆或 Render 失败都会拒绝请求，不回退原生 OpenAI 推理。 |
 | model_path | string | 可选，显式指定被服务的权重目录（用于从其中读取 `vocab_size`）。默认值为空，此时使用 `motor_engine_{prefill,decode,encode,union}_config.engine_config.model`（多模型共存时必须显式指定）。 |
 | vocab_size | int | 混淆词表大小。**默认值：`0`（未配置）**，未配置时从权重目录 `config.json` 读取（多模态模型取 `text_config.vocab_size`，纯文本模型取顶层 `vocab_size`），显式配置始终优先。必须与权重混淆参数一致（Qwen3-32B / Qwen3-VL 为 `151936`）。 |
-| token_white_list | list[int] | 不参与置换的 token ID（特殊 token 等）。默认值为空，启用 token 混淆时必须显式配置，且必须与权重混淆参数一致；Qwen3-32B / Qwen3-VL 验证权重使用的 37 个白名单 token 见 [数据混淆推理（PMCC）](../features/maintenance_testing_security/data_obfuscation.md#使用样例)。该参数**无法从模型目录推导**，只能由权重混淆方提供。 |
+| token_white_list | list[int] | 不参与置换的 token ID（特殊 token 等）。默认值为空，启用 token 混淆时必须显式配置，且必须与权重混淆参数一致；Qwen3-32B / Qwen3-VL 验证权重使用的 37 个允许列表内的 token 见 [数据混淆推理（PMCC）](../features/maintenance_testing_security/data_obfuscation.md#使用样例)。该参数**无法从模型目录推导**，只能由权重混淆方提供。 |
 | seed_content | string | 数据混淆因子。默认值为空；启用 token 混淆时必须显式配置。该值可还原词表置换，必须与混淆权重同权限保管，通过受控配置注入，禁止提交到代码仓库或写入日志。 |
 | **token_obfuscation_config.image_config字段** |-|-|
 | enable | bool | 是否对 Render 返回的多模态图像张量做数据混淆（与数据混淆权重的视觉部分配套）。默认值：`false`。开启后 Coordinator 对 `features.kwargs_data` 中每个模态的张量载荷调用 SDK 的 `image_render_obf`，再把混淆后的载荷转发给引擎；Render 未启用或 SDK 抛错时请求失败（fail closed），不会把明文张量送进引擎。混淆结果的正确性（置换内容与载荷格式）由 SDK 保证，Coordinator 不做解析与结构校验。**要求 `render_config.enable=true` 且 `render_config.enable_token_only_decode=true`**，与 `token_obfuscation_config.enable` 相互独立，共用同一个 `seed_content`。 |
@@ -740,7 +744,7 @@ motor_coordinator_config字段配置样例如下所示：
 | max_inflight | int | 每个 Inference Worker 同时处理的计数转发上限，须为正整数。默认值：`32`。达到上限时返回 HTTP 429。 |
 | **inference_workers_config字段** |-|-|
 | num_workers | int | Coordinator中业务面Worker个数，默认值：4。 |
-| worker_metaserver_base_port | int | vLLM layerwise/trigger PD 时每个 Inference Worker 的 metaserver 起始端口。默认值：`12000`。Worker `i` 监听 `base+i`，仅暴露 `POST /v1/metaserver`。设为 `0` 关闭。须保证 `base+num_workers-1 <= 65535`。同一集群不可混部 handoff 与 trigger。监听地址优先 `POD_IP`，否则用 `coordinator_api_host`（不绑 loopback）。`coordinator_api_host=0.0.0.0`/`::` 仍可启动；走 Trigger 时须有 `POD_IP` 或可达的 `coordinator_api_host`，否则该请求返回 503。端口占用或 metaserver 启动失败时推理口继续服务，该 Worker 的 Trigger 请求返回 503。 |
+| worker_metaserver_base_port | int | vLLM layerwise/trigger PD 时每个 Inference Worker 的 metaserver 起始端口。默认值：`12000`。Worker `i` 监听 `base+i`，仅暴露 `POST /v1/metaserver`。设为 `0` 关闭。须保证 `base+num_workers-1 <= 65535`。同一集群不可混部 handoff 与 trigger。监听地址优先 `POD_IP`，否则用 `coordinator_api_host`（不绑 loopback）。`coordinator_api_host=0.0.0.0`/`::` 仍可启动；走 trigger 时须有 `POD_IP` 或可达的 `coordinator_api_host`，否则该请求返回 503。端口占用或 metaserver 启动失败时推理口继续服务，该 Worker 的 trigger 请求返回 503。 |
 | normalize_http_errors | bool | 是否统一推理接口的 HTTP 错误格式，格式见[HTTP 错误响应](../api/README.md#http-错误响应)。默认值：`true`。修改后须重启 Coordinator。 |
 | **count_tokens_config字段** |-|-|
 | timeout_seconds | float | Anthropic Count Tokens 从读取请求体到完成转发的总时限（秒），须为有限正数。默认值：`30.0`。 |
@@ -812,7 +816,7 @@ motor_coordinator_config字段配置样例如下所示：
 | local_parent_sampled |float|本地父采样率（当父Span被采样时），当前Span的父Span来自同一个服务实例内（本地调用），且父Span已经被采样时，当前Span的采样概率。默认值：1.0，表示当前调用100%被记录。|
 | local_parent_not_sampled |float|本地父采样率（当父Span未被采样时），当前Span的父Span来自同一个服务实例内（本地调用），但父Span未被采样时，当前Span的采样概率。默认值：1.0，表示当前调用100%被记录。可配置为0，表示当前调用完全不记录。|
 | **scheduler_config.kv_conductor_config字段** |-|完整 `user_config.json` 推荐配置在顶层 `kv_conductor_config`，Coordinator 加载时合并至本节所列的运行时路径；deployer 启用服务仍要求顶层显式配置 `http_server_port`。旧 `prefill_kv_event_config` 仅保留部分字段兼容，见[自动推导与兼容](#kv_conductor_config-自动推导与兼容)。|
-| conductor_service |string|conductor服务IP或域名，默认为空。|
+| conductor_service |string|Conductor服务IP或域名，默认为空。|
 | http_server_port |int|KV Conductor的HTTP服务端口，默认值：13333，取值范围：[1024,65535]。|
 | query_encoding |string|Conductor `/query` 请求编码，默认 `msgpack`，合法值为 `msgpack` / `json`。响应按服务器 Content-Type 解码，请求不自动降级。先升级 Conductor 再升级 Coordinator；新 Coordinator 对接仅支持 JSON 的旧 conductor 时显式设为 `json`。不要写在旧 `prefill_kv_event_config` 下，该字段不在旧配置迁移列表中。|
 | global_hit |bool|是否在 `/query` 中计算共享池全局命中（`cpu_global_hit` / `disk_global_hit`）并在有效全局前缀内统计本节点真实持有的 `cpu_blocks` / `disk_blocks`。默认 `false`（跳过全局走查，全局字段为 0，无额外开销）；MemCache/Mooncake 共享池跨节点调度或多机 `random` 打散池需显式设为 `true`（并配合正数 `w_cpu_remote` / `w_disk_remote`）。若 `global_hit=false` 与任一正数远端权重同时出现，配置校验会报错；若 `global_hit=true` 而某介质远端权重为 `0`，该介质评分仍自动收敛回严格本地连续块数。旧版 Conductor 不认识该查询字段，仍按自身行为处理。|
@@ -876,7 +880,7 @@ Coordinator `from_json` 会迁移并打印 deprecated warning；建议改为列�
 
 ## motor_engine_union_config
 
-motor_engine_union_config字段用于**PD混部场景**，配置同一类 union 原生引擎实例。其结构与motor_engine_prefill_config/motor_engine_decode_config类似，但不区分P/D两套引擎配置，也无需配置 kv_transfer_config的producer/consumer角色，其配置样例如下所示。
+motor_engine_union_config字段用于**PD混部场景**，配置同一类 Union 原生引擎实例。其结构与motor_engine_prefill_config/motor_engine_decode_config类似，但不区分P/D两套引擎配置，也无需配置 kv_transfer_config的producer/consumer角色，其配置样例如下所示。
 
 ```json
 "motor_engine_union_config": {
@@ -982,7 +986,7 @@ motor_engine_union_config字段用于**PD混部场景**，配置同一类 union 
 | fault_tolerance_config.enable_fault_tolerance |bool|是否显式开启引擎软件故障轮询，默认值：false。<br>引擎 user config 检测到 FT 开关时自动开启，无需显式配置。|
 | fault_tolerance_config.poll_interval_sec |float|轮询引擎 FT 状态的时间间隔，单位：秒，默认值：1.0。|
 | fault_tolerance_config.poll_timeout_sec |float|单次轮询的 HTTP 超时，单位：秒，默认值：5.0。|
-| fault_tolerance_config.max_poll_failures |int|连续轮询失败阈值，达到后按 dead 上报，默认值：3。|
+| fault_tolerance_config.max_poll_failures |int|连续轮询失败阈值，达到后按 DEAD 上报，默认值：3。|
 | snapshot_config.enable_snapshot |bool|是否使能容器快照功能总开关，默认值：false。<br>开启后，用户可对实例容器制作快照镜像，并支持由快照恢复的实例向控制面注册。|
 | snapshot_config.snapshot_metadata_path |string|容器快照元数据文件路径，包含容器快照制作与恢复过程中依赖的元数据，默认值为空。|
 | vllm_startup_acceleration_config.enable_startup_plan |bool|是否启用 vLLM StartPlan，默认值：false。命中已有 StartPlan 时由 vLLM 跳过 memory profiling。|
@@ -1015,19 +1019,9 @@ motor_engine_union_config字段用于**PD混部场景**，配置同一类 union 
 
 motor_engine_prefill_config和motor_engine_decode_config字段用于**PD分离部署场景**，这两个字段分别配置Prefill与Decode引擎。两者结构相同，均需指定engine_type与engine_config；`health_check_config` 用于配置原生 `/health` 超时与模型加载启动窗口，配置示例如下所示。
 
-DP 域缩容不在 P/D 配置中增加 Motor 特性开关。若希望某一侧实例具备缩容能力，只需在该侧
-`engine_config` 中开启 vLLM 原生 FT，并配置 external-lb、MC2 Mask、EP/EPLB 等实际所需能力；
-Prefill 和 Decode 分别生成能力快照、独立通过 FtGate，不要求两侧同时开启。P/D 顶层的
-`fault_tolerance_config.enable_fault_tolerance` 只是 NodeManager 引擎状态轮询开关，检测到
-`engine_config.enable_fault_tolerance=true` 时会自动开启，无需用户重复配置。
+DP 域缩容不在 P/D 配置中增加 Motor 特性开关。若希望某一侧实例具备缩容能力，只需在该侧 `engine_config` 中开启 vLLM 原生 FT，并配置 external-lb、MC2 Mask、EP/EPLB 等实际所需能力；Prefill 和 Decode 分别生成能力快照、独立通过 FtGate，不要求两侧同时开启。P/D 顶层的 `fault_tolerance_config.enable_fault_tolerance` 只是 NodeManager 引擎状态轮询开关，检测到 `engine_config.enable_fault_tolerance=true` 时会自动开启，无需用户重复配置。
 
-Token 重推由 Motor 的首轮恢复命令控制：在
-`motor_engine_prefill_config.engine_config` 和
-`motor_engine_decode_config.engine_config` 中开启
-`enable_fault_tolerance`，并配置 `cpu_distributed_timeout_seconds` 与
-`additional-config.npu_op_timeout_seconds`；首轮 `retry` 省略 `abort`，引擎保留并重算在途请求。
-引擎 `fault_tolerance_config.engine_recovery_timeout_sec` 由 Motor 按快恢预算自动注入，无需手工配置；
-当前配套引擎不支持 `request_failure_policy`，请勿配置。完整示例见[引擎快恢用户指南](../features/fault_tolerance/fast_recovery.md)。
+Token 重推由 Motor 的首轮恢复命令控制：在 `motor_engine_prefill_config.engine_config` 和 `motor_engine_decode_config.engine_config` 中开启 `enable_fault_tolerance`，并配置 `cpu_distributed_timeout_seconds` 与 `additional-config.npu_op_timeout_seconds`；首轮 `retry` 省略 `abort`，引擎保留并重算在途请求。引擎 `fault_tolerance_config.engine_recovery_timeout_sec` 由 Motor 按快恢预算自动注入，无需手工配置；当前配套引擎不支持 `request_failure_policy`，请勿配置。完整示例见[引擎快恢用户指南](../features/fault_tolerance/fast_recovery.md)。
 
 ```json
 "motor_engine_prefill_config": {
@@ -1223,7 +1217,7 @@ Token 重推由 Motor 的首轮恢复命令控制：在
 | fault_tolerance_config.enable_fault_tolerance |bool|是否显式开启引擎软件故障轮询，默认值：false。<br>引擎 user config 检测到 FT 开关时自动开启，无需显式配置。|
 | fault_tolerance_config.poll_interval_sec |float|轮询引擎 FT 状态的时间间隔，单位：秒，默认值：1.0。|
 | fault_tolerance_config.poll_timeout_sec |float|单次轮询的 HTTP 超时，单位：秒，默认值：5.0。|
-| fault_tolerance_config.max_poll_failures |int|连续轮询失败阈值，达到后按 dead 上报，默认值：3。|
+| fault_tolerance_config.max_poll_failures |int|连续轮询失败阈值，达到后按 DEAD 上报，默认值：3。|
 | snapshot_config.enable_snapshot |bool|是否使能容器快照功能总开关，默认值：false。<br>开启后，用户可对实例容器制作快照镜像，并支持由快照恢复的实例向控制面注册。|
 | snapshot_config.snapshot_metadata_path |string|容器快照元数据文件路径，包含容器快照制作与恢复过程中依赖的元数据，默认值为空。|
 | vllm_startup_acceleration_config.enable_startup_plan |bool|是否启用 vLLM StartPlan，默认值：false。命中已有 StartPlan 时由 vLLM 跳过 memory profiling。|
@@ -1261,13 +1255,13 @@ PD模式下P与D**各自独立配置**"health_check_config"，未配置时使用
 - `enable_startup_plan=true`：启用 vLLM StartPlan。Profile 命中并通过安全检查后跳过 memory profiling。
 - `enable_startup_plan=false`：不生成或加载 StartPlan。
 - `enable_startup_plan=true` 需要配套的 vLLM/vLLM-Ascend 版本已经接入 StartPlan；Motor 不修改运行时源码。
-- `enable_graph_reuse=true`：启用 vLLM-Ascend 后端完整图复用，并以该配置为准设置。`enable_npugraph_ex=true`、`enforce_eager=false` 和角色对应的 `cudagraph_mode`。
+- `enable_graph_reuse=true`：启用 vLLM-Ascend 后端完整图复用，并以该配置为准设置 `enable_npugraph_ex=true`、`enforce_eager=false` 和角色对应的 `cudagraph_mode`。
 - `enable_graph_reuse=false`：关闭 vLLM-Ascend 后端完整图复用，不强制关闭普通图捕获或 AOT 缓存。
 - `cache_root`：vLLM 缓存根目录，用于保存 StartPlan、AOT 和后端编译图缓存。PD 分离场景建议为 Prefill、Decode 配置各自可持久化且对 vLLM 进程可读写的目录。
 
 ### dispatch_profile
 
-当 `engine_config.kv_transfer_config.kv_connector` 不在内置识别白名单内时，可在 `motor_engine_prefill_config` / `motor_engine_decode_config` 顶层显式声明 P/D 协同语义。NodeManager 根据该字段推导兼容元数据，并在构造原生 vLLM 启动命令时校验其语义。
+当 `engine_config.kv_transfer_config.kv_connector` 不在内置识别的允许列表内时，可在 `motor_engine_prefill_config` / `motor_engine_decode_config` 顶层显式声明 P/D 协同语义。NodeManager 根据该字段推导兼容元数据，并在构造原生 vLLM 启动命令时校验其语义。
 
 | 配置项 | 类型 | 说明 |
 |--------|------|------|
@@ -1325,11 +1319,11 @@ PD混部场景下，union 原生引擎的环境变量配置在 `env.json` 的 `m
 
 ### kv_conductor_config 自动推导与兼容
 
-Coordinator 的运行时入口为 `motor_coordinator_config.scheduler_config.kv_conductor_config`。完整部署配置推荐在 `user_config.json` 顶层配置 `kv_conductor_config`，由加载器合并。Deployer 只读取顶层配置决定 conductor 服务是否启用及服务端口，嵌套配置不能代替它。
+Coordinator 的运行时入口为 `motor_coordinator_config.scheduler_config.kv_conductor_config`。完整部署配置推荐在 `user_config.json` 顶层配置 `kv_conductor_config`，由加载器合并。Deployer 只读取顶层配置决定 Conductor 服务是否启用及服务端口，嵌套配置不能代替它。
 
 同一字段建议只写一处。当前合并按嵌套配置 → 顶层配置 → 旧字段 → 引擎推导的顺序补齐；已有非空、非零值保留，空值或 0 会被后续来源补齐，不应依靠跨层重复配置表达覆盖关系。旧 `prefill_kv_event_config` 迁移仅覆盖 `conductor_service`、`http_server_port`、`engine_type`、`model_path`、`block_size`、`endpoint`、`replay_endpoint` 和 `re_register_interval_sec`，不包含 `query_encoding` 及介质端口等新增字段。
 
-Coordinator 会根据实例角色自动识别 P/D 分离或 union 混部拓扑，并根据 `engine_type` 选择 vLLM handoff 或 SGLang bootstrap Adapter。vLLM Connector 白名单、`MultiConnector` 取 `connectors[0]` 的规则，以及未知 Connector 在启动期 fail-closed 的处理，详情请参见[PD 分离特性说明](../../design/pd_disaggregation.md#vllm-connector-识别白名单)与[PD 分离服务部署](../deployment/README.md#k8s-pd-disaggregation)。
+Coordinator 会根据实例角色自动识别 P/D 分离或 union 混部拓扑，并根据 `engine_type` 选择 vLLM handoff 或 SGLang bootstrap Adapter。vLLM Connector 允许列表、`MultiConnector` 取 `connectors[0]` 的规则，以及未知 Connector 在启动期 fail-closed 的处理，详情请参见[PD 分离特性说明](../../design/pd_disaggregation.md#vllm-connector-识别允许列表)与[PD 分离服务部署](../deployment/README.md#k8s-pd-disaggregation)。
 
 **表8** kv_conductor_config 自动推导来源
 

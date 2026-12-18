@@ -119,7 +119,7 @@ Motor 共 4 个组件：
 
 部署链路：Deployer → K8s Pod → Controller / Coordinator / NodeManager → vLLM（含权重加载到显存）。
 
-按阶段对照现象：K8s pod、K8s node、部署界面、showlog、显存。
+定位时可按阶段对照这些现象：K8s pod、K8s node、部署界面、showlog、显存。
 
 ## 部署成功示例
 
@@ -170,7 +170,9 @@ showlog 中 Coordinator 日志打印：
 
 ```bash
 [root@node-1]# curl http://192.168.1.1:31015/v1/completions -H "Content-Type: application/json" -d '{"model":"qwen","prompt":"who are you?","max_tokens":32}'
+```
 
+```output
 {"id":"cmpl-xxxxxxxxxxxxxxxx","object":"text_completion","created":1787744836,"model":"qwen","choices":[{"index":0,"text":" I am a large language model created by Alibaba Cloud. I am called Qwen. How can I assist you today?","logprobs":null,"finish_reason":"stop","stop_reason":151643,"prompt_logprobs":null,"routed_experts":null}],"service_tier":null,"system_fingerprint":"vllm-0.23.0-xxxxxxxx","usage":{"prompt_tokens":4,"total_tokens":29,"completion_tokens":25,"prompt_tokens_details":{"cached_tokens":0}},"kv_transfer_params":null}
 ```
 
@@ -255,7 +257,7 @@ Pod 所在节点拉不到 `user_config` 里配置的镜像。
 
 **问题现象**
 
-拉起服务后，server pod 出现 Pending：
+拉起服务后，server Pod 出现 Pending：
 
 ```bash
 [root@node-1 user]# kubectl get pods -A -owide | grep mindie-motor
@@ -384,7 +386,7 @@ ValueError: Configuration validation failed:
 
 **问题现象**
 
-K8s 查询 pods 显示，仅 coordinator 异常，controller 与引擎仍为 1/1：
+K8s 查询 pods 显示，仅 Coordinator 异常，Controller 与引擎仍为 1/1：
 
 ```bash
 [root@node-1 user]# kubectl get pods -A -owide | grep mindie-motor
@@ -394,7 +396,7 @@ mindie-motor                vllm-d0-67b88d9d74-xxxxx                    1/1     
 mindie-motor                vllm-p0-bb66b56f-xxxxx                      1/1     Running            0               5m14s   192.168.1.23   node-3             <none>           <none>
 ```
 
-showlog 中 coordinator 打印：
+showlog 中 Coordinator 打印：
 
 ```output
 Current node role: ROLE=coordinator
@@ -511,7 +513,7 @@ Current node role: ROLE=decode
 
 **问题现象**
 
-PD 分离下 Coordinator 需要同时有可用的 Prefill 与 Decode。只把 Prefill 配挂（Decode 保持正常）时，引擎 Pod 不会全部 CrashLoop：D 仍为 1/1，P 反复退出。Coordinator 进程也仍为 1/1（`/readiness` 无实例时仍可能 HTTP 200），但推理返回 503。
+PD 分离下 Coordinator 需要同时有可用的 Prefill 与 Decode。只把 Prefill 配错（Decode 保持正常）时，引擎 Pod 不会全部 CrashLoop：D 仍为 1/1，P 反复退出。Coordinator 进程也仍为 1/1（`/readiness` 无实例时仍可能 HTTP 200），但推理返回 503。
 
 K8s 查询 pods 显示仅 P 异常，D 与控制面仍为 1/1。重启瞬间可能是 Terminating 叠加 Pending：
 

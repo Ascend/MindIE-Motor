@@ -74,16 +74,16 @@
 
       当命令输出的版本号为 `3.19` 时，表示安装成功。
 
-2. 在默认 K8s + MindCluster 部署模式下，确认集群使用 containerd，并已安装支持容器快照的 MindCluster 组件及相关 CRD。MindCluster 侧的环境要求、组件部署和使用流程请参见《[容器快照部署及使用](https://gitcode.com/Ascend/mind-cluster/blob/master/docs/zh/scheduling/04_usage/10_infer_operator_best_practice/06_container_snapshot_usage.md)》。
+2. 在默认 K8s + MindCluster 部署模式下，确认集群使用 Containerd，并已安装支持容器快照的 MindCluster 组件及相关 CRD。MindCluster 侧的环境要求、组件部署和使用流程请参见《[容器快照部署及使用](https://gitcode.com/Ascend/mind-cluster/blob/master/docs/zh/scheduling/04_usage/10_infer_operator_best_practice/06_container_snapshot_usage.md)》。
 3. 准备保存容器 Host 快照镜像和运行时模型权重所需的宿主机存储目录。需要跨节点恢复时，请确保目标节点能够访问这些目录。
 4. 使用其他部署模式时，需由部署平台或用户准备 Host 侧 CRIU 工具，例如GRUS、快照元数据文件及相应的容器挂载。
-5. 当前容器快照功能仅支持 vLLM 0.30.0 与 vLLM-Ascend 0.30.0 的配套组合。Motor 镜像在 `/tmp/motor/examples/deployer/patch/0.30.0/container_snapshot` 中预置所需补丁；配置 `enable_snapshot=true` 后，容器启动脚本会自动配置通信地址与网卡环境变量，并在启动 NodeManager 前应用两个补丁。补丁缺失、版本不兼容或应用冲突时，容器将停止启动并输出错误日志。自定义镜像需保留 `/tmp/motor/examples/deployer/patch` 目录及 Motor 启动脚本。
+5. 当前容器快照功能仅支持 vLLM 0.30.0 与 vLLM-Ascend 0.30.0 的配套组合。Motor 镜像在 `/tmp/motor/examples/deployer/patch/0.30.0/container_snapshot` 中预置所需补丁；配置 `enable_snapshot=true` 后，容器启动脚本会自动配置通信地址与网卡环境变量，并在启动 Node Manager 前应用两个补丁。补丁缺失、版本不兼容或应用冲突时，容器将停止启动并输出错误日志。自定义镜像需保留 `/tmp/motor/examples/deployer/patch` 目录及 Motor 启动脚本。
 
 ### 使用场景
 
 **场景一：默认 K8s 和 MindCluster 部署模式**
 
-- 适用场景：使用 containerd 和 MindCluster CRD 的标准 K8s 部署，需要缩短实例创建或重调度耗时。
+- 适用场景：使用 Containerd 和 MindCluster CRD 的标准 K8s 部署，需要缩短实例创建或重调度耗时。
 - 特点：通过 `deploy.py` 启用容器快照后，部署环境自动完成快照配置、基准快照制作、缓存检测和快照恢复。
 - 收益：首次冷启动并生成基准快照后，后续实例可直接从已有快照缓存恢复，减少模型权重加载和运行环境初始化耗时。
 

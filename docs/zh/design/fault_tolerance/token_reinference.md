@@ -13,7 +13,7 @@ Token 重推与 [HBM UCE 快恢](hbm_uce_recover.md)共用故障感知、恢复�
 | Controller / FaultManager | 汇总软硬件故障，暂停实例准入，按轮次下发恢复命令并判定结果；首轮不设置 `abort`，仅当全部 DP 明确失败时发起带 `abort=true` 的第二轮 |
 | Coordinator | 暂停向故障实例分配新请求，保持在途 HTTP 连接，恢复后重新开放调度 |
 | NodeManager | 轮询引擎 `/v1/fault_tolerance/status`，上报各 DP 健康状态与 `ft_state`；通过 `/v1/fault_tolerance/apply` 向本地引擎转发恢复命令 |
-| EngineCore / EngineCoreSentinel | 捕获推理循环异常，抢占并保留在途请求，重建 EngineCore DP 通信组，排空旧 batch，组织 Worker 恢复与跨 DP 投票，恢复后唤醒推理循环 |
+| EngineCore / EngineCoreSentinel | 捕获推理循环异常，抢占并保留在途请求，重建 EngineCore DP 通信组，排空旧 Batch，组织 Worker 恢复与跨 DP 投票，恢复后唤醒推理循环 |
 | Scheduler / Request | 持有请求对象（输入与已确认输出 token）；故障时释放 KV/encoder cache 并把请求移回等待队列；恢复后按 `num_computed_tokens=0` 重算上下文 KV 并续推 |
 | Worker / WorkerSentinel | 清理请求级运行态，重建 DP/TP CPU 通信组；Ascend 上停止并重启设备、重建进程组；释放故障前的 KV 传输资源 |
 
@@ -39,7 +39,7 @@ sequenceDiagram
     E->>W: handle_ft_command → WorkerSentinel.retry
     W->>W: 停止并重启设备，清理请求运行态，重建 DP/TP 通信组
     W-->>E: WorkerRecoveryResult
-    E->>E: 排空旧 batch，作废旧 KV 传输，MIN 投票
+    E->>E: 排空旧 Batch，作废旧 KV 传输，MIN 投票
     E->>E: HEALTHY，resumed.set()
     E->>E: 重新调度 waiting 请求，重算 P+已确认输出 token 的 KV
     E-->>Q: 原连接继续输出后续 token
@@ -119,7 +119,7 @@ busy_loop 恢复
 - 已确认 token 是 prompt 加上已经追加到请求对象的输出 token，恢复后按 `all_token_ids` 完整重算。
 - 未确认状态包括故障步骤尚未返回的采样、推测解码 draft token、异步调度占位和在途计数，全部丢弃。
 
-恢复期间 `_drain_batch_queue()` 会逐个消费故障前遗留的异步 batch：丢弃其中的模型 token 输出，只保留 `kv_connector_output` 并回灌 Scheduler，同时清空 `deferred_step`。旧步骤的采样 token 不会在恢复后混入新输出。
+恢复期间 `_drain_batch_queue()` 会逐个消费故障前遗留的异步 Batch：丢弃其中的模型 token 输出，只保留 `kv_connector_output` 并回灌 Scheduler，同时清空 `deferred_step`。旧步骤的采样 token 不会在恢复后混入新输出。
 
 由于请求对象、EngineCore 进程和前端请求都没有被终止，API Server 侧继续持有该请求及其 HTTP 输出流；恢复后只需要向同一个请求追加新 token，客户端不会感知到请求被重建。
 
@@ -142,7 +142,7 @@ Worker 侧按以下顺序恢复：
 
 Worker 在恢复期间处于 `worker_faulted` 隔离态，设备操作直接失败，只有完整恢复成功后才解除。恢复中途失败会置 `_requires_restart`，之后只能走引擎重启。
 
-Worker 返回后，EngineCore 排空旧 batch 并做 KV 传输收尾：
+Worker 返回后，EngineCore 排空旧 Batch 并做 KV 传输收尾：
 
 - `_drain_batch_queue()` 丢弃旧 token 输出，把仍在途的 `kv_connector_output` 交给 Scheduler。
 - 刷新 KV Connector 握手元数据，作废故障前的 PD/池化传输引用，包括保存事件、请求跟踪和完成计数。

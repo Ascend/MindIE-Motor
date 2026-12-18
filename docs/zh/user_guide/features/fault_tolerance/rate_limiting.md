@@ -56,7 +56,7 @@ simple 限流器在每次判定后，计算已用额度 used = max_requests - av
 | 尚未上报，且 used >= int(max_requests × 0.85) | 上报一次。Controller 接受后才置位；未接受则保持未上报。 |
 | 已经上报，且 used < int(max_requests × 0.75) | 再上报一次。Controller 接受后才清除；未接受则保持已上报。 |
 
-- 附加信息里的数字是已用额度。空载满桶时 `used` 很小，不会告警。状态在置位后不会重复上报，直到已用额度落到 75% 阈值之下。告警按推理 Worker 进程各报各的，与上一节的独立令牌桶一致。
+- 附加信息里的数字是已用额度。空载满桶时 `used` 很小，不会告警。状态在置位后不会重复上报，直到已用额度落到 75% 阈值之下。告警按推理 Worker 进程分别上报，与上一节的独立令牌桶一致。
 事件固定参数如下：
 
   - alarm_id=0xFC001005
@@ -64,7 +64,7 @@ simple 限流器在每次判定后，计算已用额度 used = max_requests - av
   - 级别：MAJOR
   - reason_id=DEALING_WITH_CONGESTION
 
-- `ControllerApiClient.report_alarms` 失败时不抛异常，返回 `ok=false`（HTTP 非 200 或传输异常）。限流器忽略这个返回值时，状态会提前置位，Controller 恢复后也不再补报。现在只有返回 `ok` 才翻转状态。未接受时不挡住本次请求，并由之后的请求重试，间隔约 1 秒，避免 Controller 不可达时每个请求都同步打一次上报。
+- `ControllerApiClient.report_alarms` 失败时不抛异常，返回 `ok=false`（HTTP 非 200 或传输异常）。限流器忽略这个返回值时，状态会提前置位，Controller 恢复后也不再补报。现在只有返回 `ok` 才翻转状态。未接受时不挡住本次请求，并由之后的请求重试，间隔约 1 秒，避免 Controller 不可达时每个请求都同步发一次上报。
 
 - `max_requests` 为 1、2、3、4、7、8 时，`int(max_requests × 0.85)` 与 `int(max_requests × 0.75)` 相等，触发和恢复之间没有滞回区间，已用额度在该整数附近来回时会反复上报。其中 `max_requests` 为 1 时，恢复条件是 `used < 0`，置位之后不会清除。`max_requests >= 10` 时两个整数阈值至少相差 1。
 
@@ -165,7 +165,7 @@ Using simple rate limit, Failed to create olc limit middleware
 
 - **全局限流**：`simple` 以令牌桶限制单个推理 Worker 进程在时间窗口内的请求数，超限立即返回，不排队。
 - **请求体保护**：超过 `max_request_body_size` 的请求返回 HTTP `413`，且不消耗令牌。
-- **路径豁免**：`skip_paths` 按前缀跳过限流和请求体检查，默认可放过探针、文档和 `/v1/metaserver`。
+- **路径豁免**：`skip_paths` 按前缀跳过限流和请求体检查，默认可放行探针、文档和 `/v1/metaserver`。
 - **过载控制**：`olc` 按 URL、Method、IP 匹配外部规则；加载失败时回退到内置令牌桶。
 - **拥堵告警**：已用额度达到容量的 85% 时向 Controller 上报一次，低于 75% 时再上报并清除状态。
 - **热更新**：启动时已创建 `simple` 限流器后，可在不重启的情况下调整额度、豁免路径、错误响应和运行时开关。

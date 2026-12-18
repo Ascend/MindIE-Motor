@@ -15,8 +15,7 @@ Pool PUB ------------ store confirmation ----> CPU/Disk Continuation Edges
 Conductor SUB 主动连接引擎 / pool 的 PUB 端口，事件数据流向 Conductor。
 ```
 
-注册由 Coordinator 管理面发起，查询及最终选点由 Inference Worker 执行。
-KV 数据保留在引擎或存储后端，Conductor 保存索引。
+注册由 Coordinator 管理面发起，查询及最终选点由 Inference Worker 执行。KV 数据保留在引擎或存储后端，Conductor 保存索引。
 
 模块职责：
 
@@ -34,19 +33,12 @@ KV 数据保留在引擎或存储后端，Conductor 保存索引。
 | Protocols | `protocols.rs` | API 类型定义，wire format |
 | Error | `error.rs` | `KvConductorError` 错误类型 |
 
-**身份模型**：每个缓存持有者是一个 `WorkerKey` 四元组 `(instance_id, backend_id, dp_rank, medium)`。
-同一实例同一 DP 的 HBM / CPU / Disk 块是三个不同的 WorkerKey，查询时按 `(instance_id, dp_rank)`
-聚合跨介质命中。`backend_id` 是块的来源后端（引擎实例或 pool daemon），用于事件路由。
+**身份模型**：每个缓存持有者是一个 `WorkerKey` 四元组 `(instance_id, backend_id, dp_rank, medium)`。同一实例同一 DP 的 HBM / CPU / Disk 块是三个不同的 WorkerKey，查询时按 `(instance_id, dp_rank)` 聚合跨介质命中。`backend_id` 是块的来源后端（引擎实例或 pool Daemon），用于事件路由。
 
-**匹配语义**：查询先收集每 DP 各介质的绝对覆盖终点，再按优先级 NPU > CPU > Disk
-互斥切分为 `npu_blocks` / `cpu_blocks` / `disk_blocks`（同前缀副本只归最高优先级介质）。
-`matched_tokens = (npu + cpu + disk) × block_size`（未加权真实覆盖）。同一查询还会计算
-**池化全局视图**：忽略块归属、在整个共享 pool 的边图上走查，产出实例级 root 命中
-`cpu_global_hit` / `disk_global_hit` 与每 DP 的全局命中；本地字段表示“本节点池化副本”，
-全局字段表示“整个共享 pool 可达”。亲和性评分由 Coordinator 调度器
-（`kv_cache_affinity`）按 `*_blocks` 与配置项
-`scheduler_config.kv_affinity.w_npu/w_cpu/w_disk`（默认 `1.0/1.0/0.0`）加权后完成；
-全局命中默认不计分，由 `w_cpu_remote` / `w_disk_remote`（默认 `0.0`）显式启用。
+**匹配语义**：查询先收集每 DP 各介质的绝对覆盖终点，再按优先级 NPU > CPU > Disk 互斥切分为 `npu_blocks` / `cpu_blocks` / `disk_blocks`（同前缀副本只归最高优先级介质）。
+`matched_tokens = (npu + cpu + disk) × block_size`（未加权真实覆盖），同一查询还会计算。
+
+**池化全局视图**：忽略块归属、在整个共享 pool 的边图上走查，产出实例级 root 命中 `cpu_global_hit` / `disk_global_hit` 与每 DP 的全局命中；本地字段表示“本节点池化副本”，全局字段表示“整个共享 pool 可达”。亲和性评分由 Coordinator 调度器（`kv_cache_affinity`）按 `*_blocks` 与配置项 `scheduler_config.kv_affinity.w_npu/w_cpu/w_disk`（默认 `1.0/1.0/0.0`）加权后完成；全局命中默认不计分，由 `w_cpu_remote` / `w_disk_remote`（默认 `0.0`）显式启用。
 
 ## 多级存储介质设计
 
@@ -75,9 +67,9 @@ KV 数据保留在引擎或存储后端，Conductor 保存索引。
    └─────────────────────────────────────────────────────┘
 ```
 
-- 上层介质命中后，下层介质**从上层断点续查**；同时对拥有首边的 worker **无条件 root 走查**，与续接链并列，取绝对终点最远者（如实报告更长副本）
-- HBM 是前缀树（从 root 走）；CPU/Disk 是 continuation-edge 图（断点续查 + root 走查）
-- 同一 `(instance_id, dp_rank)` 的跨介质命中在响应中聚合到同一个 DP 条目
+- 上层介质命中后，下层介质**从上层断点续查**；同时对拥有首边的 worker **无条件 root 走查**，与续接链并列，取绝对终点最远者（如实报告更长副本）。
+- HBM 是前缀树（从 root 走）；CPU/Disk 是 continuation-edge 图（断点续查 + root 走查）。
+- 同一 `(instance_id, dp_rank)` 的跨介质命中在响应中聚合到同一个 DP 条目。
 
 ### HBM 索引：ConcurrentRadixTree
 
@@ -99,28 +91,23 @@ HBM 使用前缀链 Radix Tree，每个节点以 `LocalBlockHash`（XXH3 token-c
 
 **为什么用 RadixTree？**
 
-- `LocalBlockHash` 是独立 XXH3 内容哈希，不包含前缀信息
-- 仅靠哈希值无法判断 "block 3 是否紧接 block 2"
-- Radix Tree 以 `parent → child` 的树结构显式编码前缀链
-- 查询时从 root 逐层遍历，第一个缺失即停，天然保证最长连续前缀
+- `LocalBlockHash` 是独立 XXH3 内容哈希，不包含前缀信息。
+- 仅靠哈希值无法判断“block 3 是否紧接 block 2”。
+- Radix Tree 以 `parent → child` 的树结构显式编码前缀链。
+- 查询时从 root 逐层遍历，第一个缺失即停，天然保证最长连续前缀。
 
 **并发模型**：
 
-- 查询路径（`find_matches_detailed`）：仅读锁，多个查询互不阻塞
-- 变更路径（`apply_store`/`apply_remove`）：hand-over-hand 写锁，先锁父再锁子
-- per-Worker 反向查找表（`WorkerLookup`）：`SequenceBlockHash → tree node`，O(1) 定位
-- 遍历优化：active Worker 集合收缩到 1 个后改为单 Worker 成员检查，避免集合差集开销
+- 查询路径（`find_matches_detailed`）：仅读锁，多个查询互不阻塞。
+- 变更路径（`apply_store`/`apply_remove`）：hand-over-hand 写锁，先锁父再锁子。
+- per-Worker 反向查找表（`WorkerLookup`）：`SequenceBlockHash → tree node`，O(1) 定位。
+- 遍历优化：active Worker 集合收缩到 1 个后改为单 Worker 成员检查，避免集合差集开销。
 
-**弱一致性语义**：RadixTree 不是 MVCC 结构。`workers` 使用 `Arc<FxHashSet>` 写时复制
-（CoW）——查询热路径只 bump 引用计数，变更路径用 `Arc::make_mut`。当 Worker 被移除时
-（`remove_worker`），若节点的所有 Worker 均离开，其 `children` map 一并清空以回收内存；
-已有 `Arc` 引用的旧集合不受影响，正在并发遍历的查询可以安全完成。
+**弱一致性语义**：RadixTree 不是 MVCC 结构。`workers` 使用 `Arc<FxHashSet>` 写时复制（CoW）——查询热路径只 bump 引用计数，变更路径用 `Arc::make_mut`。当 Worker 被移除时
+（`remove_worker`），若节点的所有 Worker 均离开，其 `children` map 一并清空以回收内存；已有 `Arc` 引用的旧集合不受影响，正在并发遍历的查询可以安全完成。
 
-**维护**：HBM `Removed` / `Cleared` 只做精确索引删除，不在事件热路径扫描整棵树。
-后台 maintenance 按周期调用 `sweep_stale_nodes()`，统一回收无 Worker 且无子节点的空节点。
-`Cleared` 会同时删除清空后的外层 `WorkerLookup` key；Worker 注销则由
-`remove_worker_all_media` 清除该实例/DP 在所有介质上的索引。这样避免删除事件周期性出现
-全树扫描延迟尖峰，同时保证停止 ingest 后孤儿节点仍会被回收。
+**维护**：HBM `Removed` / `Cleared` 只做精确索引删除，不在事件热路径扫描整棵树。后台 maintenance 按周期调用 `sweep_stale_nodes()`，统一回收无 Worker 且无子节点的空节点。
+`Cleared` 会同时删除清空后的外层 `WorkerLookup` key；Worker 注销则由 `remove_worker_all_media` 清除该实例/DP 在所有介质上的索引。这样避免删除事件周期性出现全树扫描延迟尖峰，同时保证停止 ingest 后孤儿节点仍会被回收。
 
 ### CPU/Disk 索引：LowerTierIndexer
 
@@ -137,18 +124,12 @@ CPU/Disk 不使用完整 RadixTree，而是轻量的 **continuation-edge 图**�
 
 **为什么不用 RadixTree？**
 
-- CPU/Disk block 数量远大于 HBM（可能千万级），完整树内存开销过大
-- Continuation-edge 图只存 `(parent, local_hash) → child` 边，内存高效；首边
-  `(None, H₀)` 即 root 入口，断点处的边则可直接续接，无需物化整棵前缀树
-- 查询时对拥有首边的 worker **无条件做 root 走查**，并与上游断点续查并列，
-  每 worker 取绝对终点最远者——更长副本不被上游较短命中掩盖（旧 `skip_root`
-  语义已弃用，见下文「匹配逻辑与查询流程」）
-- 边以 `(parent_seq_hash, tokens_hash)` 双键定位——`parent_hash` 保证续接自正确的
-  上游块，`tokens_hash` 保证命中相同内容（见 commit 29157f9）
+- CPU/Disk block 数量远大于 HBM（可能千万级），完整树内存开销过大。
+- Continuation-edge 图只存 `(parent, local_hash) → child` 边，内存高效；首边 `(None, H₀)` 即 root 入口，断点处的边则可直接续接，无需物化整棵前缀树。
+- 查询时对拥有首边的 worker **无条件做 root 走查**，并与上游断点续查并列，每 worker 取绝对终点最远者——更长副本不被上游较短命中掩盖（旧 `skip_root`语义已弃用，见[匹配逻辑与查询流程](#匹配逻辑与查询流程)）。
+- 边以 `(parent_seq_hash, tokens_hash)` 双键定位——`parent_hash` 保证续接自正确的上游块，`tokens_hash` 保证命中相同内容（见 commit 29157f9）。
 
-**边所有权**：每条边有一个或多个 owner Worker（`Single` / `Multi` 双形态存储），
-同一 block 被多个 Worker 共享时边自动升级为 `Multi`。查询要求走查路径上**每个 block
-都由该 Worker 持有**——与 HBM 树的"Worker 集合逐层求交"语义一致。
+**边所有权**：每条边有一个或多个 owner Worker（`Single` / `Multi` 双形态存储），同一 block 被多个 Worker 共享时边自动升级为 `Multi`。查询要求走查路径上**每个 block 都由该 Worker 持有**——与 HBM 树的“Worker 集合逐层求交”语义一致。
 
 **续查语义**（断点续查与 root 走查并列，取绝对终点最远者）：
 
@@ -198,8 +179,8 @@ CPU/Disk 不使用完整 RadixTree，而是轻量的 **continuation-edge 图**�
 
 - HBM 事件来自引擎 Worker，**不经过 Pool**。Worker 身份 = `(instance_id, dp_rank)`，后端无关。
 - CPU/Disk 事件来自 Pool Master/Daemon，携带 `backend_id`（节点 IP 或端口）。
-  - Mooncake/Memcache：`backend_id` = 节点 IP → 通过 `hbm_ip_index` 关联到该节点所有 DP
-  - YuanRong：NPU 每 DP 独立端口；CPU/Disk 每节点一个 PUB，`backend_id` = 节点 IP → `hbm_ip_index` 扇出到该节点所有 DP
+  - Mooncake/Memcache：`backend_id` = 节点 IP → 通过 `hbm_ip_index` 关联到该节点所有 DP。
+  - YuanRong：NPU 每 DP 独立端口；CPU/Disk 每节点一个 PUB，`backend_id` = 节点 IP → `hbm_ip_index` 扇出到该节点所有 DP。
 
 **MatchMode 策略**：
 
@@ -210,15 +191,10 @@ CPU/Disk 不使用完整 RadixTree，而是轻量的 **continuation-edge 图**�
 | YuanRong NPU | `None` | 订阅者 `instance_id` | ZMQ 订阅端口 → 唯一 DP |
 | YuanRong CPU/Disk | `IpOnly` | 节点 IP | `hbm_ip_index[IP]` → 该节点所有 DP |
 
-注意：`MatchMode::None`（YuanRong NPU）下，事件内的 `backend_id` 会被**忽略**，改用订阅者
-注册时的 backend_id（即引擎 `instance_id`）——否则 pool daemon 的 IP:port 会产生与 HBM
-块不同的实例标识，破坏跨介质聚合。枚举另有 `IpAndDpRank`（按 IP + DP 精确匹配），
-当前后端未选用，保留作扩展。
+注意：`MatchMode::None`（YuanRong NPU）下，事件内的 `backend_id` 会被**忽略**，改用订阅者注册时的 backend_id（即引擎 `instance_id`）——否则 pool daemon 的 IP:port 会产生与 HBM 块不同的实例标识，破坏跨介质聚合。枚举另有 `IpAndDpRank`（按 IP + DP 精确匹配），当前后端未选用，保留作扩展。
 
-上表的 `IpOnly` 归属只决定本地 `cpu_blocks` / `disk_blocks` 的节点归属；池化全局命中
-（`cpu_global_hit` / `disk_global_hit`）由 Phase 4 的忽略 owner 走查产生，不改变事件归属
-或索引结构。全局命中假设同一服务的所有节点都能访问同一个共享 pool；节点隔离池部署应
-保持远端权重为 0。
+上表的 `IpOnly` 归属只决定本地 `cpu_blocks` / `disk_blocks` 的节点归属；池化全局命中（`cpu_global_hit` / `disk_global_hit`）由 Phase 4 的忽略 owner 走查产生，不改变事件归属
+或索引结构。全局命中假设同一服务的所有节点都能访问同一个共享 pool；节点隔离池部署应保持远端权重为 0。
 
 **注册流程差异**：
 
@@ -287,11 +263,10 @@ Coordinator 的 `re_register_interval_sec` 默认 0，周期对账关闭。开�
 
 **为什么独立计算 XXH3？**
 
-- 引擎的 `BlockHash` 是链式滚动哈希（`H_i = hash(H_{i-1}, tokens_i)`），编码了整个前缀
-- Conductor 的 `LocalBlockHash` 是独立 XXH3（`H_i = XXH3(1337, tokens_i)`），仅编码本块内容
-- 独立哈希使同一父节点下、相同 token 内容稳定映射到同一 child key，多个 Worker 可共享该节点
-- 不同父路径仍对应不同树节点；若直接使用引擎链式哈希，节点 key 会额外绑定整个历史前缀，
-  不适合作为 Conductor 的本地内容键
+- 引擎的 `BlockHash` 是链式滚动哈希（`H_i = hash(H_{i-1}, tokens_i)`），编码了整个前缀。
+- Conductor 的 `LocalBlockHash` 是独立 XXH3（`H_i = XXH3(1337, tokens_i)`），仅编码本块内容。
+- 独立哈希使同一父节点下、相同 token 内容稳定映射到同一 child key，多个 Worker 可共享该节点。
+- 不同父路径仍对应不同树节点；若直接使用引擎链式哈希，节点 key 会额外绑定整个历史前缀，不适合作为 Conductor 的本地内容键。
 
 ### 计算细节
 
@@ -393,21 +368,13 @@ Coordinator 的 `re_register_interval_sec` 默认 0，周期对账关闭。开�
   └──────────────────────────────────────────────────────────┘
 ```
 
-Phase 4 与 Phase 1–3 的本地走查共用同一份 continuation-edge 图，只是不检查
-`edge.contains(worker)`：边存在即表示池中至少有一个节点仍持有该块。因此本地字段保持
-“本节点持有”的亲和语义，全局字段表达“共享池可达”，两者互不替代。
+Phase 4 与 Phase 1–3 的本地走查共用同一份 continuation-edge 图，只是不检查 `edge.contains(worker)`：边存在即表示池中至少有一个节点仍持有该块。因此本地字段保持“本节点持有”的亲和语义，全局字段表达“共享池可达”，两者互不替代。
 
-实现上，本地 root 走查用 active-set 求交一次遍历所有 owner（避免每个 owner 各走一遍）；
-全局走查从本地命中终点做 tail seeding，只走本地覆盖之外的尾巴；全局 root 已覆盖到查询
-末尾时跳过 per-DP 走查；相同 `(start_pos, last_hash)` 的 DP 共享一次走查，且整个阶段只
-持一次读锁。这些优化不改变本地/全局互斥切分、断点续查和缺失边截断语义。
+实现上，本地 root 走查用 active-set 求交一次遍历所有 owner（避免每个 owner 各走一遍）；全局走查从本地命中终点做 tail seeding，只走本地覆盖之外的尾巴；全局 root 已覆盖到查询末尾时跳过 per-DP 走查；相同 `(start_pos, last_hash)` 的 DP 共享一次走查，且整个阶段只持一次读锁。这些优化不改变本地/全局互斥切分、断点续查和缺失边截断语义。
 
-匹配各阶段耗时记录在 `QueryObservation` 的 `hbm_secs` / `cpu_local_secs` /
-`disk_local_secs` / `global_secs`；`query profile` 调试日志与 Prometheus
-`kv_conductor_query_stage_duration_seconds` 的 `hbm` / `cpu_local` / `disk_local` /
-`global` 标签可用于对比优化前后的占比。
+匹配各阶段耗时记录在 `QueryObservation` 的 `hbm_secs` / `cpu_local_secs` / `disk_local_secs` / `global_secs`；`query profile` 调试日志与 Prometheus `kv_conductor_query_stage_duration_seconds` 的 `hbm` / `cpu_local` / `disk_local` / `global` 标签可用于对比优化前后的占比。
 
-### 为什么用 “断点续查” 而不是每层独立从 root 走？
+### 为什么用断点续查而不是每层独立从 root 走？
 
 | | HBM RadixTree | CPU/Disk Continuation |
 |---|---|---|
@@ -416,17 +383,11 @@ Phase 4 与 Phase 1–3 的本地走查共用同一份 continuation-edge 图，�
 | root 走查条件 | 总是 | **无条件**（拥有首边即走；与续接链取绝对终点最远者） |
 | 保证 | 匹配的块形成合法前缀链 | 与 HBM 衔接的续接链 + 本层更长副本均可如实报告 |
 
-断点续查保证三层命中块是**同一条连续前缀**，与 vLLM prefix cache 的查找语义
-（NPU → CPU → Disk 依次续接）一致。root 链无条件并行走查是为了发现下层更长根副本
-或仅下层命中；响应侧再按绝对终点做互斥切分，同前缀副本不会重复计入 `*_blocks` /
-加权 `matched_tokens`——这正是弃用旧 `skip_root` 规则的原因（旧规则只会制造低估）。
-池化全局视图复用同一套连续走查，只是取消 owner 过滤；因此同样不会把缺失块之后孤立的
-块算进来，跨节点拼接只在块链真正连续时发生。
+断点续查保证三层命中块是**同一条连续前缀**，与 vLLM prefix cache 的查找语义（NPU → CPU → Disk 依次续接）一致。root 链无条件并行走查是为了发现下层更长根副本或仅下层命中；响应侧再按绝对终点做互斥切分，同前缀副本不会重复计入 `*_blocks` / 加权 `matched_tokens`——这正是弃用旧 `skip_root` 规则的原因（旧规则只会制造低估）。池化全局视图复用同一套连续走查，只是取消 owner 过滤；因此同样不会把缺失块之后孤立的块算进来，跨节点拼接只在块链真正连续时发生。
 
 ### 为什么是连续匹配而不是平铺索引？
 
-如果不做连续匹配而只用平铺 HashMap（更早实现），会出现"block 0, 1, 3, 4 命中，
-block 2 缺失"的虚高计数。`LowerTierIndexer` 的边图和 HBM 树遍历共同保证了连续匹配。
+如果不做连续匹配而只用平铺 HashMap（更早实现），会出现“block 0, 1, 3, 4 命中，block 2 缺失”的虚高计数。`LowerTierIndexer` 的边图和 HBM 树遍历共同保证了连续匹配。
 
 ## 事件接入
 
@@ -463,8 +424,7 @@ block 2 缺失"的虚高计数。`LowerTierIndexer` 的边图和 HBM 树遍历�
 
 ### 两阶段 Offload 匹配
 
-CPU/Disk 事件分两阶段到达：引擎先上报 offload 事件（含 `token_ids`，可算 `tokens_hash`），
-pool daemon 后上报 store 事件（含 `seq_hashes`，即 `block_hash`）。核心数据结构：
+CPU/Disk 事件分两阶段到达：引擎先上报 offload 事件（含 `token_ids`，可算 `tokens_hash`），pool daemon 后上报 store 事件（含 `seq_hashes`，即 `block_hash`）。核心数据结构：
 
 ```rust
 pub struct OffloadPoolState {
@@ -480,21 +440,15 @@ pub struct OffloadPoolState {
 // 不变量: 一个 block_hash 不同时存在于 offload 与 content
 ```
 
-- **Phase 1 先到**：引擎 offload 事件到达 → 计算 `tokens_hash` → 连同该块自己的
-  `parent_hash` 缓存到 `offload` → 等待 Pool 确认。
-- **Phase 2 先到**：Pool store 事件到达 → 排入 `pending_pool`（按 Worker 去重）→ 等待
-  引擎 offload 事件。
-- **双方到齐**：使用 block hash 关联两侧事件，取得 `tokens_hash` + `parent_hash` → 构建
-  continuation edge → 插入 CPU/Disk 索引，同时将映射迁入 `content`。
+- **Phase 1 先到**：引擎 offload 事件到达 → 计算 `tokens_hash` → 连同该块自己的 `parent_hash` 缓存到 `offload` → 等待 Pool 确认。
+- **Phase 2 先到**：Pool store 事件到达 → 排入 `pending_pool`（按 Worker 去重）→ 等待引擎 offload 事件。
+- **双方到齐**：使用 block hash 关联两侧事件，取得 `tokens_hash` + `parent_hash` → 构建 continuation edge → 插入 CPU/Disk 索引，同时将映射迁入 `content`。
 
 **content 保留（无需配置，始终生效）**：
 
-- 首次 pool 确认后，`(tokens_hash, parent_hash)` 始终迁入 `content`，供 Disk 晋升复用
-  （block 仍在 CPU tier 上时也可直接 `cpu_tiers` 反查）。
-- content **跨 tier 移除存活**（不随 CPU 驱逐清除）：即便 CPU 先驱逐、Disk store
-  事件后到，仍可在 `content` 保留窗口（`CONTENT_TTL`，300s）内解析入 Disk。
-- `content` 按 `CONTENT_TTL`（300s）TTL 清扫：迁移窗口关闭后自动清除，内存有界；
-  条目是 tier 数据的拷贝加短暂迁移残留，无 Disk 部署的额外开销可忽略。
+- 首次 pool 确认后，`(tokens_hash, parent_hash)` 始终迁入 `content`，供 Disk 晋升复用（block 仍在 CPU tier 上时也可直接 `cpu_tiers` 反查）。
+- content **跨 tier 移除存活**（不随 CPU 驱逐清除）：即便 CPU 先驱逐、Disk store 事件后到，仍可在 `content` 保留窗口（`CONTENT_TTL`，300s）内解析入 Disk。
+- `content` 按 `CONTENT_TTL`（300s）TTL 清扫：迁移窗口关闭后自动清除，内存有界；条目是 tier 数据的拷贝加短暂迁移残留，无 Disk 部署的额外开销可忽略。
 
 **为什么 offload 缓存要携带 parent_hash？**
 
@@ -516,8 +470,8 @@ maintenance 周期。`offload` 没有容量上限，但不会永久驻留，同�
 
 服务启动时创建独立 Tokio 周期任务，默认每 30 秒执行一次完整维护：
 
-1. 对每个 `IndexerEntry` 清理过期的 offload/pending/content；
-2. 调用 `sweep_stale_nodes()` 回收 HBM 空节点；
+1. 对每个 `IndexerEntry` 清理过期的 offload/pending/content。
+2. 调用 `sweep_stale_nodes()` 回收 HBM 空节点。
 3. 扫描顶层 `DashMap`，删除缓存已空且没有活跃注册引用的 `(model, tenant)` Entry。
 
 维护任务通过 `Weak<WorkerRegistry>` 持有服务，Registry 释放后任务自行退出。扫描空 Entry 时

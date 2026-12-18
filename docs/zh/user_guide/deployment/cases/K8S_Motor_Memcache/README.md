@@ -133,7 +133,7 @@ MindIE Motor 的部署依赖 Kubernetes 与 MindCluster 作为前置底座环境
 
 ### 4.1 前置环境（K8s 安装）
 
-RKE2 是 Rancher 推出的企业级 Kubernetes 发行版（RKE Government 的社区版），提供一键脚本快速部署 K8s 集群，兼顾安全合规、部署简单，支持 Linux 服务端、Linux 工作节点，基于 systemd 托管服务，内置 Containerd 容器运行时，不需要依赖 Docker。
+RKE2 是 Rancher 推出的企业级 Kubernetes 发行版（RKE Government 的社区版），提供一键脚本快速部署 K8s 集群，兼顾安全合规、部署简单，支持 Linux 服务端、Linux 工作节点，基于 systemd 托管服务，内置 containerd 容器运行时，不需要依赖 Docker。
 
 官方链接：[RKE2 快速入门](https://docs.rancher.cn/docs/rke2/install/quickstart)
 
@@ -257,7 +257,7 @@ cd /xx/rke2
 
 安装成功后，会显示如下日志：
 
-```bash
+```output
 level=info msg="Running kube-apiserver --advertise-port=6443 ..."
 ```
 
@@ -337,7 +337,7 @@ Docker Runtime 组件包下载：[获取软件包](https://www.hiascend.com/docu
 
 ![MindCluster 准备镜像](img/07-mindcluster-prepare-images.png)
 
-**2）下载组件镜像的 deploy yaml 文件**
+**2）下载组件镜像的 deploy YAML 文件**
 
 在「获取软件包 >> 下载软件包」页面下载：
 
@@ -387,9 +387,9 @@ swr.cn-south-1.myhuaweicloud.com/ascendhub/infer-operator:v26.0.0
 swr.cn-south-1.myhuaweicloud.com/ascendhub/clusterd:v26.0.0
 ```
 
-使用正确的 `镜像名称:版本` 替换 K8s 部署 yaml 中的 image url：
+使用正确的 `镜像名称:版本` 替换 K8s 部署 YAML 中的 image URL：
 
-`vi xxx.yaml` 后输入 `/url`，回车 > 找到对应的 url 进行替换即可，然后执行以下命令来运行组件容器。以 operator 为例，其余组件安装方式相同：
+`vi xxx.yaml` 后输入 `/url`，回车 > 找到对应的 URL 进行替换即可，然后执行以下命令来运行组件容器。以 operator 为例，其余组件安装方式相同：
 
 ```bash
 # 安装
@@ -413,7 +413,7 @@ kubectl create ns xxx                          # 创建命名空间
 
 **1）下载 Motor 部署脚本 + 所需镜像文件至服务器目录**
 
-- 部署脚本链接：[MindIE Motor 部署脚本仓库](https://gitcode.com/Ascend/MindIE-Motor)
+- 部署脚本链接：[MindIE Motor 部署脚本仓库](https://gitcode.com/Ascend/MindIE-Motor)。
 - 进入 `examples` 文件夹，下载当前目录。
 
 ![下载 MindIE Motor examples 目录](img/10-motor-examples-download.png)
@@ -437,7 +437,7 @@ kubectl create ns xxx                          # 创建命名空间
 python3 deploy.py --mode general_config --deploy-scenario separate --hardware-type A3
 ```
 
-生成目录为 `config_tool >> output_config`，自动生成后手动修改 `user_config.json` 中的模型权重和镜像 image url。
+生成目录为 `config_tool >> output_config`，自动生成后手动修改 `user_config.json` 中的模型权重和镜像 image URL。
 
 **3）MemCache 配置**
 
@@ -457,7 +457,7 @@ MemCache 详细配置参考：[KV池化能力](https://gitcode.com/Ascend/MindIE
 kubectl create ns mindie-motor
 ```
 
-修改 `user_config.json` 文件中的 `job_id` 为 motor 部署的命名空间名称：
+修改 `user_config.json` 文件中的 `job_id` 为 Motor 部署的命名空间名称：
 
 ![user_config.json 中 job_id 配置示例](img/13-user-config-job-id.png)
 

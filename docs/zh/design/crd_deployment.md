@@ -6,9 +6,9 @@
 
 目标：
 
-- 支持通过 **InferServiceSet CRD**（`mindcluster.huawei.com/v1`）统一拉起 controller、coordinator、prefill、decode（PD 分离）或 union（PD 混部）等角色对应的 pod。
+- 支持通过 **InferServiceSet CRD**（`mindcluster.huawei.com/v1`）统一拉起 Controller、Coordinator、Prefill、Decode（PD 分离）或 union（PD 混部）等角色对应的 Pod。
 - 使用 `infer_service_init.yaml` 作为 init 模板，经 deploy.py 根据 `user_config.json` 实例化后输出可用的 `infer_service.yaml`。
-- 默认采用 InferServiceSet 方式部署；在 `user_config.json` 的 `motor_deploy_config.deploy_mode` 中配置为 `multi_deployment` 可切换回传统的多 yaml Deployment 方式。扩缩容与 CM 刷新时从集群 ConfigMap 读取当前部署方式。
+- 默认采用 InferServiceSet 方式部署；在 `user_config.json` 的 `motor_deploy_config.deploy_mode` 中配置为 `multi_deployment` 可切换回传统的多 YAML Deployment 方式。扩缩容与 ConfigMap 刷新时从集群 ConfigMap 读取当前部署方式。
 - CRD 方式下，扩缩容通过重新生成并 apply InferServiceSet 实现，由 CRD controller 负责 pod 的创建与更新。
 
 ## 设计概述
@@ -45,7 +45,7 @@ deploy.py 的 `generate_yaml_infer_service_set` 根据 user_config 对模板进�
 - **env**：ROLE、JOB_NAME、CONTROLLER_SERVICE、COORDINATOR_SERVICE 等
   - prefill/decode 的 **JOB_NAME**：deploy.py 设置初值为 `{namespace}-{InferServiceSet.metadata.name}`；pod 启动后 CRD 会注入 `INFER_SERVICE_INDEX`、`INSTANCE_INDEX`，boot.sh 中会据此刷新为 `{namespace}-{InferServiceSet_name}-{INFER_SERVICE_INDEX}-p/d{INSTANCE_INDEX}`
 - **NPU 资源**：根据 `p_pod_npu_num`、`d_pod_npu_num` 配置
-- **nodeSelector**：Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器 为 `accelerator: huawei-Ascend910` + `accelerator-type`（Atlas 800I A2推理服务器、Atlas 800I A3超节点服务器 的 accelerator 相同，须用 accelerator-type 区分，取值由集群节点标签解析）；Ascend 950PR系列产品（`Ascend950`）为 `accelerator: huawei-npu`，不带 accelerator-type，可选 `huawei.com/npu.chip.name`
+- **nodeSelector**：Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器为 `accelerator: huawei-Ascend910` + `accelerator-type`（Atlas 800I A2推理服务器、Atlas 800I A3超节点服务器的 accelerator 相同，须用 accelerator-type 区分，取值由集群节点标签解析）；Ascend 950PR系列产品（`Ascend950`）为 `accelerator: huawei-npu`，不带 accelerator-type，可选 `huawei.com/npu.chip.name`
 - **RBAC**：ServiceAccount 的 `metadata.namespace`、ClusterRoleBinding 的 `metadata.namespace` 及 `subjects[].namespace` 更新为部署 namespace
 
 ### ConfigMap 策略
@@ -94,7 +94,7 @@ flowchart TD
     H --> I[结束]
 ```
 
-### 3. 部署模式与 CM 校验
+### 3. 部署模式与 ConfigMap 校验
 
 - 首次部署时从 `user_config.json` 的 `motor_deploy_config.deploy_mode` 读取模式（缺省为 `infer_service_set`）。
 - 扩缩容时从集群 ConfigMap 的 baseline 读取当前 `deploy_mode`，按该模式执行扩缩，无需用户再次指定。

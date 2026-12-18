@@ -2,7 +2,7 @@
 
 本文说明如何在同一个 Kubernetes namespace 里部署多套互相独立的 Motor 服务，只适用于默认部署方式 `infer_service_set`。单套的拉起步骤仍按 [PD 分离服务部署](../README.md#k8s-pd-disaggregation) 或 [PD 混部服务部署](./pd_aggregation_deployment.md) 执行，本文只说明第二套怎么配、怎么访问、怎么卸载。
 
-此外 `multi_deployment`、`single_container`、`rbg` 这三种部署模式不分配服务序号，资源名与原来一致。这三种模式不能和另一种部署模式共用 namespace，同模式再次部署仍更新原来的资源；已有这类服务的 namespace 也不能再追加 `infer_service_set`。混用时部署器会在写入集群资源前报错。Docker 和 Slurm 不属于这里描述的 Kubernetes 多服务部署。
+此外 `multi_deployment`、`single_container`、`rbg` 这三种部署方式不分配服务序号，资源名与原来一致。这三种模式不能和另一种部署方式共用 namespace，同模式再次部署仍更新原来的资源；已有这类服务的 namespace 也不能再追加 `infer_service_set`。混用时部署器会在写入集群资源前报错。Docker 和 Slurm 不属于这里描述的 Kubernetes 多服务部署。
 
 ## 服务如何区分
 
@@ -140,4 +140,4 @@ bash delete.sh mindie-motor
 - `serviceN` 只区分同一 namespace 里的部署对象，不代替 Kubernetes 的权限、配额或网络隔离。
 - `show_log.sh` 读取 `log_collect/log_config.ini`。`service_name` 留空时收集该 namespace 的全部服务；写成 `service2` 时只收集这一套。按编号收集时，这套服务必须是打开开关部署的，因为只有这时 Pod 上才有 `motor.mindie.io/service` 标签。
 - `python3 deploy.py --update_scaling_policy <policy.json>` 要求该 namespace 里只有一个 InferServiceSet。多于一个时命令报错退出，不会选择其中一套修改。`<policy.json>` 顶层只能包含 `namespace` 和 `roles` 两个字段，`roles` 只允许 `prefill` / `decode`，每个角色的策略只支持 `type: HPA` 与 `spec`。
-- 两个部署同时对同一个空 namespace 执行时，可能读到同一个序号。请等前一次部署完成后再启动下一次。
+- 两个部署同时对同一个空 namespace 执行时，可能读到同一个序号。因此请等前一次部署完成后再启动下一次。

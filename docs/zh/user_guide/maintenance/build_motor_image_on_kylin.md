@@ -9,7 +9,7 @@
 本文适用于以下场景：
 
 - 服务器操作系统为麒麟 V11 aarch64，不在官方发布镜像的操作系统覆盖范围内，需要自行制作 MindIE Motor 镜像。
-- 硬件为 Atlas 800I A3 超节点服务器（`SOC_VERSION=ascend910_9391`）。
+- 硬件为 Atlas 800I A3超节点服务器（`SOC_VERSION=ascend910_9391`）。
 - 需要在镜像中同时集成 vLLM、vllm-ascend 与 MindIE Motor，用于 PD 分离或 PD 混部部署。
 
 构建机要求：aarch64 架构，可访问本文[3.3 网络与软件源](#33-网络与软件源)中列出的网络地址。构建机不需要安装 NPU 驱动（Dockerfile 通过 `--force` 跳过 CANN 的环境校验），但运行镜像的服务器需要安装配套的 NPU 驱动，并在运行容器时挂载驱动目录。
@@ -29,7 +29,7 @@
 | vllm-ascend | `releases/v0.30.0` |
 | torch（vLLM 构建依赖） | 2.13.0+cpu |
 | torch（最终运行时） | 2.10.0+cpu |
-| torch_npu | 2.10.0.post7 |
+| TorchNPU | 2.10.0.post7 |
 | triton-ascend | 3.6.0.post2 |
 | MindIE Motor | master 分支源码（制作时镜像内为 3.1.0） |
 | 产出镜像 | `mindie-motor:0.30.0-cann9.2.1-a3-kylin-v11-motor`，约 25 GB |
@@ -40,7 +40,7 @@
 - 本镜像未包含 `moxing_framework`，如需 ModelArts 的 moxing 能力，需额外准备 wheel 并安装。
 - 本镜像未包含 CCAE Reporter，如需可观测能力，需在 MindIE Motor 构建后追加 `examples/features/observability` 的构建与安装。
 - 参考 Dockerfile 在镜像精简阶段卸载 Ray，如需多机 Ray 并行能力，需保留或重新安装 Ray。
-- 本文仅完成镜像内导入与进程拉起验证，完整推理链路的验证方法见[5.5 完整链路验证建议](#55-完整链路验证建议)。
+- 本文仅完成镜像内导入与进程启动验证，完整推理链路的验证方法见[5.5 完整链路验证建议](#55-完整链路验证建议)。
 
 ## 2 制作思路
 
@@ -335,7 +335,7 @@ docker run --rm --network host \
 
 ### 5.4 进程启动验证
 
-本节不挂载 NPU，只验证镜像内 MindIE Motor 与 kv-conductor 进程能否正常拉起。
+本节不挂载 NPU，只验证镜像内 MindIE Motor 与 kv-conductor 进程能否正常启动。
 
 ```bash
 mkdir -p /opt/motor-smoke/logs && chmod 777 /opt/motor-smoke/logs

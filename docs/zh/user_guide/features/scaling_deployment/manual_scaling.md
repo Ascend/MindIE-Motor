@@ -14,7 +14,7 @@
 |----------|------|
 | 硬件 | <ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li></ul>手动扩缩容无额外硬件限制，与已部署服务使用的机型一致。 |
 | 部署场景 | 支持PD分离（修改<code>p_instances_num</code>、<code>d_instances_num</code>）、PD混部（修改<code>hybrid_instances_num</code>）；RBG还支持已创建Encode Role的拓扑（修改<code>e_instances_num</code>）。 |
-| 特性互斥 | 手动扩缩容与手动扩缩容互斥，不能叠加使用。 |
+| 特性互斥 | 手动扩缩容与自动弹性扩缩容互斥，不能叠加使用。 |
 | 引擎 | 支持vLLM和SGLang；扩缩容不切换引擎，须与已部署服务的<code>engine_type</code>保持一致。 |
 | 软件依赖 | 需要K8s集群管理员的kubectl权限，且集群内已有首次部署生成的ConfigMap <code>motor-config</code>。 |
 | 其他限制 | <ul><li>扩缩容时仅允许修改<code>motor_deploy_config.p_instances_num</code>、<code>motor_deploy_config.d_instances_num</code>、<code>motor_deploy_config.hybrid_instances_num</code>、<code>motor_deploy_config.e_instances_num</code>中已在基线配置且对应Role已存在的实例数；</li><li>InferServiceSet / multi_deployment模式的实例数范围为[1, 16]；RBG手动扩缩容允许Decode缩容到0，Prefill、Encode、Union至少保留1个实例；RBG初次部署的副本数可为0。副本上限由集群资源和自动扩缩容策略约束；</li><li>扩缩容只影响Engine实例，Controller / Coordinator不会在扩缩容路径中更新；</li><li>如需修改镜像、挂载路径等非实例数配置，请进行重新部署；</li><li>已部署配置的基线为集群内ConfigMap（motor-config）中的user_config；</li><li>Prefix Cache特性默认开启，该特性会复用已计算好的KV Cache。新扩容的实例没有KV Cache缓存，该实例的推理性能可能出现小幅度劣化并在一段时间后恢复。</li></ul> |
@@ -136,13 +136,13 @@ python3 deploy.py \
    p_instances_num= 1 d_instances_num= 1
    ```
 
-3. 检查engine实例状态。
+3. 检查Engine实例状态。
 
    ```bash
    kubectl get pod -n {namespace}
    ```
 
-   扩容后新增高index的engine实例处于Running状态，回显示例如下：
+   扩容后新增高index的Engine实例处于Running状态，回显示例如下：
 
    ```output
    NAME                         READY   STATUS    RESTARTS   AGE
@@ -252,7 +252,7 @@ RBG模式执行扩缩容时出现`cannot be scaled manually`。
 
 **原因分析**
 
-目标角色已被HPA或`RoleBasedGroupScalingAdapter`托管。为避免手动命令与控制器同时写入副本数，deployer会拒绝本次操作。
+目标角色已被HPA或`RoleBasedGroupScalingAdapter`托管。为避免手动命令与控制器同时写入副本数，Deployer会拒绝本次操作。
 
 **解决步骤**
 

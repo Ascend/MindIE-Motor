@@ -64,7 +64,7 @@ spec `cache_control` 仅从 header 解析：`type` 仅接受 `ephemeral`（`pin`
 
 ### 4.2 会话亲和：角色隔离、epoch 失效、父会话传播
 
-- **角色隔离**：亲和表键从 `session_id` 改为 `(role, session_id)`。P/D 分离下同一求先分配 P 再分配 D，全局键会误删 P 的 pin 导致拓扑下粘性失效；角色池命名空间互不可见。
+- **角色隔离**：亲和表键从 `session_id` 改为 `(role, session_id)`。P/D 分离下同一请求先分配 P 再分配 D，全局键会误删 P 的 pin 导致拓扑下粘性失效；角色池命名空间互不可见。
 - **epoch 感知**：pin 记录创建时的 `session.epoch`。失效规则：仅当存储 epoch 与请求 epoch 均非 None 且不等时失效——兼容不带 epoch 的客户端（永不误杀）。
 - **父会话传播**：子 agent 与父会话共享系统提示与长前缀，own pin 不存在时探测parent pin（不做 epoch 校验），避免重复 prefill。
 
@@ -84,7 +84,7 @@ score(i) = ( 亲和表中钉扎到 i 的会话数,   # 粘滞承诺负载（决�
 
 `hit`/`parent` 路径零改动（钉扎跟随是粘滞收益来源）；候选集与钉扎路径过滤对齐（engine_type/dispatch_capability/熔断），选中实例不会在后续钉扎解析中失败；eligible 为空回退常规策略路径。共享表新增 `count_pins_by_instance()` 槽位扫描。日志在 affinity INFO 行追加 `placement=balanced`，`aff=` 口径不变。
 
-### 4.4 软优先级准入（限流预留 + 调度门槛）
+### 4.4 软优先级准入（限流预留与调度门槛）
 
 优先级识别仅从 header 提取（middleware 不读请求体）：`extract_priority_from_hint_headers()`。
 
@@ -117,7 +117,7 @@ score(i) = ( 亲和表中钉扎到 i 的会话数,   # 粘滞承诺负载（决�
 **finalize → 释放会话亲和 pin**（跨 worker）：
 
 ```text
-worker（POST /agent-status, state=finalize）
+worker(POST /agent-status, state=finalize)
   ├─ 本表直接 drop_all_roles(session_id)      # 单 worker 即时生效（主路径）
   └─ DEALER notify → Mgmt dispatcher
         └─ PUB topic agent_status → 所有 worker SUB
@@ -133,9 +133,9 @@ worker（POST /agent-status, state=finalize）
 **命名与边界**：本阶段交付物是 **affinity TTL**——保留声明的账本与亲和生命周期（入账、保活、到期释放），**不是 KV 驻留保证**：keeper 只刷新路由表 LRU 与释放 pin，不改变引擎 block 的保留/驱逐策略；pin 存在时 KV 仍可能已被引擎驱逐，pin删除后 KV 也可能仍驻留。真实的块级 retain/offload/prefetch 需要引擎能力协商与完成反馈，属于 §4.6 预留钩子之后的后续能力（与 vLLM 上游 KvHintsEnvelope 的"只传递、不执行"定位一致）。验收口径见验证文档 §1。
 
 - **入账**：仅显式携带 `ttl`/`ttl_s` 的声明入账（解析层新增服务端派生字段 `ttl_explicit` 区分"客户端要求了保留"与"解析层默认值 300"；不序列化进引擎payload）。三个主流 harness 均不发 `ttl_s`，该限定保证现网零行为影响。
-- **到期释放**：sweep 取出到期声明后条件释放——pin 槽的 `renewed_at`（仅 record 更新、get 触碰不动）晚于本 worker 声明的 wall 入账时间，说明其他 worker 在声明之后重新分配/续期了该 pin（其声明更晚、可能更长），此时跳过释放并把管理权交给续期 worker 的 keeper，避免本地短 TTL 账本误删共享表上仍有效的绑定；释放动作按  `_SWEEP_RELEASE_BATCH`（64/轮）限量，集中到期分多轮消化，不长时间阻塞事件循环；惰性过期不丢事件——请求路径与 keeper 并发时，过期声明移入pending-release 队列（有界）。
+- **到期释放**：sweep 取出到期声明后条件释放——pin 槽的 `renewed_at`（仅 record 更新、get 触碰不动）晚于本 worker 声明的 wall 入账时间，说明其他 worker 在声明之后重新分配/续期了该 pin（其声明更晚、可能更长），此时跳过释放并把管理权交给续期 worker 的 keeper，避免本地短 TTL 账本误删共享表上仍有效的绑定；释放动作按 `_SWEEP_RELEASE_BATCH`（64/轮）限量，集中到期分多轮消化，不长时间阻塞事件循环；惰性过期不丢事件——请求路径与 keeper 并发时，过期声明移入pending-release 队列（有界）。
 - **保活防护**：对活跃声明逐个 `get(session_id, role)` 刷新亲和 LRU recency，不改淘汰算法本身，代价远离请求路径。
-- **协同**：finalize/既有释放路径删声明并取消 pending release（keeper 不二次释放）；容量驱逐只丢账本不入队（溢出降级为今日行为，不做客户端未要求的破坏性动作）；keeper 单轮故障被吞掉并告警，绝不影响请求路径。
+- **协同**：finalize/既有释放路径删声明并取消 pending-release（keeper 不二次释放）；容量驱逐只丢账本不入队（溢出降级为今日行为，不做客户端未要求的破坏性动作）；keeper 单轮故障被吞掉并告警，绝不影响请求路径。
 
 ### 4.8 共享亲和表实现加固（评审修复）
 

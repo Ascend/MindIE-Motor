@@ -62,7 +62,7 @@
    > - **单个混部实例申请的 NPU 卡数** = `single_hybrid_instance_pod_num` × `hybrid_pod_npu_num`
    > - **单个混部实例运行所需的 NPU 卡数** = `data_parallel_size` × `tensor_parallel_size` × `pipeline_parallel_size`
    >
-   > 当 PCP 并行度大于 `1` 时，计算单个混部实例运行所需的 NPU 卡数时，还需额外乘以该实例的 PCP 并行度（`prefill_context_parallel_size`）。DCP 无需额外增加卡数。未开启 PCP 时，DCP 复用 TP 组内的卡，TP 并行度必须是 DCP 并行度的整数倍。PCP 与 DCP 同时开启时，具体配置约束请参考推理引擎的相关说明。单个混部实例申请的 NPU 卡数必须大于或等于该实例运行所需的 NPU 卡数。
+   > 当 PCP 并行度大于 `1` 时，计算单个混部实例运行所需的 NPU 卡数，还需额外乘以该实例的 PCP 并行度（`prefill_context_parallel_size`）。DCP 无需额外增加卡数。未开启 PCP 时，DCP 复用 TP 组内的卡，TP 并行度必须是 DCP 并行度的整数倍。PCP 与 DCP 同时开启时，具体配置约束请参考推理引擎的相关说明。单个混部实例申请的 NPU 卡数必须大于或等于该实例运行所需的 NPU 卡数。
 
    | 配置项 | 取值类型 | 取值范围 | 配置说明 |
    | :--- | :--- | :--- | :--- |

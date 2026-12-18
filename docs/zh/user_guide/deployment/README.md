@@ -109,7 +109,7 @@
 
 ### 保存配置至服务器
 
-进入examples目录下，将所选模型目录下的 user_config.json、env.json 粘贴到./config目录下，再修改后保存：
+进入examples目录，将所选模型目录下的 user_config.json、env.json 粘贴到./config目录下，再修改后保存：
 
 ```bash
 cd /examples
@@ -280,7 +280,7 @@ vim ./config/env.json
 
 3. 保存配置文件。
 
-    进入examples目录下，将所选模型目录下的 user_config.json、env.json 粘贴到./config目录下，再修改后保存：
+    进入examples目录，将所选模型目录下的 user_config.json、env.json 粘贴到./config目录下，再修改后保存：
 
     ```bash
     cd /home/examples
@@ -441,7 +441,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
 
 - 下载镜像
 
-    1、进入[昇腾官方镜像仓库](https://www.hiascend.com/developer/ascendhub)，打开 **mindie-motor** 镜像仓。
+    1、进入[昇腾官方镜像仓库](https://www.hiascend.com/developer/ascendhub)，打开 **mindie-motor** 镜像仓库。
 
     2、打开**镜像下载**页签，在右侧搜索框搜索 `sglang`，选择镜像版本：`3.2.0-sglang0.5.21-a3-ubuntu22.04-py3.12`。
 
@@ -570,13 +570,13 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
   <tr><td align="left" width="220">单容器</td><td align="left">1 台服务器、1 个容器内完成 PD 分离，适合权重小于 100GB 的小模型，不依赖 K8s。</td><td align="center" width="72"><a href="./docker/single_container.md">链接</a></td></tr>
   <tr><td align="left" width="220">PD 分离</td><td align="left"></td><td align="center" width="72"><a href="#docker-pd-disaggregation">链接</a></td></tr>
   <tr><td align="left" width="220">PD 混部</td><td align="left"></td><td align="center" width="72"><a href="./docker/host/pd_aggregation_deployment.md">链接</a></td></tr>
-  <tr><td align="left" width="220">云平台 PD 分离</td><td align="left">容器已由云平台（例如 ModelArts）创建，进入容器后拉起 PD 分离服务。</td><td align="center" width="72"><a href="./docker/container/pd_disaggregation_deployment.md">链接</a></td></tr>
-  <tr><td align="left" width="220">云平台 PD 混部</td><td align="left">容器已由云平台（例如 ModelArts）创建，进入容器后拉起 PD 混部服务。</td><td align="center" width="72"><a href="./docker/container/pd_aggregation_deployment.md">链接</a></td></tr>
+  <tr><td align="left" width="220">云平台 PD 分离</td><td align="left">容器已由云平台（例如 ModelArts）创建，进入容器后启动 PD 分离服务。</td><td align="center" width="72"><a href="./docker/container/pd_disaggregation_deployment.md">链接</a></td></tr>
+  <tr><td align="left" width="220">云平台 PD 混部</td><td align="left">容器已由云平台（例如 ModelArts）创建，进入容器后启动 PD 混部服务。</td><td align="center" width="72"><a href="./docker/container/pd_aggregation_deployment.md">链接</a></td></tr>
   <tr><th align="left" colspan="3"><strong style="font-weight:700">Slurm 部署</strong></th></tr>
   <tr><td align="left" width="220">Slurm</td><td align="left">已有 Slurm 集群，按流水线作业提交并调度推理服务。</td><td align="center" width="72"><a href="./slurm/README.md">链接</a></td></tr>
   <tr><th align="left" colspan="3"><strong style="font-weight:700">调度器独立部署</strong></th></tr>
   <tr><td align="left" width="220">Coordinator 独立部署</td><td align="left"></td><td align="center" width="72"><a href="./standalone.md">链接</a></td></tr>
   <tr><td align="left" width="220">在 vLLM Ascend 镜像中启用 Coordinator</td><td align="left">使用预装的 Coordinator 路由推理请求</td><td align="center" width="72"><a href="./vllm_ascend_coordinator.md">链接</a></td></tr>
   <tr><th align="left" colspan="3"><strong style="font-weight:700">三方引擎接入</strong></th></tr>
-  <tr><td align="left" width="220">Controller RAS 纳管</td><td align="left">引擎由客户自行拉起和组装，各节点 agent 向 Controller 注册，Controller 只提供 RAS 能力。</td><td align="center" width="72"><a href="./third_party_engine_integration.md">链接</a></td></tr>
+  <tr><td align="left" width="220">Controller RAS 纳管</td><td align="left">引擎由客户自行启动和组装，各节点 agent 向 Controller 注册，Controller 只提供 RAS 能力。</td><td align="center" width="72"><a href="./third_party_engine_integration.md">链接</a></td></tr>
 </table>

@@ -10,7 +10,7 @@ MindIE Motor 提供多层级的可靠性保障机制，覆盖硬件故障感知�
 | 自动重拉起注册 | Pod 重启后 NodeManager 自动重新注册，Controller 组装实例并拉起引擎 | `InstanceAssembler` + `InstanceManager` |
 | 缩P保D（Scale P2D） | Decode 实例故障时，释放 Prefill 节点以恢复 Decode | `ScaleP2DStrategy` |
 | 引擎快恢 | 按 HBM / 灵衢 / 无故障码快恢区分，共用快恢编排与调度暂停 | `EngineFastRecoveryStrategy` |
-| Atlas 800I A2推理服务器 linkdown 整实例自杀 | Atlas 800I A2推理服务器 上 `0x81078603` 保持 L6，对 Prefill / Decode / 多 Pod union 下发 `/node-manager/stop` | `NmSuicideStrategy` |
+| Atlas 800I A2推理服务器 linkdown 整实例自杀 | Atlas 800I A2推理服务器上 `0x81078603` 保持 L6，对 Prefill / Decode / 多 Pod union 下发 `/node-manager/stop` | `NmSuicideStrategy` |
 
 ## 实例故障隔离
 
@@ -169,13 +169,13 @@ scale_p2d()：选择一个 P 实例，释放其占用的节点资源
 - **模式退化**：Decode 故障期间，Coordinator 调度层检测 `readiness == ONLY_PREFILL`，自动将路由模式回退为 `SINGLE_NODE`（参见 [PD 分离—实例就绪与回退](../pd_disaggregation.md)）。此过程对业务无感知，推理请求正常处理，仅延迟增加。
 - **模式恢复**：新 Decode 实例心跳上报就绪后，Coordinator 感知到 P/D 均可用，自动恢复 PD 分离路由。
 - **策略方向**：缩P保D 是单向的——只有 Decode 故障时才需要“借用” Prefill 的节点资源。Prefill 角色的 L4+ 故障不会触发此策略。
-- **策略代码**：[scale_p2d.py](https://gitcode.com/Ascend/MindIE-Motor/blob/master/motor/controller/fault_tolerance/strategy/scale_p2d.py)
+- **策略代码**：[scale_p2d.py](https://gitcode.com/Ascend/MindIE-Motor/blob/master/motor/controller/fault_tolerance/strategy/scale_p2d.py)。
 
 ### 策略路由
 
 [strategy.py](https://gitcode.com/Ascend/MindIE-Motor/blob/master/motor/controller/fault_tolerance/strategy/strategy.py) 中的策略映射：
 
-```python
+```text
 # L4 → ScaleP2DStrategy（仅 decode 角色，非 decode 返回 None）
 # L5 → 委托 L4
 # L6 → 委托 L4

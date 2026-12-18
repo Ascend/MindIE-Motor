@@ -26,7 +26,7 @@ Prefill与Decode由同一类实例（union）承载，适用于快速验证与�
 
 ## 部署方式
 
-服务部署方式仅影响服务资源通过哪种方式创建，可以通过修改user_config.json文件指定，未配置时默认为`infer_service_set`方式，配置示例如下。
+服务部署方式影响服务资源的创建、生命周期与扩缩容控制面，可以通过修改user_config.json文件指定，未配置时默认为`infer_service_set`方式，配置示例如下。
 
 ```json
 {

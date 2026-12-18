@@ -2,7 +2,7 @@
 
 Render 为 Coordinator 提供分词、Chat Template 应用和多模态输入预处理，返回的 token ID 用于上下文预算检查、[KV Cache 亲和性调度](kvcache_affinity.md)和 P/D 路由。使用 Python 后端并开启 token-only Decode 时，还通过 Derender 将输出 token 解析为响应。
 
-## 1. 选择后端并准备环境
+## 选择后端并准备环境
 
 Render 使用 CPU，无需分配 NPU。通过 `render_config.backend` 选择后端：
 
@@ -17,7 +17,7 @@ Rust 启动时先查找 vLLM 包内的 `vllm-rs`，找不到时使用 `PATH` 中
 
 `enable_token_only_decode` 默认 `false`，仅启用分词能力时无需开启。需要使用 token-only Decode 或[数据混淆](../maintenance_testing_security/data_obfuscation.md)时，选择 `backend=python` 并设置 `enable_token_only_decode=true`；流式 Derender 要求 vLLM >= 0.27.0，当前仅 Python 后端支持，Rust 后端开启此选项会在配置校验时报错。
 
-## 2. 按部署方式启用
+## 按部署方式启用
 
 ### K8s / Docker 完整部署
 
@@ -78,7 +78,7 @@ coordinator-only 使用本机或当前容器中的环境，不从 Prefill/Decode
 
 安装、引擎注册和其余启动步骤见 [Coordinator 独立部署](../../deployment/standalone.md)。Render 日志默认位于 `/tmp/motor-coord/render.log`。
 
-## 3. 配置启动参数
+## 配置启动参数
 
 配置分为两层：
 
@@ -118,7 +118,7 @@ coordinator-only 使用本机或当前容器中的环境，不从 Prefill/Decode
 
 切换后端时检查镜像和 `launch_args` 是否匹配。完整字段、类型和默认值见 [配置参考](../../configuration/config_reference.md)。
 
-## 4. 验证部署
+## 验证部署
 
 1. 从 Coordinator 所在网络环境访问 Render。下面使用默认回环地址；远程部署或自定义端口时替换为实际 endpoint：
 
@@ -135,7 +135,7 @@ coordinator-only 使用本机或当前容器中的环境，不从 Prefill/Decode
 
    若 Coordinator 记录 Render 或 Derender 超时，可查看 Render 回退日志或 Derender 告警日志中的 `request_id` 和 `timeout_type`。常见类型为 `PoolTimeout`（等待连接池）、`ConnectTimeout`（建立连接）、`WriteTimeout`（发送请求）和 `ReadTimeout`（读取响应）。Render 和 Derender 请求会通过 `X-Request-Id` 转发仅由可打印、非空白 ASCII 字符组成的请求 ID。对端记录该请求头时，可以用同一 ID 关联日志。默认 Rust Render 访问日志可能不包含此字段。
 
-## 5. 可选：调整线程数
+## 可选：调整线程数
 
 默认配置即可启动，无需手动设置线程数。只有需要控制 CPU 占用或调优时，再区分后端调整：
 

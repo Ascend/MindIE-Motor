@@ -47,6 +47,8 @@
     - [实例重调度](./features/fault_tolerance/instance_rescheduling.md)
     - [故障引擎重启（默认生效）](./features/fault_tolerance/engine_relaunch.md)
     - [引擎快恢](./features/fault_tolerance/fast_recovery.md)
+    - [ScaleP2D故障恢复](./features/fault_tolerance/scale_p2d.md)
+    - [DP域缩容](./features/fault_tolerance/dp_scale_down.md)
     - [主备倒换特性](./features/fault_tolerance/standby.md)
     - [虚推健康探测](./features/fault_tolerance/sim_inference.md)
     - [服务限流](./features/fault_tolerance/rate_limiting.md)

@@ -188,7 +188,7 @@ L3及以下不触发ScaleP2D：L3需人工介入，L2走Token重推等其他策�
      │   ├─ Scale P2D:        Enabled
    ```
 
-   P / D实例注册后，FaultManager会为对应节点拉起ResourceMonitor，例如：
+   P / D实例注册后，FaultManager会为对应节点启动ResourceMonitor，例如：
 
    ```output
    FaultManager update instance {job_id}-vllm-0-d0 with event: ObserverEvent.INSTANCE_INITIAL.
@@ -334,7 +334,7 @@ FaultManager尚未同步到该实例的节点元数据，ResourceMonitor / pod_i
 
 **原因分析**
 
-当前P实例选择为按状态和实例ID排序的占位实现。该WARNING表示尚未接入负载/优先级代价模型，不代表本次ScaleP2D失败。
+当前P实例选择为按状态和实例ID排序的占位实现。该WARNING表示尚未接入负载/优先级模型，不代表本次ScaleP2D失败。
 
 **解决步骤**
 

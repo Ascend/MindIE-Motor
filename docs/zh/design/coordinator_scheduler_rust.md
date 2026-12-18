@@ -586,7 +586,7 @@ motor/coordinator/workload_shm_rs/
 
 所有导出 `extern "C"`，整数错误码，不抛跨 FFI 异常。字符串为 UTF-8 + 显式 len，或纯整数句柄。
 
-```text
+```c
 typedef int32_t shm_status;
 /* 0 Ok, 1 Changed, 2 Blocked, 3 SlotInvalid, 4 SchemaMismatch,
    5 NotAttached, 6 NoSpace, 7 Syscall */
@@ -681,7 +681,7 @@ Obs / metrics 若展示 per-endpoint load：从 SHM load，或 Worker 不提供�
 
 `process/constants.py`：
 
-```text
+```python
 START_ORDER = [MGMT, OBS, INFERENCE]
 STOP_ORDER  = [INFERENCE, OBS, MGMT]
 ```

@@ -89,7 +89,7 @@ nav:
 
 ### 编写提示（易踩坑）
 
-- **围栏代码语言**： fenced 代码块语言标识请使用 Pygments 支持的名称（例如纯文本使用 **`text`**，不要使用 **`Plain Text`**）。
+- **围栏代码语言**：fenced 代码块语言标识请使用 Pygments 支持的名称（例如纯文本使用 **`text`**，不要使用 **`Plain Text`**）。
 - **Material 专有语法**：源码中的 **`!!! note`** 仅在 MkDocs 中渲染；若希望 GitHub 等通用预览也可读，可优先使用 **`>[!NOTE]`** 交给钩子转换（避免仅两个空格之类的「装饰缩进」贴在 **`>[!NOTE]`** 前，否则可能影响解析）。
 - **`extra_css` / `extra_javascript`**：在 **`mkdocs.yml`** 中配置为相对于 **`docs/zh`** 的路径（当前为 **`mkdocs/stylesheets/extra.css`**、**`mkdocs/javascripts/mathjax.js`**），依赖 **`docs/zh/mkdocs`** 指向 **`docs/mkdocs`**。
 
@@ -189,7 +189,7 @@ source .venv_mkdocs/bin/activate
 pip install -r requirements/mkdocs.txt
 ```
 
-### YAML 解析报错或 `!!python/name:` 标签异常
+### YAML 解析报错或 !!python/name: 标签异常
 
 **`mkdocs.yml`** 中 **`pymdownx.superfences`**、**`pymdownx.emoji`** 等扩展使用了 **`!!python/name:`** YAML 标签，与 PyYAML **`safe_load`** 不兼容。**`pre-commit`** 里的 **`check-yaml`** 已对 **`mkdocs.yml`** 做 **`exclude`**（见仓库 **`.pre-commit-config.yaml`**）；本地其它 YAML 校验若报警告，可对 **`mkdocs.yml`** 同样排除。
 
@@ -197,7 +197,7 @@ pip install -r requirements/mkdocs.txt
 
 本仓库导航由 **`docs/zh/.nav.yaml`** 驱动。新增页面后请在该文件中补充条目并核对 YAML 缩进；保存后重新 **`mkdocs serve`** 即可刷新侧边栏。
 
-### `extra.css` / `mathjax.js` 预览 404
+### extra.css / mathjax.js 预览 404
 
 若 **`mkdocs/stylesheets/extra.css`** 或 **`mkdocs/javascripts/mathjax.js`** 请求返回 **404**，请确认 **`docs/zh/mkdocs`** 是否为指向 **`docs/mkdocs`** 的有效符号链接，且 **`mkdocs.yml`** 中的路径相对于 **`docs/zh`** 无误。
 

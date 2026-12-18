@@ -33,7 +33,7 @@ Motor负责故障收集、缩容门禁（FtGate）、向 NodeManager 下发 FT �
 | 序号 | 使用约束 | 相关配置 / 环境 | 补充说明 |
 | ---- | -------- | --------------- | -------- |
 | 1 | Motor与引擎FT开关 | Controller：`enable_fault_tolerance`、`enable_dp_scale_down`为`true`；**Decode或Union**的`engine_config.enable_fault_tolerance`为`true` | Prefill不支持DP域缩容 |
-| 2 | 权重加载与量化 | 仅vLLM默认为`DefaultModelLoader`；| 转测示例可用DSV4-Flash-W8A8；自定义加载器（如：runai_streamer）暂不支持 |
+| 2 | 权重加载与量化 | 仅vLLM默认为`DefaultModelLoader` | 转测示例可用DSV4-Flash-W8A8；自定义加载器（如：runai_streamer）暂不支持 |
 | 3 | 不支持PCP | `prefill_context_parallel_size` = 1，`enable_dsa_cp` = false | — |
 | 4 | 部署角色与CUDA Graph | 仅**Decode / Union**；`max_num_batched_tokens` ≤ `cudagraph_capture_sizes` 最大值 | 示例：`max_num_batched_tokens`: 32，`cudagraph_capture_sizes`: [4,8,12,16,20,24,28,32] |
 | 5 | 外部负载均衡 | `data_parallel_external_lb` = true，`data_parallel_size_local` = 1 | 每API Server仅一个Engine |
@@ -44,7 +44,7 @@ Motor负责故障收集、缩容门禁（FtGate）、向 NodeManager 下发 FT �
 | 10 | DP同步走CPU通信组 | 开启容错后由框架自动设置 | DP同步仅Gloo（CPU），不能依赖 HCCL |
 | 11 | 硬件超时代答 |Atlas 800I A3超节点服务器默认约23秒 | 可能偶发Motor缩容超时后走[实例重调度](./instance_rescheduling.md) |
 | 12 | 故障感知与超时配平 | `cpu_distributed_timeout_seconds`、`additional_config` 中 FT 通信超时；`motor_engine_*_env` 中 `HCCL_EXEC_TIMEOUT`（如：29） | 空闲DP无流量时感知慢。**正常缩容恢复时间小于30秒**；感知过长时最长约**1分钟**后走重调度；须同步评估 `execution_deadline_sec` |
-| 13 | 支持算子 Mask | `additional-config.enable_fused_mc2` | 不配置时默认走MC2算子，若需配置为MegaMOE算子，可配置该值为 `2`，具体MegaMOE算子相关使用信息详见vLLM-Ascend相关说明。 |
+| 13 | 支持算子 Mask | `additional-config.enable_fused_mc2` | 不配置时默认走MC2算子，若需配置为MegaMoE算子，可配置该值为 `2`，具体MegaMoE算子相关使用信息详见vLLM-Ascend相关说明。 |
 
 #### RAS能力边界（特性叠加）
 

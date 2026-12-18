@@ -20,7 +20,7 @@ Engine 实例 /metrics ──> Coordinator MetricsCollector（后台线程，
 - Obs 进程独立于 Mgmt / 推理进程，指标查询不会影响推理链路。
 - **唯一推荐获取途径是 Coordinator Obs 端口上的 `GET /metrics`**；Controller 侧的 `/observability/metrics` 是已弃用的转发代理（内部调用 Coordinator `/metrics`），仅做兼容保留。
 - **当前 `/metrics` 不校验 API Key**；NodePort（默认 `31017`）暴露在集群外时请做好网络访问控制（NetworkPolicy / 安全组），或按需为 Obs 端口启用 TLS（`mgmt_tls_config.enable_tls`）。
-- 默认端口：K8s 集群内使用 `coordinator_obs_port`（默认 `1027`）；集群外使用 Service `mindie-motor-coordinator-obs` 的 `nodePort`（默认 `31017`）。协议由 `mgmt_tls_config.enable_tls` 控制（`true` 为 https）。
+- 默认端口：K8s 集群内使用 `coordinator_obs_port`（默认 `1027`）；集群外使用 Service `mindie-motor-coordinator-obs` 的 `nodePort`（默认 `31017`）。协议由 `mgmt_tls_config.enable_tls` 控制（`true` 为 HTTPS）。
 
 ## 请求参数速查
 
@@ -29,12 +29,12 @@ Engine 实例 /metrics ──> Coordinator MetricsCollector（后台线程，
 | 参数名 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
 | `type` | string | `full` | 聚合视图，取值 `full` / `instance` / `role` / `dp` / `node` / `motor`（在 `full` 视图输出上只保留 Motor 自产 `motor:` 指标族）。非法取值回退为 `full`。 |
-| `role` | string | 无 | 仅当 `type=role` 生效，取值 `prefill` 或 `decode`；不传返回所有角色。PD 混合部署实例按 `union` / `both` / `hybrid` 角色参与 decode 侧聚合。 |
+| `role` | string | 无 | 仅当 `type=role` 生效，取值 `prefill` 或 `decode`；不传返回所有角色。PD 混合部署实例按 `union` / `both` / `hybrid` 角色参与 Decode 侧聚合。 |
 | `format` | string | `prometheus` | 返回格式：`prometheus`（文本）或 `opentelemetry`（JSON）。非法取值返回 HTTP `400`。 |
 
 ## 五种聚合视图
 
-五种视图对应五个聚合粒度，标签注入与用途如下（设计细节见[设计文档·五种指标视图](../../design/metrics.md#五种指标视图)）。参数表中的 `motor` 取值**不是第六种聚合粒度，而是输出过滤器**：实现上先生成 `full` 视图（聚合范围与标签注入同 `full`，即服务级、不额外注入标签），再按 `motor:` 前缀整族过滤，引擎侧 `vllm:` 序列被丢弃；因此它不计入下列聚合视图：
+五种视图对应五个聚合粒度，标签注入与用途如下（设计细节见[设计文档·五种指标视图](../../design/metrics.md#五种聚合视图)）。参数表中的 `motor` 取值**不是第六种聚合粒度，而是输出过滤器**：实现上先生成 `full` 视图（聚合范围与标签注入同 `full`，即服务级、不额外注入标签），再按 `motor:` 前缀整族过滤，引擎侧 `vllm:` 序列被丢弃；因此它不计入下列聚合视图：
 
 | 视图 | 请求示例 | 聚合范围 | 注入标签 | 典型用途 |
 |------|----------|----------|----------|----------|
@@ -74,17 +74,17 @@ curl -s "http://127.0.0.1:1027/metrics?type=node" | head
 
 ### 场景一：准备环境
 
-推荐直接使用仓库内的一键可观测性栈（Prometheus + Grafana 等），位于 `examples/features/observability/stack/`：
+推荐直接使用仓库内的一键可观测性栈（Prometheus + Grafana 等），位于 `examples/features/observability/stack/`。
 
-1. **前提条件**：运行环境、业务侧就绪、配置文件与镜像准备，见 [SERVICE_GUIDE.md](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/features/observability/stack/SERVICE_GUIDE.md) §1~§2；
-2. **一键拉起**（minimal 模式包含 Prometheus + Grafana + Tempo + Loki + OTel Collector；node-exporter / cAdvisor 属于 `full` profile，用 `--full` 追加）：
+1. **前提条件**：运行环境、业务侧就绪、配置文件与镜像准备，见 [SERVICE_GUIDE.md](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/features/observability/stack/SERVICE_GUIDE.md) §1~§2。
+2. **一键拉起**（minimal 模式包含 Prometheus + Grafana + Tempo + Loki + OTel Collector；node-exporter / cAdvisor 属于 `full` profile，用 `--full` 追加）。
 
    ```bash
    cd examples/features/observability/stack
    MOTOR_NAMESPACE=<namespace> ./launch.sh --minimal
    ```
 
-3. **访问 Grafana**：<http://localhost:3000>（默认账号 `motor` / `motor`）；
+3. **访问 Grafana**：<http://localhost:3000>（默认账号 `motor` / `motor`）。
 4. **停止**：`./stop.sh`（切换 namespace 时先停止再重新拉起，避免复用旧的发现结果）。
 
 不使用一键栈时，只需保证：Coordinator Obs 端口（默认 `1027`）网络可达，且 Prometheus 能访问该端口。
@@ -93,8 +93,8 @@ curl -s "http://127.0.0.1:1027/metrics?type=node" | head
 
 抓取配置约定见 [`examples/features/observability/stack/prometheus/prometheus.yml`](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/features/observability/stack/prometheus/prometheus.yml)。关键点：
 
-- Coordinator 指标：`metrics_path: /metrics`，不同视图用不同 job 区分（`/metrics?type=instance`、`/metrics?type=role&role=prefill` 等），并打 `motor_component` / `motor_metric_scope` 标签；
-- Engine 指标：直接抓 Engine 的 `/metrics`，**务必开启 `honor_labels: true`**：Engine 暴露的样本自带 `model_name`、`engine` 等应用标签，开启后 Prometheus 抓取冲突时保留应用侧标签而非改名（`exported_*`）；`instance_id` / `pd_role` 等抓取目标标签由 `static_configs` 注入；
+- Coordinator 指标：`metrics_path: /metrics`，不同视图用不同 job 区分（`/metrics?type=instance`、`/metrics?type=role&role=prefill` 等），并打 `motor_component` / `motor_metric_scope` 标签。
+- Engine 指标：直接抓 Engine 的 `/metrics`，**务必开启 `honor_labels: true`**：Engine 暴露的样本自带 `model_name`、`engine` 等应用标签，开启后 Prometheus 抓取冲突时保留应用侧标签而非改名（`exported_*`）；`instance_id` / `pd_role` 等抓取目标标签由 `static_configs` 注入。
 - 抓取间隔建议 `5s`（Motor 计算指标如 TPS 依赖计数器增量，间隔过大会放大抖动）。
 
 手动接入时，在 Prometheus 配置中添加：
@@ -151,8 +151,8 @@ curl -s http://<prometheus>:9090/api/v1/label/__name__/values | tr ',' '\n' | gr
 
 一键栈已预置数据源与看板，使用细节见 [GRAFANA_GUIDE.md](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/features/observability/stack/GRAFANA_GUIDE.md)：
 
-1. **数据源**：Grafana 启动时自动注入 Prometheus 数据源（Stack 内部地址）；
-2. **看板**：内置看板覆盖服务总览、引擎指标与性能剖析；看板变量（`$cluster` / `$motor_metric_scope` / `$role` / `$pd_role` 等）在下拉框选择，变量取值由看板 query 自动填充；
+1. **数据源**：Grafana 启动时自动注入 Prometheus 数据源（Stack 内部地址）。
+2. **看板**：内置看板覆盖服务总览、引擎指标与性能剖析；看板变量（`$cluster` / `$motor_metric_scope` / `$role` / `$pd_role` 等）在下拉框选择，变量取值由看板 query 自动填充。
 3. **新增面板**：优先用 UI 编辑后写回 JSON（可纳入版本库），步骤见 GRAFANA_GUIDE.md §4。
 
 ## 常用 PromQL 示例
@@ -198,4 +198,4 @@ histogram_quantile(
 | [服务运行状态观测接口](../api/observability_interface.md) | `/observability/inventory`、`/observability/alarms` 及已弃用的 `/observability/metrics` |
 | [管理接口](../api/management_interfaces.md) | `/startup` / `/liveness` / `/readiness` / `/health` / `/instances` 等管理面接口 |
 | [Metrics 可观测性设计](../../design/metrics.md) | 四层架构、五种视图、Motor 计算指标设计 |
-| 可观测性一键栈（`examples/features/observability/stack/`） | [SERVICE_GUIDE.md](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/features/observability/stack/SERVICE_GUIDE.md)（拉起与停止）、[GRAFANA_GUIDE.md](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/features/observability/stack/GRAFANA_GUIDE.md)（数据源与看板） |
+| 一键可观测性栈（`examples/features/observability/stack/`） | [SERVICE_GUIDE.md](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/features/observability/stack/SERVICE_GUIDE.md)（拉起与停止）、[GRAFANA_GUIDE.md](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/features/observability/stack/GRAFANA_GUIDE.md)（数据源与看板） |

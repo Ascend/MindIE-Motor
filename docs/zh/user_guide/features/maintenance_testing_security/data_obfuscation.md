@@ -40,7 +40,7 @@ flowchart LR
 | 多模态张量混淆 | `image_config.enable` 后对 Render 返回的 `features.kwargs_data` 按模态做 patch 置换；MindIE Motor 不需要 msgpack 编解码与模型 flatten 顺序知识。 |
 | 文本 / 视觉共用 seed | `image_config` 嵌套在 `token_obfuscation_config` 下，与 token 混淆共用同一个 `seed_content`，避免多 seed 管理。 |
 | fail closed | SDK 缺失、接口调用异常时直接拒绝请求（HTTP 503），不回退明文链路；置换结果与载荷格式由 SDK 负责，Coordinator 不解析也不校验其返回内容。 |
-| 与 KV 亲和性调度对齐 | 前缀哈希使用受保护（物理）token ID，混淆场景下仍可命中 KV Cache。 |
+| 与 KV Cache 亲和性调度对齐 | 前缀哈希使用受保护（物理）token ID，混淆场景下仍可命中 KV Cache。 |
 | thinking 采样正交 | 开启混淆且 thinking 生效、客户端未显式指定 `temperature` 时强制贪心解码，避免思考段漂移。 |
 
 ### 约束与限制
@@ -52,7 +52,7 @@ flowchart LR
 | 推理引擎 | 仅支持 **vLLM**（依赖其 Render token-only 接口）。 |
 | 特性互斥 | <ul><li>可与 KV Cache 亲和性调度、PD 分离、扩缩容、故障重调度等特性同时使用。</li><li>必须设置 `render_config.backend=python` 和 `render_config.enable_token_only_decode=true`，流式与非流式请求统一使用 Token In、token-only Generate 和 Derender；流式要求 vLLM >= 0.27.0，性能及 reasoning/tool call 等高级场景需按具体版本验证。</li><li>**仅支持 `/v1/chat/completions` 与 `/v1/completions`**：其他 API 尚无完整的混淆与 Derender 链路，任一混淆开关开启时 `/v1/responses`、`/v1/messages` 等路径直接返回 HTTP 501，不会退回本地 tokenizer，避免把明文 prompt 发给混淆权重引擎。</li><li>**不回退**：Render 不可用时不会退回 Coordinator 本地 tokenizer（否则明文 token 会进入引擎），请求直接失败（任一混淆开关开启即生效）。</li></ul> |
 | 软件依赖 | <ul><li>ai-asset-obfuscate：MindIE Motor 官方镜像已内置该依赖（见[环境准备](#环境准备)），其版本须与离线生成混淆权重的 SDK 版本一致。</li><li>混淆权重必须由**同一版本 SDK、同一 seed、同一 `token_white_list`/`vocab_size`**、以及同一视觉几何（`patch_size`/`merge_size`/`temporal_patch_size`/`longest_edge`/`shortest_edge`）生成，否则结果错乱。</li></ul> |
-| 其他限制 | <ul><li>混淆相关参数均与模型/权重相关，代码不含内置默认值：`token_white_list`、`seed_content` 必须显式配置；`vocab_size` 与图像几何（`patch_size` 等 5 项）**可省略**，未配置时从被服务权重目录自动读取，显式配置始终优先（取值来源见[参数来源](#参数来源)）。</li><li>其中 `token_white_list` **无法从模型目录推导**（模型元数据里没有记录），只能由离线权重混淆方提供；漏配/多配不会报错，但会造成 token 错位。</li><li>自动读取的参数会在解析后再次校验：白名单 id 超过解析出的 `vocab_size`、或解析后的`longest_edge < shortest_edge`，都会直接拒绝启动，而不是带着不一致的参数运行。</li><li>`seed_content` 可还原词表置换，须与混淆权重同权限保管，通过受控配置注入，禁止进入代码仓库、日志与截图。</li><li>引擎对多模态张量按 `mm_hash` 缓存：**更换 SDK 版本或混淆实现后必须重启引擎（或更换图片）**，否则同 hash 图片会命中旧缓存。</li><li>混淆后的 token ID 属于「物理词表」，任何跨实例 Token 统计/对账都需要按物理 ID 解释。</li><li>开启混淆且 thinking 生效、客户端未显式传 `temperature` 时，Coordinator 会强制贪心解码（`temperature=0`）；需保留采样行为时请显式传参。</li></ul> |
+| 其他限制 | <ul><li>混淆相关参数均与模型/权重相关，代码不含内置默认值：`token_white_list`、`seed_content` 必须显式配置；`vocab_size` 与视觉几何（`patch_size` 等 5 项）**可省略**，未配置时从被服务权重目录自动读取，显式配置始终优先（取值来源见[参数来源](#参数来源)）。</li><li>其中 `token_white_list` **无法从模型目录推导**（模型元数据里没有记录），只能由离线权重混淆方提供；漏配/多配不会报错，但会造成 token 错位。</li><li>自动读取的参数会在解析后再次校验：白名单 id 超过解析出的 `vocab_size`、或解析后的`longest_edge < shortest_edge`，都会直接拒绝启动，而不是带着不一致的参数运行。</li><li>`seed_content` 可还原词表置换，须与混淆权重同权限保管，通过受控配置注入，禁止进入代码仓库、日志与截图。</li><li>引擎对多模态张量按 `mm_hash` 缓存：**更换 SDK 版本或混淆实现后必须重启引擎（或更换图片）**，否则同 hash 图片会命中旧缓存。</li><li>混淆后的 token ID 属于「物理词表」，任何跨实例 Token 统计/对账都需要按物理 ID 解释。</li><li>开启混淆且 thinking 生效、客户端未显式传 `temperature` 时，Coordinator 会强制贪心解码（`temperature=0`）；需保留采样行为时请显式传参。</li></ul> |
 
 ## 特性使用
 
@@ -93,7 +93,7 @@ flowchart LR
 
 ### 参数来源
 
-数据混淆相关参数均为模型相关参数，代码不提供内置默认值。**图像几何可不配置**，未配置时 Coordinator 自动从被服务权重目录读取，显式配置的值始终优先；其余参数按下表来源配置：
+数据混淆相关参数均为模型相关参数，代码不提供内置默认值。**视觉几何可不配置**，未配置时 Coordinator 自动从被服务权重目录读取，显式配置的值始终优先；其余参数按下表来源配置：
 
 （以 `/data/weights/<模型目录>` 为被服务的权重目录，原始权重与混淆权重中的相关文件内容一致）
 

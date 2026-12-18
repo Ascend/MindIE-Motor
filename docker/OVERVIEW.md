@@ -1,19 +1,19 @@
-# MindIE-Motor
+# MindIE Motor
 
 > English | [中文](./OVERVIEW.zh.md)
 
 ## Quick Reference
 
-- MindIE-Motor is maintained by the [MindIE community](https://www.hiascend.com/eng/developer/software/mindie)
+- MindIE Motor is maintained by the [MindIE community](https://www.hiascend.com/eng/developer/software/mindie)
 
 - Where to get help
 
     - [AscendHub Image Registry](https://www.hiascend.com/en/developer/ascendhub/detail/f1690465f39847a8b0a1f9e5b36a03c4)
-    - [MindIE-Motor Documentation](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docs/zh/index.md)
+    - [MindIE Motor Documentation](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docs/zh/index.md)
     - [Atlas Developer Community](https://www.hiascend.com/en)
     - [Report an Issue](https://gitcode.com/Ascend/MindIE-Motor/issues)
 
-## MindIE-Motor
+## MindIE Motor
 
 Provides one-click PD-separated deployment, flexibly adapts to multiple inference engines (vLLM, SGLang) through a cloud-native plug-in architecture, and combines high-performance scheduling with load balancing capabilities to build highly available, scalable large-scale inference services.
 
@@ -26,14 +26,14 @@ Official published images are named `mindie-motor` and hosted on [AscendHub mind
 Current published image tags follow these formats:
 
 ```text
-<MotorVersion>-vllm_ascend<EngineVersion>-<ChipSeries>-<OperatingSystem>-<PythonVersion>
-<MotorVersion>-sglang<EngineVersion>-<ChipSeries>-<OperatingSystem>-<PythonVersion>
+<MindIE Motor Version>-vllm_ascend<EngineVersion>-<ChipSeries>-<OperatingSystem>-<PythonVersion>
+<MindIE Motor Version>-sglang<EngineVersion>-<ChipSeries>-<OperatingSystem>-<PythonVersion>
 ```
 
 | Field | Example Value | Description |
 |---|---|---|
-| `MotorVersion` | `3.3.0b1`, `3.2.0b6` | MindIE-Motor version number |
-| `EngineVersion` | `0.32.0rc1`, `0.5.21` | Matching SGLang or vllm-ascend version |
+| `MindIE Motor Version` | `3.3.0b1`, `3.2.0b6` | MindIE Motor version number |
+| `EngineVersion` | `0.32.0rc1`, `0.5.21` | Matching SGLang or vLLM-Ascend version |
 | `ChipSeries` | `a3`, `a5`, `a2` | Target Atlas chip series |
 | `OperatingSystem` | `ubuntu22.04`, `openeuler24.03` | Base OS |
 | `PythonVersion` | `py3.12` | Python version |
@@ -53,9 +53,9 @@ vllm_ascend_<ModelName>-<ChipSeries>-<OperatingSystem>-<PythonVersion>
 
 3.0.x historical tags use a different naming scheme; see [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md).
 
-### Latest Version MindIE-Motor 3.3.0b1
+### Latest Version MindIE Motor 3.3.0b1
 
-The following are all images of MindIE-Motor 3.3.0b1 published on AscendHub, released to pair with the vLLM-Ascend v0.32.0rc1 images. For historical tags, see [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md)
+The following are all images of MindIE Motor 3.3.0b1 published on AscendHub, released to pair with the vLLM-Ascend v0.32.0rc1 images. For historical tags, see [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md).
 
 | Tag | Dockerfile | Architecture | Image Contents |
 |---|---|---|---|
@@ -66,9 +66,9 @@ The following are all images of MindIE-Motor 3.3.0b1 published on AscendHub, rel
 | `3.3.0b1-vllm_ascend0.32.0rc1-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.3.0b1 / vllm-ascend 0.32.0rc1 |
 | `3.3.0b1-vllm_ascend0.32.0rc1-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.3.0b1 / vllm-ascend 0.32.0rc1 |
 
-### MindIE-Motor 3.2.0
+### MindIE Motor 3.2.0
 
-The following tables list vLLM-Ascend and SGLang images for the MindIE-Motor 3.2.0 release on AscendHub (2026/10/30). For historical tags, see [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md).
+The following tables list vLLM-Ascend and SGLang images for the MindIE Motor 3.2.0 release on AscendHub (2026/10/30). For historical tags, see [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md).
 
 #### vLLM-Ascend Images
 
@@ -99,7 +99,7 @@ These images are released to pair with SGLang v0.5.21.
 - Firmware and drivers have been installed on the host. Refer to [Environment Setup](https://www.hiascend.com/document/detail/en/mindie/310/servicedeploy/servicedev/docs/en/user_guide/environment_preparation.md) for details.
 - Docker and Kubernetes have been installed on the host.
 
-### Using Motor
+### Using MindIE Motor
 
 See the [quick start guide](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docs/zh/user_guide/quick_start.md).
 
@@ -121,10 +121,8 @@ Each Dockerfile header comment contains the exact `--platform` value, source rep
 
 The `master` Dockerfile installs gcc / curl / libzmq so `build.sh` can locate or rustup-install cargo and pack both `libmindie_workload_shm.so` (required; missing library refuses the wheel) and `kv-conductor` (when libzmq is present). Default `SKIP_WORKLOAD_SHM_BUILD=0` and `SKIP_KV_CONDUCTOR_BUILD=0` force an in-image cargo rebuild even if the build context already contains a host-built `.so` or binary (glibc/ABI). Local `bash build.sh` reuses those files when they already exist. `build.sh` auto-skips kv-conductor if libzmq/pkg-config is missing; it does not apt-install libzmq. Override with `--build-arg SKIP_KV_CONDUCTOR_BUILD=1` to skip even when headers exist. Build the `.so` on the same OS/glibc as the runtime image.
 
----
-
 ## License
 
-See the [Motor license](https://gitcode.com/Ascend/MindIE-Motor/blob/master/LICENSE.md) for license information included in these images.
+See the [MindIE Motor license](https://gitcode.com/Ascend/MindIE-Motor/blob/master/LICENSE) for license information included in these images.
 
 As with all container images, pre-installed software packages (Python, system libraries, etc.) may be subject to their own licenses.
