@@ -166,12 +166,10 @@ def test_register_kv_instance_supports_role_u() -> None:
     ):
         ConductorApiClient.register_kv_instance(instances)
 
-    # NPU/HBM is registered per KVA-eligible instance endpoint.
-    # Signature: _register_hbm_dp(cls, reg, store_backend, instance, endpoint)
-    # call.args excludes cls, so instance is at index 2.
-    assert mock_hbm_dp.call_count == 2
+    # NPU/HBM is registered uniformly for P, D, and U instances.
+    assert mock_hbm_dp.call_count == 3
     called_roles = {call.args[2].role for call in mock_hbm_dp.call_args_list}
-    assert called_roles == {PDRole.ROLE_P, PDRole.ROLE_U}
+    assert called_roles == {PDRole.ROLE_P, PDRole.ROLE_D, PDRole.ROLE_U}
 
 
 def test_unregister_kv_instance_supports_role_u() -> None:
@@ -183,12 +181,13 @@ def test_unregister_kv_instance_supports_role_u() -> None:
     with (
         patch.object(ConductorApiClient, "_kv_reg", return_value=_mock_enabled_kv_reg()),
         patch.object(ConductorApiClient, "unregister_post") as mock_unregister_post,
+        patch.object(ConductorApiClient, "_unregister_yuanrong_node"),
     ):
         ConductorApiClient.unregister_kv_instance(instances)
 
-    assert mock_unregister_post.call_count == 2
+    assert mock_unregister_post.call_count == 3
     called_roles = {call.args[0].role for call in mock_unregister_post.call_args_list}
-    assert called_roles == {PDRole.ROLE_P, PDRole.ROLE_U}
+    assert called_roles == {PDRole.ROLE_P, PDRole.ROLE_D, PDRole.ROLE_U}
 
 
 def test_kv_cache_affinity_uses_kva_for_role_u() -> None:

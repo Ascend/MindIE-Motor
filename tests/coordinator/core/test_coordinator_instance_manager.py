@@ -1233,6 +1233,35 @@ class TestInstanceManager:
         assert registered == [[updated]]
 
     @pytest.mark.asyncio
+    async def test_set_diff_unregisters_removed_instances_and_role_switches(self, monkeypatch):
+        """P1-3: SET removals and role changes unregister removed instances from kv-conductor."""
+
+        def _mk(inst_id: int, role: PDRole, ip: str, port: str) -> Instance:
+            ep = Endpoint(id=0, ip=ip, business_port=port)
+            return Instance(
+                job_name=f"{role.value}-{inst_id}", model_name="m", id=inst_id, role=role, endpoints={ip: {0: ep}}
+            )
+
+        manager = InstanceManager(self.config, typename=TYPE_MGMT)
+        prefill, decode = _mk(1, PDRole.ROLE_P, "10.0.0.1", "8000"), _mk(2, PDRole.ROLE_D, "10.0.0.2", "8001")
+        manager._add_instance_to_available_pool(prefill)
+        manager._add_instance_to_available_pool(decode)
+
+        events: list[tuple[str, list[tuple[int, PDRole]]]] = []
+        for op, fn in (("reg", "register_kv_instance"), ("unreg", "unregister_kv_instance")):
+            monkeypatch.setattr(
+                f"motor.coordinator.domain.instance_manager.ConductorApiClient.{fn}",
+                lambda insts, _op=op: events.append((_op, [(i.id, i.role) for i in insts])) if insts else None,
+            )
+
+        changed, removed_ids = await manager.refresh_instances(EventType.SET, [prefill])
+        assert changed is True and removed_ids == [2] and events == [("unreg", [(2, PDRole.ROLE_D)])]
+
+        events.clear()
+        changed, _ = await manager.refresh_instances(EventType.SET, [_mk(1, PDRole.ROLE_U, "10.0.0.1", "8000")])
+        assert changed is True and events == [("unreg", [(1, PDRole.ROLE_P)]), ("reg", [(1, PDRole.ROLE_U)])]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("port_field", ["kv_events_port", "kv_replay_port"])
     async def test_add_same_id_with_different_kv_events_port_is_conflict(self, port_field):
         """ADD must not silently ignore a KV-events port change for an existing ID."""

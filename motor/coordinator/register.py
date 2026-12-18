@@ -82,8 +82,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=[],
         metavar="PORT",
         help=(
-            "KV-events base port for one prefill instance group. Repeat once per --prefill group, "
-            "in --prefill order; group DPs use PORT + endpoint id."
+            "KV-events base port for one instance group. Repeat once per --prefill group, "
+            "or once per (--prefill + --decode) group (all --prefill groups first, then --decode groups); "
+            "group DPs use PORT + endpoint id."
         ),
     )
     parser.add_argument(
@@ -93,8 +94,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=[],
         metavar="PORT",
         help=(
-            "KV-replay base port for one prefill instance group. Repeat once per --prefill group, "
-            "in --prefill order; group DPs use PORT + endpoint id."
+            "KV-replay base port for one instance group. Repeat once per --prefill group, "
+            "or once per (--prefill + --decode) group (all --prefill groups first, then --decode groups); "
+            "group DPs use PORT + endpoint id."
         ),
     )
     parser.add_argument(
@@ -177,12 +179,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("at least one --prefill or --decode endpoint is required")
     elif args.ids:
         parser.error("--id is only valid with del")
-    if args.kv_events_port and len(args.kv_events_port) != len(args.prefill):
-        parser.error("repeat --kv-events-port exactly once per --prefill instance group")
+    total_groups = len(args.prefill) + len(args.decode)
+    if args.kv_events_port and len(args.kv_events_port) not in (len(args.prefill), total_groups):
+        parser.error("repeat --kv-events-port once per --prefill group or once per (--prefill + --decode) group")
     if any(port < 1 or port > 65535 for port in args.kv_events_port):
         parser.error("--kv-events-port must be in range 1-65535")
-    if args.kv_replay_port and len(args.kv_replay_port) != len(args.prefill):
-        parser.error("repeat --kv-replay-port exactly once per --prefill instance group")
+    if args.kv_replay_port and len(args.kv_replay_port) not in (len(args.prefill), total_groups):
+        parser.error("repeat --kv-replay-port once per --prefill group or once per (--prefill + --decode) group")
     if any(port < 1 or port > 65535 for port in args.kv_replay_port):
         parser.error("--kv-replay-port must be in range 1-65535")
     if args.bootstrap_port and len(args.bootstrap_port) != len(args.prefill):
@@ -374,21 +377,24 @@ def build_instances(args: argparse.Namespace, model_name: str | None) -> list[di
     # external JSON protocol which lowercases engine_type in to_internal().
     engine_type = (getattr(args, "engine_type", "") or "vllm").strip().lower() or "vllm"
     dispatch_capability = getattr(args, "dispatch_capability", None)
+    total_groups = len(args.prefill) + len(args.decode)
     kv_events_ports = getattr(args, "kv_events_port", [])
-    if kv_events_ports and len(kv_events_ports) != len(args.prefill):
-        sys.exit("ERROR: repeat --kv-events-port exactly once per --prefill instance group")
+    if kv_events_ports and len(kv_events_ports) not in (len(args.prefill), total_groups):
+        sys.exit("ERROR: repeat --kv-events-port once per --prefill group or once per (--prefill + --decode) group")
     kv_replay_ports = getattr(args, "kv_replay_port", [])
-    if kv_replay_ports and len(kv_replay_ports) != len(args.prefill):
-        sys.exit("ERROR: repeat --kv-replay-port exactly once per --prefill instance group")
+    if kv_replay_ports and len(kv_replay_ports) not in (len(args.prefill), total_groups):
+        sys.exit("ERROR: repeat --kv-replay-port once per --prefill group or once per (--prefill + --decode) group")
     bootstrap_ports = getattr(args, "bootstrap_port", [])
     if bootstrap_ports and len(bootstrap_ports) != len(args.prefill):
         sys.exit("ERROR: repeat --bootstrap-port exactly once per --prefill instance group")
+    prefill_count = len(args.prefill)
     for role, groups in (("prefill", args.prefill), ("decode", args.decode)):
         for group_index, group in enumerate(groups):
-            kv_events_base_port = kv_events_ports[group_index] if kv_events_ports and role == "prefill" else None
+            port_idx = group_index if role == "prefill" else prefill_count + group_index
+            kv_events_base_port = kv_events_ports[port_idx] if port_idx < len(kv_events_ports) else None
             if kv_events_base_port is not None and not 1 <= kv_events_base_port <= 65535:
                 sys.exit("ERROR: --kv-events-port must be in range 1-65535")
-            kv_replay_base_port = kv_replay_ports[group_index] if kv_replay_ports and role == "prefill" else None
+            kv_replay_base_port = kv_replay_ports[port_idx] if port_idx < len(kv_replay_ports) else None
             if kv_replay_base_port is not None and not 1 <= kv_replay_base_port <= 65535:
                 sys.exit("ERROR: --kv-replay-port must be in range 1-65535")
             bootstrap_port = bootstrap_ports[group_index] if bootstrap_ports and role == "prefill" else None

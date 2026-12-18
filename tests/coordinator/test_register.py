@@ -96,6 +96,20 @@ def test_parse_args_does_not_require_kv_events_port_for_decode_group(port_field)
     assert getattr(args, port_field) == [5557]
 
 
+@pytest.mark.parametrize("port_field", ["kv_events_port", "kv_replay_port"])
+def test_parse_args_accepts_kv_ports_for_both_prefill_and_decode_groups(port_field):
+    flag = f"--{port_field.replace('_', '-')}"
+    args = register.parse_args(
+        ["--prefill", "10.0.0.1:8000", "--decode", "10.0.0.2:8000", flag, "5557", flag, "5567", "--no-health-check"]
+    )
+    assert getattr(args, port_field) == [5557, 5567]
+    instances = register.build_instances(args, "test-model")
+    assert [(i["role"], next(iter(i["endpoints"].values()))[0][port_field]) for i in instances] == [
+        ("prefill", 5557),
+        ("decode", 5567),
+    ]
+
+
 def test_parse_args_accepts_one_bootstrap_port_per_instance_group():
     args = register.parse_args(
         [
