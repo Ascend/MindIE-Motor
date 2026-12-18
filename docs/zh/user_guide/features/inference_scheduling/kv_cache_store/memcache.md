@@ -58,7 +58,7 @@ MemCache 由集中式的 `MetaService`（管理全局元数据）和运行在各
    | Ascend 950PR&950DT系列产品 | Device UB | `device_urma` |
    | Ascend 950PR&950DT系列产品 | 1825 网卡 / Host RoCE | `device_rdma` |
    | Ascend 950PR&950DT系列产品 | UB_RTP | `device_ub_rtp` |
-   | Ascend 950PR&950DT系列产品 | UBoE | `device_uboe` |
+   | Ascend 950PR&950DT系列产品 | UBoE | `device_urma` |
 
    >[!NOTE] 说明
    >Ascend 950PR&950DT系列产品选择 `standalone` 时，标准部署脚本（`common.sh`）会自动将两份运行文件的协议和部署模式写为 `ock.mmc.local_service.protocol = device_urma`、`ock.mmc.local_service.deployment_mode = standalone`
