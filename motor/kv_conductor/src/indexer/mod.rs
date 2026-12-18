@@ -800,12 +800,16 @@ impl IndexerEntry {
                             },
                         ));
                     }
+                } else if let Some(existing) = state.content.get_mut(&block_hash) {
+                    // Already confirmed previously (e.g. another node re-offloaded
+                    // the same block hash). Refresh content in-place instead of
+                    // demoting back into `offload`: preserves `offload ∩ content = ∅`,
+                    // keeps CPU->Disk migration alive across `CONTENT_TTL`, and
+                    // ensures an eviction on one node cannot wipe metadata needed
+                    // by another node's in-flight `pool_stored`.
+                    existing.content = cache_entry.content;
+                    existing.inserted_at = std::time::Instant::now();
                 } else {
-                    // If this hash was previously confirmed
-                    // and re-offloaded, drop the stale content mapping to keep
-                    // the offload/content invariant — the tier still carries
-                    // the mapping for later pool events.
-                    state.content.remove(&block_hash);
                     state.offload.insert(block_hash, cache_entry);
                 }
             }
@@ -914,19 +918,32 @@ impl IndexerEntry {
     /// Evict blocks from pending caches (for removal events).
     ///
     /// Returns `block_hashes` that need lower-tier / tree removal — already
-    /// confirmed into a tier, or with no matching pending state for this
-    /// worker (tier removal is a no-op if the hash never entered a tier).
-    /// Unconfirmed `offload` / `pending_pool`-only entries are dropped
-    /// without tier removal. Retained `content` is left for the migration
-    /// window (bounded by [`CONTENT_TTL`]) and may resolve a later Disk store.
+    /// confirmed into a tier, unconfirmed `offload` entries (tier removal is
+    /// an O(1) no-op if never stored, while guarding against ghosts after
+    /// `CONTENT_TTL` expiry + re-offload), or entries with no matching pending
+    /// state for this worker. `pending_pool`-only entries (where `content` has
+    /// no confirmed record) are dropped without tier removal. Retained
+    /// `content` is left for the migration window (bounded by [`CONTENT_TTL`])
+    /// and may resolve a later Disk store or another node's pool confirmation.
     pub fn evict_pending_blocks(&self, block_hashes: &[u64], worker: &WorkerKey) -> Vec<u64> {
+        // HBM evictions only affect `hbm_tree` and must never wipe in-flight
+        // lower-tier offload metadata or skip tree removal when an offload
+        // confirmation is still in flight.
+        if matches!(worker.medium, StorageMedium::Npu | StorageMedium::Unknown) {
+            return block_hashes.to_vec();
+        }
+
         let mut state = self.offload_pool_state.write();
         let mut need_tree_removal = Vec::new();
 
         for &bh in block_hashes {
-            // Unconfirmed offload — never entered a tier.
+            // Unconfirmed offload — remove pending offload entry, and still
+            // allow tier removal (an O(1) no-op if never stored, while
+            // preventing ghost entries on multi-DP nodes when a previously
+            // confirmed block is re-offloaded and then evicted).
             if state.offload.remove(&bh).is_some() {
                 state.content.remove(&bh);
+                need_tree_removal.push(bh);
                 continue;
             }
             // Pool-first pending for this worker — may or may not be in a tier.

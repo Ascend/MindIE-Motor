@@ -2882,3 +2882,150 @@ fn v1_offload_uses_subscriber_once_and_preserves_confirmed_pool_content() {
         );
     }
 }
+
+struct PoolTestCtx {
+    idx: crate::indexer::Indexer,
+    ips: crate::protocols::HbmIpIndex,
+    seq: std::cell::Cell<u64>,
+}
+
+impl PoolTestCtx {
+    fn new(entries: &[(&str, &[(&str, u32)])]) -> Self {
+        let map = entries
+            .iter()
+            .map(|(ip, dps)| {
+                (
+                    (*ip).into(),
+                    dps.iter().map(|(i, d)| ((*i).into(), *d)).collect(),
+                )
+            })
+            .collect();
+        let (idx, ips) = (
+            crate::indexer::Indexer::new(),
+            std::sync::Arc::new(parking_lot::RwLock::new(map)),
+        );
+        Self {
+            idx,
+            ips,
+            seq: std::cell::Cell::new(0),
+        }
+    }
+
+    fn vllm(&self, inst: &str, ev: &VllmEvent) {
+        let (i, m) = (&self.idx, &[StorageMedium::Npu]);
+        apply_vllm_event(i, ev, "m", "t", inst, 0, m, MatchMode::None, &None, 4).unwrap();
+    }
+
+    fn store(&self, inst: &str, h: u64, toks: &[i64], med: Option<&str>) {
+        let ev = VllmEvent::BlockStored {
+            block_hashes: vec![h],
+            parent_block_hash: None,
+            token_ids: toks.to_vec(),
+            block_size: 4,
+            medium: med.map(Into::into),
+            group_idx: None,
+            identity: None,
+        };
+        self.vllm(inst, &ev);
+    }
+
+    fn pool(&self, sub: &str, et: &str, ip: Option<&str>, med: &str, h: u64) {
+        let id = self.seq.get() + 1;
+        self.seq.set(id);
+        let ev: PoolEvent = serde_json::from_value(serde_json::json!({
+            "event_id": id, "event_type": et, "model_name": "m", "tenant_id": "t",
+            "backend_id": ip, "medium": med, "seq_hashes": [h],
+        }))
+        .unwrap();
+        let (m, ips) = (&[StorageMedium::parse(med)], Some(self.ips.clone()));
+        apply_pool_event(&self.idx, &ev, "m", "t", sub, 0, m, MatchMode::IpOnly, &ips).unwrap();
+    }
+
+    fn q(
+        &self,
+        toks: &[i64],
+    ) -> std::collections::HashMap<String, crate::protocols::InstanceMatchData> {
+        self.idx
+            .query_profiled_with_global("m", "t", toks, 4, true)
+            .0
+            .unwrap()
+            .tenants
+            .remove("t")
+            .unwrap()
+    }
+}
+
+/// Bug 8B/8C + R-1/R-9: HBM/Unknown eviction preserves offload; multi-node re-offload, migration,
+/// post-TTL eviction, and YuanRong per-node multi-DP eviction leave zero ghosts.
+#[test]
+fn test_offload_eviction_reoffload_migration_and_yuanrong_pd_cleanup() {
+    let toks = [10, 20, 30, 40];
+    // (a) HBM & StorageMedium::Unknown eviction preserve in-flight state.offload.
+    let ctx = PoolTestCtx::new(&[("10.0.0.2", &[("d1", 0)])]);
+    ctx.store("p1", 0x111, &toks, None);
+    ctx.store("p1", 0x111, &toks, Some("cpu"));
+    ctx.vllm(
+        "p1",
+        &VllmEvent::BlockRemoved {
+            block_hashes: vec![0x111],
+            medium: None,
+            group_idx: None,
+            identity: None,
+        },
+    );
+    let entry = ctx.idx.get_or_create("m", "t");
+    assert!(entry.find_matches(&toks, 4).is_empty());
+    assert!(entry.offload_pool_state.read().offload.contains_key(&0x111));
+    let unk = WorkerKey {
+        instance_id: "p1".into(),
+        backend_id: "p1".into(),
+        dp_rank: 0,
+        medium: StorageMedium::Unknown,
+    };
+    assert_eq!(entry.evict_pending_blocks(&[0x111], &unk), vec![0x111]);
+    assert!(entry.offload_pool_state.read().offload.contains_key(&0x111));
+    ctx.pool("mc", "stored", Some("10.0.0.2"), "cpu", 0x111);
+    let dec = &ctx.q(&toks)["d1"];
+    assert_eq!((dec.cpu_global_hit, dec.dp["0"].cpu_end), (1, 1));
+
+    // (b) Multi-node re-offload refreshes content in-place; Node A evict keeps content for B CPU + A Disk.
+    let ctx = PoolTestCtx::new(&[
+        ("10.0.0.1", &[("p1", 0), ("p1", 1)]),
+        ("10.0.0.2", &[("d1", 0)]),
+    ]);
+    let entry = ctx.idx.get_or_create("m", "t");
+    ctx.store("p1", 0x333, &toks, Some("cpu"));
+    ctx.pool("mc", "stored", Some("10.0.0.1"), "cpu", 0x333);
+    ctx.store("d1", 0x333, &toks, Some("cpu"));
+    assert!(entry.offload_pool_state.read().offload.is_empty());
+    assert!(entry.offload_pool_state.read().content.contains_key(&0x333));
+
+    ctx.pool("mc", "removed", Some("10.0.0.1"), "cpu", 0x333);
+    assert!(entry.cpu_tiers.is_empty());
+    assert!(entry.offload_pool_state.read().content.contains_key(&0x333));
+    ctx.pool("mc", "stored", Some("10.0.0.2"), "cpu", 0x333);
+    ctx.pool("mc", "stored", Some("10.0.0.1"), "disk", 0x333);
+    assert!(entry.offload_pool_state.read().pending_pool.is_empty());
+    let t = ctx.q(&toks);
+    assert_eq!(t["d1"].dp["0"].cpu_end, 1);
+    let p = &t["p1"].dp;
+    assert_eq!(
+        (p["0"].cpu_end, p["0"].disk_end, p["1"].disk_end),
+        (0, 1, 1)
+    );
+
+    // Post-TTL content expiry + re-offload still evicts Node B cleanly.
+    entry.offload_pool_state.write().content.clear();
+    ctx.store("p1", 0x333, &toks, Some("cpu"));
+    assert!(entry.offload_pool_state.read().offload.contains_key(&0x333));
+    ctx.pool("mc", "removed", Some("10.0.0.2"), "cpu", 0x333);
+    assert!(entry.cpu_tiers.is_empty());
+
+    // (c) YuanRong per-node pool (`backend_id: None`, subscriber ID = IP) clears P+D DPs on eviction.
+    let ctx = PoolTestCtx::new(&[("10.0.9.1", &[("p1", 0), ("d1", 0)])]);
+    ctx.store("p1", 0x555, &[5, 6, 7, 8], Some("cpu"));
+    ctx.pool("10.0.9.1", "stored", None, "cpu", 0x555);
+    assert!(!ctx.idx.get_or_create("m", "t").cpu_tiers.is_empty());
+    ctx.pool("10.0.9.1", "removed", None, "cpu", 0x555);
+    assert!(ctx.idx.get_or_create("m", "t").cpu_tiers.is_empty());
+}
