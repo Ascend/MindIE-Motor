@@ -124,50 +124,123 @@ MindIE Motor 是面向大语言模型分布式推理的请求调度框架，提�
 ## 🚀 快速入门
 
 - **镜像获取**：单击 [链接](https://www.hiascend.com/developer/ascendhub/detail/f1690465f39847a8b0a1f9e5b36a03c4)，切换至“镜像下载”页签，即可获取官方完整的 MindIE Motor 镜像。
-- **环境准备**：安装前的软硬件准备见 [环境准备](./docs/zh/user_guide/environment_preparation.md)。
 - **快速部署**：启动服务、接口调用、精度与性能测试、停止服务见 [快速部署](./docs/zh/user_guide/quick_start.md)。
 
-## 📦 安装指南
+## 📦 部署指南
 
-### 硬件配置
+<h3 style="margin-left: 1.25em">硬件要求</h3>
 
-**节点说明**
+<div style="margin-left: 2.75em">
 
-- **通算节点**：以 CPU 为核心，通用性强，负责实例管理、请求调度等常规逻辑任务。
-- **智算节点**：以 NPU / GPU 等 AI 芯片为核心，擅长大规模并行计算，负责模型推理等重负载 AI 任务。
-- **协作方式**：通算节点负责实例管理与请求调度，智算节点负责模型推理，二者分工协作。通算节点为可选项；未配置时，Controller、Coordinator 和推理引擎均运行在智算节点。
+<table width="100%" style="table-layout: fixed">
+  <colgroup>
+    <col style="width: 12%">
+    <col style="width: 22%">
+    <col style="width: 22%">
+    <col style="width: 22%">
+    <col style="width: 22%">
+  </colgroup>
+  <tr>
+    <th align="left" rowspan="2">配置</th>
+    <th align="center" colspan="2">通算</th>
+    <th align="center" colspan="2">智算</th>
+  </tr>
+  <tr>
+    <th align="center">推荐配置</th>
+    <th align="center">最低要求</th>
+    <th align="center">推荐配置</th>
+    <th align="center">最低要求</th>
+  </tr>
+  <tr>
+    <td>CPU</td>
+    <td align="center">2 × 48 核，2.6 GHz</td>
+    <td align="center">20 核</td>
+    <td align="center">128 核</td>
+    <td align="center">64 核</td>
+  </tr>
+  <tr>
+    <td>内存</td>
+    <td align="center">8 × 32 GB（总计 256 GB）</td>
+    <td align="center">8 GB</td>
+    <td align="center">1,000 GB</td>
+    <td align="center">256 GB</td>
+  </tr>
+  <tr>
+    <td>硬盘</td>
+    <td align="center">12 × 1,920 GB SATA SSD（6 Gb/s）</td>
+    <td align="center">无明确限制</td>
+    <td align="center">12 × 1,920 GB SATA SSD（6 Gb/s）</td>
+    <td align="center">无明确限制</td>
+  </tr>
+</table>
 
-> **部署建议**：推理引擎（如 vLLM）部署在智算节点；Controller 和 Coordinator 优先部署在通算节点。
+<p><b>节点说明</b></p>
 
-**配置要求**
+<ul>
+<li><b>通算节点</b>：以 CPU 为核心，负责实例管理、请求调度等强逻辑性任务。</li>
+<li><b>智算节点</b>：以 NPU / GPU 等 AI 芯片为核心，擅长大规模并行计算，负责模型推理等重负载并行计算任务。</li>
+</ul>
 
-| 节点类型 | 配置项 | 推荐配置 | 最低要求 |
-| --- | --- | --- | --- |
-| 通算 | CPU 核心数与主频 | 2 × 48 核，2.6 GHz | 20 核 |
-| 通算 | 内存（DRAM） | 8 × 32 GB（总计 256 GB） | 8 GB |
-| 智算 | CPU 核心数与主频 | 128 核 | 64 核 |
-| 智算 | 内存（DRAM） | 1,000 GB | 256 GB |
-| 通算、智算 | 硬盘 | 12 × 1,920 GB SATA SSD（6 Gb/s） | 无明确限制 |
+</div>
 
-> 通算 CPU 最低要求按实例数计算。每个 Controller 实例需 4 核，每个 Coordinator 实例需 16 核，各部署 1 个实例时合计 20 核。
+<h3 style="margin-left: 1.25em">软件要求</h3>
 
-### 组件说明
+<div style="margin-left: 2.75em">
 
-| 组件 | 版本要求 | 说明 |
-| --- | --- | --- |
-| Docker | 18.x.x 或更高版本 | 宿主机容器 |
-| Python | 3.11 或更高版本 | 宿主机运行环境 |
-| Kubernetes | 1.17.x 或更高版本 | 集群编排平台 |
+<table width="100%">
+  <tr>
+    <th align="left">组件</th>
+    <th align="center">Kubernetes 部署</th>
+    <th align="center">Docker only部署</th>
+    <th align="center">Coordinator only部署</th>
+  </tr>
+  <tr>
+    <td>Ascend HDK</td>
+    <td align="center">✅</td>
+    <td align="center">✅</td>
+    <td align="center">✅</td>
+  </tr>
+  <tr>
+    <td>Docker ≥ 16.x.x</td>
+    <td align="center">✅</td>
+    <td align="center">✅</td>
+    <td align="center">✅</td>
+  </tr>
+  <tr>
+    <td>Python ≥ 3.11</td>
+    <td align="center">✅</td>
+    <td align="center">✅</td>
+    <td align="center">✅</td>
+  </tr>
+  <tr>
+    <td>Kubernetes ≥ 1.17.x</td>
+    <td align="center">✅</td>
+    <td align="center">—</td>
+    <td align="center">—</td>
+  </tr>
+  <tr>
+    <td>MindCluster</td>
+    <td align="center">✅</td>
+    <td align="center">—</td>
+    <td align="center">—</td>
+  </tr>
+</table>
 
-> 宿主机需安装 Docker 与 Python；集群需运行 Kubernetes。
+<p>依赖软件说明与安装方式见 <a href="./docs/zh/user_guide/environment_preparation.md">环境准备</a>。</p>
 
-### 镜像安装
+</div>
 
-基于 vLLM-Ascend 或 SGLang 基座镜像的构建步骤见 [准备 MindIE Motor 镜像](./docs/zh/user_guide/maintenance/build_motor_image_from_vllm_ascend.md)。
+<h3 style="margin-left: 1.25em">服务部署</h3>
+
+<div style="margin-left: 2.75em">
+
+<p>MindIE Motor提供多种服务部署方式，各部署方式差异与使用详见 <a href="./docs/zh/user_guide/deployment/README.md">部署方式说明</a>。</p>
+
+</div>
 
 ## 🔀 版本说明
 
-当前稳定版本为 3.2.0。组件配套、兼容性和更新说明见 [版本配套说明](./docs/zh/release_note_motor.md)。
+当前稳定版本为 3.3.0。组件配套、兼容性和更新说明见 [版本配套说明](./docs/zh/release_note_motor.md)。
 
 ## 🛠️ 贡献指南
 
