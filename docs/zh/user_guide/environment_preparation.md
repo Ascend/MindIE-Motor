@@ -2,7 +2,67 @@
 
 本文档介绍MindIE Motor部署所需要的环境准备工作，涵盖依赖组件说明、Ascend HDK与Docker安装、Kubernetes集群搭建、MindCluster组件安装以及节点标签设置等内容。
 
-## 依赖说明
+## 硬件要求
+
+<div style="margin-left: 2.75em">
+
+<table width="100%" style="table-layout: fixed">
+  <colgroup>
+    <col style="width: 12%">
+    <col style="width: 22%">
+    <col style="width: 22%">
+    <col style="width: 22%">
+    <col style="width: 22%">
+  </colgroup>
+  <tr>
+    <th align="left" rowspan="2">配置</th>
+    <th align="center" colspan="2">通算</th>
+    <th align="center" colspan="2">智算</th>
+  </tr>
+  <tr>
+    <th align="center">推荐配置</th>
+    <th align="center">最低要求</th>
+    <th align="center">推荐配置</th>
+    <th align="center">最低要求</th>
+  </tr>
+  <tr>
+    <td>CPU</td>
+    <td align="center">2 × 48 核，2.6 GHz</td>
+    <td align="center">20 核</td>
+    <td align="center">128 核</td>
+    <td align="center">64 核</td>
+  </tr>
+  <tr>
+    <td>内存</td>
+    <td align="center">8 × 32 GB（总计 256 GB）</td>
+    <td align="center">8 GB</td>
+    <td align="center">1,000 GB</td>
+    <td align="center">256 GB</td>
+  </tr>
+  <tr>
+    <td>硬盘</td>
+    <td align="center">12 × 1,920 GB SATA SSD（6 Gb/s）</td>
+    <td align="center">无明确限制</td>
+    <td align="center">12 × 1,920 GB SATA SSD（6 Gb/s）</td>
+    <td align="center">无明确限制</td>
+  </tr>
+</table>
+
+<p>通算 CPU 最低要求按实例数计算。每个 Controller 实例需 4 核，每个 Coordinator 实例需 16 核，各部署 1 个实例时合计 20 核。</p>
+
+<p><b>节点说明</b></p>
+
+<ul>
+<li><b>通算节点</b>：以 CPU 为核心，通用性强，负责实例管理、请求调度等常规逻辑任务。</li>
+<li><b>智算节点</b>：以 NPU / GPU 等 AI 芯片为核心，擅长大规模并行计算，负责模型推理等重负载 AI 任务。</li>
+<li><b>协作方式</b>：通算节点负责实例管理与请求调度，智算节点负责模型推理，二者分工协作。通算节点为可选项；未配置时，Controller、Coordinator 和推理引擎均运行在智算节点。</li>
+</ul>
+
+<p><b>部署建议</b>：推理引擎（如 vLLM）部署在智算节点；Controller 和 Coordinator 优先部署在通算节点。</p>
+
+</div>
+
+## 软件要求
 
 MindIE Motor依赖Kubernetes提供的容器编排能力，包括Pod部署、服务暴露、健康探针与故障重启，从而保证服务的安全运行；同时依赖MindCluster提供昇腾集群调度能力，实现NPU资源调度、故障自动恢复等功能。其部署示意图如[图1 K8s集群整体部署视图](#fig698114995216)所示，依赖的具体组件名称及功能说明如[表1 依赖列表](#table9819144513712)所示。
 
@@ -12,62 +72,30 @@ MindIE Motor依赖Kubernetes提供的容器编排能力，包括Pod部署、服�
 
 **表 1** 依赖列表<a name="table9819144513712"></a>
 
-|依赖包|软件说明|管理节点（master节点）是否安装|计算节点（worker节点）是否安装|
-|--|--|--|--|
-|**固件与驱动**|-|-|-|
-|Ascend HDK|NPU驱动工具，推理引擎依赖该组件。|Y|Y|
-|**镜像管理工具**|-|-|-|
-|Docker|镜像加载与使用。|Y|Y|
-|**Kubernetes**|-|-|-|
-|kubectl|Kubernetes的命令行工具。|Y|N|
-|kubeadm|创建和管理Kubernetes集群工具。|Y|Y|
-|kubelet|在集群中的每个节点上用来启动容器。|Y|Y|
-|**MindCluster**|-|-|-|
-|Ascend Device Plugin|基于Kubernetes设备插件机制，提供昇腾AI处理器的设备发现、分配和健康状态上报功能，使能Kubernetes管理昇腾AI处理器资源。需安装Ascend Docker Runtime后方可使用。|Y|Y|
-|ClusterD|使用整卡调度、静态vNPU调度、动态vNPU调度、断点续训、弹性训练、推理卡故障恢复或推理卡故障重调度的用户，必须安装ClusterD。|Y|N|
-|Volcano|基于开源Volcano调度插件机制，增加昇腾AI处理器的亲和性调度、故障重调度等特性，最大化发挥昇腾AI处理器计算性能。|Y|N|
-|Ascend Docker Runtime|提供Docker或Containerd的昇腾容器化支持，自动挂载所需文件和设备依赖。|Y|Y|
-|Infer Operator|创建推理实例Workload与Service，提供推理实例的手动扩缩容能力。|Y|N|
+|依赖包|最低版本|软件说明|管理节点（master节点）是否安装|计算节点（worker节点）是否安装|
+|--|--|--|--|--|
+|**固件与驱动**|-|-|-|-|
+|Ascend HDK|25.6.RC3.1|NPU驱动工具，推理引擎依赖该组件。|Y|Y|
+|**镜像管理工具**|-|-|-|-|
+|Docker|≥ 16.x.x|镜像加载与使用。|Y|Y|
+|**运行环境**|-|-|-|-|
+|Python|≥ 3.11|执行部署脚本。推理进程在容器内，不要求每台计算节点安装。|Y|N|
+|**Kubernetes 容器编排**|-|-|-|-|
+|kubectl|≥ 1.17.x（推荐 1.19.x）|Kubernetes的命令行工具。|Y|N|
+|kubeadm|≥ 1.17.x（推荐 1.19.x）|创建和管理Kubernetes集群工具。|Y|Y|
+|kubelet|≥ 1.17.x（推荐 1.19.x）|在集群中的每个节点上用来启动容器。|Y|Y|
+|**MindCluster 集群调度**|-|-|-|-|
+|Ascend Device Plugin|26.2.X以上|基于Kubernetes设备插件机制，提供昇腾AI处理器的设备发现、分配和健康状态上报功能，使能Kubernetes管理昇腾AI处理器资源。需安装Ascend Docker Runtime后方可使用。|Y|Y|
+|ClusterD|26.2.X以上|使用整卡调度、静态vNPU调度、动态vNPU调度、断点续训、弹性训练、推理卡故障恢复或推理卡故障重调度的用户，必须安装ClusterD。|Y|N|
+|Volcano|26.2.X以上|基于开源Volcano调度插件机制，增加昇腾AI处理器的亲和性调度、故障重调度等特性，最大化发挥昇腾AI处理器计算性能。|Y|N|
+|Ascend Docker Runtime|26.2.X以上|提供Docker或Containerd的昇腾容器化支持，自动挂载所需文件和设备依赖。|Y|Y|
+|Infer Operator|26.2.X以上|创建推理实例Workload与Service，提供推理实例的手动扩缩容能力。|Y|N|
 
 >[!NOTE] 说明
 >以上表格中的Y和N含义解释如下：
 >
 >- Y：表示需要安装。
 >- N：表示不需要安装。
-
-## 安装指南
-
-### 硬件配置
-
-**节点说明**
-
-- **通算节点**：以 CPU 为核心，通用性强，负责实例管理、请求调度等常规逻辑任务。
-- **智算节点**：以 NPU / GPU 等 AI 芯片为核心，擅长大规模并行计算，负责模型推理等重负载 AI 任务。
-- **协作方式**：通算节点负责实例管理与请求调度，智算节点负责模型推理，二者分工协作。通算节点为可选项；未配置时，Controller、Coordinator 和推理引擎均运行在智算节点。
-
-> **部署建议**：推理引擎（如 vLLM）部署在智算节点；Controller 和 Coordinator 优先部署在通算节点。
-
-**配置要求**
-
-| **节点类型** | **配置项** | **推荐配置** | **最低要求** |
-| --- | --- | --- | --- |
-| 通算 | CPU 核心数与主频 | 2 × 48 核，2.6 GHz | 20 核 |
-| 通算 | 内存（DRAM） | 8 × 32 GB（总计 256 GB） | 8 GB |
-| 智算 | CPU 核心数与主频 | 128 核 | 64 核 |
-| 智算 | 内存（DRAM） | 1,000 GB | 256 GB |
-| 通算、智算 | 硬盘 | 12 × 1,920 GB SATA SSD（6 Gb/s） | 无明确限制 |
-
-> 通算 CPU 最低要求按实例数计算。每个 Controller 实例需 4 核，每个 Coordinator 实例需 16 核，各部署 1 个实例时合计 20 核。
-
-### 版本说明
-
-| **组件** | **版本要求** | **说明** |
-| --- | --- | --- |
-| Docker | 18.x.x 或更高版本 | 宿主机容器 |
-| Python | 3.11 或更高版本 | 宿主机运行环境 |
-| Kubernetes | 1.17.x 或更高版本 | 集群编排平台 |
-
-> 宿主机需安装 Docker 与 Python；集群需运行 Kubernetes。
 
 ## Ascend HDK与Docker安装
 
@@ -78,7 +106,7 @@ MindIE Motor依赖Kubernetes提供的容器编排能力，包括Pod部署、服�
     >- Atlas 800I A2推理服务器：参考《Atlas A2 中心推理和训练硬件 xxx NPU驱动和固件安装指南》
     >- Atlas 800I A3超节点服务器：参考《Atlas A3 中心推理和训练硬件 xxx NPU驱动和固件安装指南》
 
-2. 用户在宿主机自行安装Docker（版本要求大于或等于18.x.x）。Docker的安装请参考[Docker安装指导](https://docs.docker.com/get-started/get-docker/)。
+2. 用户在宿主机自行安装Docker（版本要求大于或等于16.x.x）。Docker的安装请参考[Docker安装指导](https://docs.docker.com/get-started/get-docker/)。
 
 ## Kubernetes安装
 
@@ -459,7 +487,7 @@ MindIE Motor依赖Kubernetes提供的容器编排能力，包括Pod部署、服�
 
 ## MindCluster组件安装
 
-集群管理组件依赖MindCluster中的Ascend Docker Runtime、Ascend Device Plugin、ClusterD、Volcano和Infer Operator组件。其中，**管理节点需要安装全部组件；计算节点仅需要构建Ascend Device Plugin（推荐安装26.0.0及之后的版本）和Ascend Docker Runtime的镜像**。
+集群管理组件依赖MindCluster中的Ascend Docker Runtime、Ascend Device Plugin、ClusterD、Volcano和Infer Operator组件。在管理节点（k8s集群的master节点）安装下列 MindCluster 的全部组件；在计算节点（k8s集群的slave节点）只需安装 Ascend Docker Runtime组件，并在docker中加载 Ascend Device Plugin 镜像。
 
 1. 请参考《MindCluster 集群调度用户指南》的[安装前准备](https://gitcode.com/Ascend/mind-cluster/blob/master/docs/zh/scheduling/05_developer_guide/00_installation_deployment/00_manual_installation/01_preparing_for_installation.md)章节完成创建用户、创建日志目录、构建镜像和创建命名空间。
 2. 请参考《MindCluster 集群调度用户指南》的[Ascend Docker Runtime](https://gitcode.com/Ascend/mind-cluster/blob/master/docs/zh/scheduling/05_developer_guide/00_installation_deployment/00_manual_installation/02_ascend_docker_runtime.md)章节安装Ascend Docker Runtime。
