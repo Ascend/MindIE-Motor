@@ -84,6 +84,15 @@ class TestRouteRegistration:
         assert server.app is server._inference_app
 
 
+@pytest.mark.parametrize("path", sorted(INFERENCE_PATHS - {"/v1/models"}))
+@pytest.mark.parametrize("body", [b"null", b'{"m":"\xff"}', b'{"m":"\\ud800"}', b'{"n":NaN}', b'{"n":1e999}'])
+def test_invalid_json_rejected_before_routing(client_and_server, path, body):
+    client, _ = client_and_server
+    response = client.post(path, content=body, headers={"Content-Type": "application/json"})
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Invalid JSON request"
+
+
 class TestOpenAIRoutes:
     @pytest.mark.parametrize(
         ("path", "body"),

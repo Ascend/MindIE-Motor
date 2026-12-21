@@ -125,7 +125,7 @@ class LogCollector:
                     msg = self._socket.recv(zmq.NOBLOCK)
                     if msg == b"__SHUTDOWN__":
                         continue
-                    line = msg.decode("utf-8", errors="replace")
+                    line = msg.decode("utf-8", errors="backslashreplace")
                     self._file_handler.emit(
                         logging.LogRecord(
                             name="merged",

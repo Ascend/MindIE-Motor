@@ -94,7 +94,7 @@ def test_receive_recovers_and_preserves_log_order(dependencies, tmp_path: Path, 
     collector._run()
     records = [call.args[0] for call in dependencies.handler.return_value.emit.call_args_list]
     assert dependencies.handler.return_value.emit.call_count == 2
-    assert [record.getMessage() for record in records] == ["worker one: 中文", "worker two: �"]
+    assert [record.getMessage() for record in records] == ["worker one: 中文", r"worker two: \xff"]
     assert all(record.name == "merged" and record.levelno == logging.INFO for record in records)
     assert socket.recv.call_count == len(messages)
     socket.recv.assert_called_with(zmq.NOBLOCK)

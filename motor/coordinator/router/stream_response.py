@@ -356,7 +356,7 @@ class CommitAwareStreamingResponse(Response):
         if isinstance(error, UpstreamHTTPError) and error.body:
             try:
                 payload = json.loads(error.body)
-                encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+                encoded = json.dumps(payload, separators=(",", ":")).encode()
                 return b"data: " + encoded + b"\n\n"
             except (json.JSONDecodeError, UnicodeDecodeError):
                 pass
@@ -388,7 +388,7 @@ class CommitAwareStreamingResponse(Response):
                 "code": code,
             }
         }
-        return f"data: {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}\n\n".encode()
+        return f"data: {json.dumps(payload, separators=(',', ':'))}\n\n".encode()
 
     async def _finish(self, send: Send) -> None:
         if self._finished:

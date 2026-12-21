@@ -97,6 +97,7 @@ def test_init_swallows_zmq_error_at_each_stage(mock_zmq, stage):
     "message, expected_bytes",
     [
         ("plain ascii message", b"prefix plain ascii message"),
+        ("bad \ud800", b"prefix bad \\ud800"),
         ("中文日志消息", b"prefix \xe4\xb8\xad\xe6\x96\x87\xe6\x97\xa5\xe5\xbf\x97\xe6\xb6\x88\xe6\x81\xaf"),
     ],
 )

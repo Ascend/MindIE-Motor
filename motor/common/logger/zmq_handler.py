@@ -101,7 +101,7 @@ class ZmqPushHandler(logging.Handler):
 
         try:
             formatted = self.format(record)
-            self._socket.send(formatted.encode("utf-8"), zmq.NOBLOCK)
+            self._socket.send(formatted.encode("utf-8", errors="backslashreplace"), zmq.NOBLOCK)
         except zmq.ZMQError as e:
             if e.errno == zmq.EAGAIN:
                 # HWM full — buffer pressure, not a disconnection.
@@ -131,7 +131,7 @@ class ZmqPushHandler(logging.Handler):
             # Record formatting error — fall back to raw message text.
             fallback = getattr(record, "message", "") or str(record.msg)
             try:
-                self._socket.send(fallback.encode("utf-8"), zmq.NOBLOCK)
+                self._socket.send(fallback.encode("utf-8", errors="backslashreplace"), zmq.NOBLOCK)
             except zmq.ZMQError as e:
                 if e.errno == zmq.EAGAIN:
                     self._hwm_drops += 1

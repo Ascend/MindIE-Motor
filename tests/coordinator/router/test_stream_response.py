@@ -120,9 +120,10 @@ async def test_response_preserves_precommit_upstream_status_body_and_headers():
 
 
 @pytest.mark.asyncio
-async def test_response_preserves_upstream_json_as_sse_after_commit():
+@pytest.mark.parametrize("detail", ["decode failed", "decode \ud800"])
+async def test_response_preserves_upstream_json_as_sse_after_commit(detail):
     messages = []
-    error_body = b'{"error":{"message":"decode failed","code":503}}'
+    error_body = json.dumps({"error": {"message": detail, "code": 503}}).encode()
     controller = StreamCommitController.requiring({"engine"})
     controller.begin_attempt(1)
 
@@ -646,6 +647,7 @@ async def test_response_precommit_http_exception_preserves_status_detail_and_hea
     ("source_error", "expected_code"),
     [
         (httpx.ConnectError("connection refused"), 502),
+        (RuntimeError("cannot encode \ud800"), 500),
         (HTTPException(status_code=429, detail="engine busy"), 429),
     ],
 )

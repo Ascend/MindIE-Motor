@@ -21,6 +21,7 @@ import os
 from contextlib import asynccontextmanager
 from typing import Any
 
+import msgspec
 from anyio import fail_after
 from anyio.lowlevel import checkpoint_if_cancelled
 from fastapi import Depends, FastAPI, HTTPException, Request, status
@@ -92,6 +93,14 @@ _OPENAI_BOOL_ADAPTER = TypeAdapter(bool)
 def get_request_manager(request: Request) -> RequestManager:
     """FastAPI dependency: inject RequestManager from app.state."""
     return request.app.state.request_manager
+
+
+def _decode_inference_body(body: bytes) -> dict[str, Any]:
+    """Reject malformed UTF-8, invalid JSON values and non-object requests before field validation."""
+    try:
+        return msgspec.json.decode(body, type=dict)
+    except (msgspec.DecodeError, UnicodeDecodeError, RecursionError) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid JSON request") from exc
 
 
 def _validate_positive_int_field(body_json: dict[str, Any], field_name: str) -> None:
@@ -1132,11 +1141,8 @@ class InferenceServer(BaseCoordinatorServer):
 
     async def _handle_anthropic_count_tokens(self, request: Request) -> Response:
         body = await request.body()
-        try:
-            data = json.loads(body.decode("utf-8"))
-        except (ValueError, RecursionError) as exc:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid JSON request") from exc
-        if not isinstance(data, dict) or not isinstance(data.get("model"), str):
+        data = _decode_inference_body(body)
+        if not isinstance(data.get("model"), str):
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
                 "A JSON object with a model name is required",
@@ -1165,8 +1171,7 @@ class InferenceServer(BaseCoordinatorServer):
         request_manager: RequestManager,
     ):
         try:
-            body = await request.body()
-            body_json = json.loads(body.decode("utf-8"))
+            body_json = _decode_inference_body(await request.body())
             _validate_anthropic_request(body_json)
             if not await self._is_available():
                 raise HTTPException(
@@ -1196,8 +1201,7 @@ class InferenceServer(BaseCoordinatorServer):
         request_manager: RequestManager,
     ):
         try:
-            body = await request.body()
-            body_json = json.loads(body.decode("utf-8"))
+            body_json = _decode_inference_body(await request.body())
             _validate_openai_request(body_json, request_type)
             if not await self._is_available():
                 raise HTTPException(
@@ -1227,7 +1231,7 @@ class InferenceServer(BaseCoordinatorServer):
     ):
         """Validate and transparently route a native Responses create request."""
         try:
-            body_json = json.loads((await request.body()).decode("utf-8"))
+            body_json = _decode_inference_body(await request.body())
             _validate_responses_request(body_json)
             if not await self._is_available():
                 raise HTTPException(
@@ -1243,11 +1247,6 @@ class InferenceServer(BaseCoordinatorServer):
             )
         except HTTPException:
             raise
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid JSON format",
-            ) from error
         except Exception as error:
             logger.error("Failed to process Responses request: %s", error, exc_info=True)
             raise HTTPException(
