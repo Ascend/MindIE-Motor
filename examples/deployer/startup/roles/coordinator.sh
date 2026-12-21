@@ -27,15 +27,7 @@ fi
 
 # not necessary if no ccae
 python3 -m ccae_reporter.run Coordinator &
-motor_track_helper $!
 
 # Start the reporter before setting Motor's derived log path so it does not inherit it.
 setup_log_paths --role coordinator || exit 1
-if [ -n "${MOTOR_DOCKER_INFER_PORT:-}" ]; then
-    python3 -m motor.coordinator.main &
-    coordinator_pid=$!
-    motor_track_child "$coordinator_pid"
-    motor_supervise_children "$coordinator_pid"
-else
-    python3 -m motor.coordinator.main
-fi
+python3 -m motor.coordinator.main

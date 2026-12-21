@@ -144,9 +144,7 @@ def test_find_conflicts_ignores_self_owned():
         PlannedNodePort(31015, "a.yaml", "mindie-motor-coordinator-infer", "ns1", "Coordinator infer", 1025),
     ]
     cluster = {
-        31015: ClusterNodePort(
-            31015, "ns1", "mindie-motor-coordinator-infer", service_ports=frozenset({(1025, "TCP")})
-        ),
+        31015: ClusterNodePort(31015, "ns1", "mindie-motor-coordinator-infer"),
     }
     assert find_conflicts(planned, cluster, "ns1") == []
 
@@ -169,7 +167,7 @@ def test_find_conflicts_self_owned_first_does_not_hide_real_conflict():
         PlannedNodePort(31015, "b.yaml", "other-svc", "ns2", "Coordinator infer", 1025),
     ]
     cluster = {
-        31015: ClusterNodePort(31015, "ns1", "other", service_ports=frozenset({(1025, "TCP")})),
+        31015: ClusterNodePort(31015, "ns1", "other"),
     }
     conflicts = find_conflicts(planned, cluster, "ns1")
     assert len(conflicts) == 1
@@ -296,9 +294,9 @@ def test_resolve_and_rewrite_with_y(tmp_path: Path):
     assert "nodePort: 31016" in yaml_path.read_text(encoding="utf-8")
 
 
-def test_observability_resolve_with_user_port(tmp_path: Path):
+def test_resolve_with_user_port(tmp_path: Path):
     yaml_path = tmp_path / "svc.yaml"
-    _write_svc_yaml(yaml_path, "mindie-motor-coordinator-obs", "ns2", 31015, 1027)
+    _write_svc_yaml(yaml_path, "mindie-motor-coordinator-infer", "ns2", 31015, 1025)
     cluster = {31015: ClusterNodePort(31015, "ns1", "other")}
 
     with (
@@ -312,9 +310,9 @@ def test_observability_resolve_with_user_port(tmp_path: Path):
     assert "nodePort: 31520" in yaml_path.read_text(encoding="utf-8")
 
 
-def test_observability_resolve_n_keeps_port_and_writes_showlog_file(tmp_path: Path, monkeypatch):
+def test_resolve_n_keeps_port_and_writes_showlog_file(tmp_path: Path, monkeypatch):
     yaml_path = tmp_path / "svc.yaml"
-    _write_svc_yaml(yaml_path, "mindie-motor-coordinator-obs", "ns2", 31015, 1027)
+    _write_svc_yaml(yaml_path, "mindie-motor-coordinator-infer", "ns2", 31015, 1025)
     out_dir = tmp_path / "output_yamls"
     out_dir.mkdir()
     monkeypatch.setattr(C, "OUTPUT_ROOT_PATH", str(out_dir))
@@ -332,7 +330,7 @@ def test_observability_resolve_n_keeps_port_and_writes_showlog_file(tmp_path: Pa
     assert "nodePort: 31015" in yaml_path.read_text(encoding="utf-8")
     warn = (out_dir / C.NODEPORT_CONFLICT_COORDINATOR_FILE).read_text(encoding="utf-8")
     assert "already allocated" in warn
-    assert "coordinator_obs_node_port" in warn
+    assert "coordinator_infer_node_port" in warn
     assert "Suggested NodePort range: 30000-32767" in warn
 
 
@@ -371,22 +369,10 @@ def test_resolve_scaling_keeps_ports_owned_by_own_crd_services(tmp_path: Path):
     yaml_path = tmp_path / "infer.yaml"
     _write_infer_service_set_yaml(yaml_path, "mindie-b")
     cluster = {
-        31015: ClusterNodePort(
-            31015,
-            "mindie-b",
-            "mindie-motor-coordinator-infer-vllm-0-coordinator",
-            service_ports=frozenset({(1025, "TCP")}),
-        ),
-        31017: ClusterNodePort(
-            31017,
-            "mindie-b",
-            "mindie-motor-coordinator-obs-vllm-0-coordinator",
-            service_ports=frozenset({(1027, "TCP")}),
-        ),
+        31015: ClusterNodePort(31015, "mindie-b", "mindie-motor-coordinator-infer-vllm-0-coordinator"),
+        31017: ClusterNodePort(31017, "mindie-b", "mindie-motor-coordinator-obs-vllm-0-coordinator"),
         # Non-zero index: InferServiceSet replicas > 1 must still be recognised as ours.
-        31027: ClusterNodePort(
-            31027, "mindie-b", "mindie-motor-observability-vllm-1-controller", service_ports=frozenset({(1027, "TCP")})
-        ),
+        31027: ClusterNodePort(31027, "mindie-b", "mindie-motor-observability-vllm-1-controller"),
     }
 
     with (
@@ -418,9 +404,9 @@ def test_purpose_for_accepts_non_string_service_name():
     assert "Service" in _purpose_for(12345, None)
 
 
-def test_observability_resolve_non_tty_treats_as_n(tmp_path: Path, monkeypatch):
+def test_resolve_non_tty_treats_as_n(tmp_path: Path, monkeypatch):
     yaml_path = tmp_path / "svc.yaml"
-    _write_svc_yaml(yaml_path, "mindie-motor-coordinator-obs", "ns2", 31015, 1027)
+    _write_svc_yaml(yaml_path, "mindie-motor-coordinator-infer", "ns2", 31015, 1025)
     out_dir = tmp_path / "output_yamls"
     out_dir.mkdir()
     monkeypatch.setattr(C, "OUTPUT_ROOT_PATH", str(out_dir))
@@ -510,9 +496,9 @@ def test_write_controller_conflict_file(tmp_path: Path, monkeypatch):
     assert (out_dir / C.NODEPORT_CONFLICT_COORDINATOR_FILE).read_text(encoding="utf-8") == ""
 
 
-def test_observability_invalid_user_port_reprompts_then_y(tmp_path: Path):
+def test_invalid_user_port_reprompts_then_y(tmp_path: Path):
     yaml_path = tmp_path / "svc.yaml"
-    _write_svc_yaml(yaml_path, "mindie-motor-coordinator-obs", "ns2", 31015, 1027)
+    _write_svc_yaml(yaml_path, "mindie-motor-coordinator-infer", "ns2", 31015, 1025)
     cluster = {31015: ClusterNodePort(31015, "ns1", "other")}
 
     with (
@@ -525,11 +511,11 @@ def test_observability_invalid_user_port_reprompts_then_y(tmp_path: Path):
     assert remapping[31015] == 31016
 
 
-def test_observability_user_port_rejects_other_planned_service_port(tmp_path: Path):
-    yaml_a = tmp_path / "coord-obs.yaml"
+def test_user_port_rejects_other_planned_service_port(tmp_path: Path):
+    yaml_a = tmp_path / "infer.yaml"
     yaml_b = tmp_path / "obs.yaml"
-    _write_svc_yaml(yaml_a, "mindie-motor-coordinator-obs", "ns2", 31015, 1027)
-    _write_svc_yaml(yaml_b, "mindie-motor-controller-observability", "ns2", 31017, 1027)
+    _write_svc_yaml(yaml_a, "mindie-motor-coordinator-infer", "ns2", 31015, 1025)
+    _write_svc_yaml(yaml_b, "mindie-motor-coordinator-obs", "ns2", 31017, 1027)
     cluster = {31015: ClusterNodePort(31015, "ns1", "other")}
 
     with (
@@ -542,11 +528,11 @@ def test_observability_user_port_rejects_other_planned_service_port(tmp_path: Pa
     assert remapping[31015] == 32000
 
 
-def test_observability_same_port_multiple_services_prompts_once(tmp_path: Path):
+def test_same_port_multiple_services_prompts_once(tmp_path: Path):
     yaml_a = tmp_path / "a.yaml"
     yaml_b = tmp_path / "b.yaml"
-    _write_svc_yaml(yaml_a, "svc-a", "ns2", 31015, 1027)
-    _write_svc_yaml(yaml_b, "svc-b", "ns2", 31015, 1027)
+    _write_svc_yaml(yaml_a, "svc-a", "ns2", 31015, 1025)
+    _write_svc_yaml(yaml_b, "svc-b", "ns2", 31015, 1025)
     cluster = {31015: ClusterNodePort(31015, "ns1", "other")}
     answers = ["N"]
 
@@ -583,16 +569,14 @@ def test_tui_reader_replaces_builtin_input(tmp_path: Path):
         remapping = resolve_and_rewrite_nodeports([str(yaml_path)], "ns2")
 
     assert remapping[31015] == 31016
-    assert prompts == [
-        "Coordinator 推理端口 31015 已被占用，是否使用新端口 31016？输入 y 确认，其他输入将取消部署 [y/n]："
-    ]
+    assert prompts == ["[NodePort] 31015 (Coordinator infer) -> y / <port> / N: "]
     assert "nodePort: 31016" in yaml_path.read_text(encoding="utf-8")
 
 
-def test_observability_tui_reader_cancel_keeps_conflicting_port(tmp_path: Path, monkeypatch):
+def test_tui_reader_cancel_keeps_conflicting_port(tmp_path: Path, monkeypatch):
     """Esc / empty Enter from the TUI means N: keep the port and warn."""
     yaml_path = tmp_path / "svc.yaml"
-    _write_svc_yaml(yaml_path, "mindie-motor-coordinator-obs", "ns2", 31015, 1027)
+    _write_svc_yaml(yaml_path, "mindie-motor-coordinator-infer", "ns2", 31015, 1025)
     out_dir = tmp_path / "output_yamls"
     out_dir.mkdir()
     monkeypatch.setattr(C, "OUTPUT_ROOT_PATH", str(out_dir))
@@ -635,10 +619,10 @@ def test_tui_reader_exception_aborts_without_remap(tmp_path: Path):
     assert "nodePort: 31015" in yaml_path.read_text(encoding="utf-8")
 
 
-def test_observability_tui_reader_reprompts_after_invalid_answer(tmp_path: Path):
+def test_tui_reader_reprompts_after_invalid_answer(tmp_path: Path):
     """An unusable answer must re-prompt through the same reader."""
     yaml_path = tmp_path / "svc.yaml"
-    _write_svc_yaml(yaml_path, "mindie-motor-coordinator-obs", "ns2", 31015, 1027)
+    _write_svc_yaml(yaml_path, "mindie-motor-coordinator-infer", "ns2", 31015, 1025)
     cluster = {31015: ClusterNodePort(31015, "ns1", "other")}
     answers = iter(["maybe", "31520"])
     calls: list[str] = []
@@ -656,201 +640,3 @@ def test_observability_tui_reader_reprompts_after_invalid_answer(tmp_path: Path)
 
     assert remapping[31015] == 31520
     assert len(calls) == 2
-
-
-@pytest.mark.parametrize("answer", ["N", "", "31520", "maybe", "yes", None, EOFError(), "detached"])
-def test_infer_nodeport_requires_y_before_yaml_rewrite(tmp_path, monkeypatch, answer):
-    yaml_path = tmp_path / "svc.yaml"
-    _write_svc_yaml(yaml_path, "mindie-motor-coordinator-infer", "ns2", 31015, 1025)
-    out_dir = tmp_path / "warnings"
-    out_dir.mkdir()
-    monkeypatch.setattr(C, "OUTPUT_ROOT_PATH", str(out_dir))
-    before = yaml_path.read_bytes()
-    cluster = {31015: ClusterNodePort(31015, "ns1", "other")}
-    with (
-        patch("lib.nodeport_allocator.collect_cluster_nodeports", return_value=cluster),
-        patch("lib.nodeport_allocator.sys.stdin") as stdin,
-        patch("builtins.input") as prompt,
-    ):
-        stdin.isatty.return_value = answer != "detached"
-        if answer is None:
-            set_conflict_prompt_reader(lambda _: None)
-        elif isinstance(answer, EOFError):
-            prompt.side_effect = answer
-        else:
-            prompt.return_value = answer
-        with pytest.raises(RuntimeError, match="取消"):
-            resolve_and_rewrite_nodeports([str(yaml_path)], "ns2")
-    assert yaml_path.read_bytes() == before
-    assert all(not file.read_text().strip() for file in out_dir.iterdir())
-    if answer not in (None, "detached"):
-        prompt.assert_called_once_with(
-            "Coordinator 推理端口 31015 已被占用，是否使用新端口 31016？输入 y 确认，其他输入将取消部署 [y/n]："
-        )
-    else:
-        prompt.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("role", "port", "answer", "new_port"),
-    [
-        (C.COORDINATOR, 1025, "y", 31016),
-        (C.COORDINATOR, 1025, "N", None),
-        (C.COORDINATOR, 1025, "31520", None),
-        (C.COORDINATOR, 1027, "y", None),
-        (C.CONTROLLER, 1027, "y", None),
-    ],
-)
-def test_rbg_nodeport_preflight_only_offers_inference(role, port, answer, new_port):
-    from lib.nodeport_allocator import check_rbg_nodeports
-
-    service = {
-        "metadata": {"namespace": "ns2", "name": "test", "labels": {C.RBG_ROLE_LABEL: role}},
-        "spec": {"ports": [{"port": port, "nodePort": 31015}]},
-    }
-    online = {
-        "metadata": {"namespace": "ns1", "name": "foreign"},
-        "spec": {"ports": [{"port": port, "nodePort": 31015}]},
-    }
-    with (
-        patch("lib.nodeport_allocator.subprocess.run") as query,
-        patch("lib.nodeport_allocator.sys.stdin") as stdin,
-        patch("builtins.input", return_value=answer) as prompt,
-    ):
-        query.return_value.returncode = 0
-        query.return_value.stdout = json.dumps({"items": [online]})
-        stdin.isatty.return_value = True
-        if new_port is not None:
-            check_rbg_nodeports([service], current={}, resolve_inference=True)
-        else:
-            with pytest.raises(RuntimeError):
-                check_rbg_nodeports([service], current={}, resolve_inference=True)
-    assert service["spec"]["ports"][0]["nodePort"] == (new_port or 31015)
-    if port == 1025:
-        prompt.assert_called_once_with(
-            "Coordinator 推理端口 31015 已被占用，是否使用新端口 31016？输入 y 确认，其他输入将取消部署 [y/n]："
-        )
-    else:
-        prompt.assert_not_called()
-
-
-def test_health_check_nodeport_is_reserved_even_for_same_service_name():
-    live = {
-        "metadata": {"namespace": "ns", "name": "infer"},
-        "spec": {"healthCheckNodePort": 31015, "ports": [{"port": 80, "nodePort": 31016}]},
-    }
-    with patch("lib.nodeport_allocator.subprocess.run") as query:
-        query.return_value.returncode = 0
-        query.return_value.stdout = json.dumps({"items": [live]})
-        cluster = collect_cluster_nodeports()
-    planned = [PlannedNodePort(31015, "svc.yaml", "infer", "ns", "Coordinator infer", 1025)]
-    conflicts = find_conflicts(planned, cluster, "ns")
-    assert allocate_free_ports(conflicts, cluster, planned) == {31015: 31017}
-
-
-def test_inference_identification_with_udp_declared_before_tcp(tmp_path):
-    from lib.nodeport_allocator import rendered_inference_nodeport
-
-    path = tmp_path / "svc.yaml"
-    path.write_text(
-        "kind: Service\nmetadata: {name: infer, namespace: ns}\nspec:\n  ports:\n"
-        "    - {port: 1025, nodePort: 31015, protocol: UDP}\n"
-        "    - {port: 1025, nodePort: 31016, protocol: TCP}\n",
-        encoding="utf-8",
-    )
-    assert rendered_inference_nodeport(str(path), "infer") == 31016
-    path.write_text(path.read_text(encoding="utf-8").replace("31016", "31015"), encoding="utf-8")
-    planned = collect_planned_nodeports([str(path)])
-    conflicts = find_conflicts(planned, {31015: ClusterNodePort(31015, "other", "busy")}, "ns")
-    assert [item.purpose for item, _ in conflicts] == ["Coordinator infer"]
-
-
-def test_rbg_moves_shared_udp_tcp_allocation_and_skips_health_port():
-    from lib.nodeport_allocator import check_rbg_nodeports
-
-    service = {
-        "metadata": {"namespace": "ns", "name": "infer", "labels": {C.RBG_ROLE_LABEL: C.COORDINATOR}},
-        "spec": {
-            "ports": [
-                {"port": 53, "protocol": "UDP", "nodePort": 31015},
-                {"port": 1025, "protocol": "TCP", "nodePort": 31015},
-            ]
-        },
-    }
-    foreign = {
-        "metadata": {"namespace": "other", "name": "busy"},
-        "spec": {"healthCheckNodePort": 31015, "ports": [{"port": 80, "nodePort": 31016}]},
-    }
-    with patch("lib.nodeport_allocator.subprocess.run") as query:
-        query.return_value.returncode = 0
-        query.return_value.stdout = json.dumps({"items": [foreign]})
-        prompts = []
-        set_conflict_prompt_reader(lambda prompt: prompts.append(prompt) or "y")
-        check_rbg_nodeports([service], current={}, resolve_inference=True)
-    assert len(prompts) == 1 and "31017" in prompts[0]
-    assert [p["nodePort"] for p in service["spec"]["ports"]] == [31017, 31017]
-
-
-@pytest.mark.parametrize("live_name", ["infer", "infer-vllm-0-coordinator"])
-@pytest.mark.parametrize(
-    "online_port,protocol,expected", [(1027, "TCP", True), (1025, "UDP", True), (1025, "TCP", False)]
-)
-def test_service_owns_only_its_matching_port_and_protocol(live_name, online_port, protocol, expected):
-    live = {
-        "metadata": {"namespace": "ns", "name": live_name},
-        "spec": {
-            "ports": [
-                {"port": online_port, "protocol": protocol, "nodePort": 31015},
-                {"port": 80, "nodePort": 31016},
-            ]
-        },
-    }
-    with patch("lib.nodeport_allocator.subprocess.run") as query:
-        query.return_value.returncode = 0
-        query.return_value.stdout = json.dumps({"items": [live]})
-        cluster = collect_cluster_nodeports()
-    item = PlannedNodePort(31015, "svc.yaml", "infer", "ns", "Coordinator infer", 1025, "vllm", "coordinator")
-    conflicts = find_conflicts([item], cluster, "ns")
-    assert bool(conflicts) is expected
-    if expected:
-        assert allocate_free_ports(conflicts, cluster, [item]) == {31015: 31017}
-
-
-@pytest.mark.parametrize("udp_port,expected_port", [(53, 31015), (5353, 31016)])
-def test_both_allocators_match_companion_protocol_and_offer_inference_port(udp_port, expected_port):
-    from lib.nodeport_allocator import check_rbg_nodeports
-
-    meta = {
-        "namespace": "ns",
-        "name": "infer",
-        "uid": "1",
-        "resourceVersion": "2",
-        "labels": {C.RBG_ROLE_LABEL: C.COORDINATOR},
-    }
-    service = {
-        "metadata": meta,
-        "spec": {"ports": [{"port": 1025, "nodePort": 31015}, {"port": 53, "protocol": "UDP", "nodePort": 31015}]},
-    }
-    live = {
-        "metadata": meta,
-        "spec": {
-            "ports": [{"port": 1025, "nodePort": 31015}, {"port": udp_port, "protocol": "UDP", "nodePort": 31015}]
-        },
-    }
-    planned = [
-        PlannedNodePort(31015, "svc.yaml", "infer", "ns", "Coordinator infer", 1025),
-        PlannedNodePort(31015, "svc.yaml", "infer", "ns", "Service infer", 53, protocol="UDP"),
-    ]
-    with patch("lib.nodeport_allocator.subprocess.run") as query:
-        query.return_value.returncode = 0
-        query.return_value.stdout = json.dumps({"items": [live]})
-        conflicts = find_conflicts(planned, collect_cluster_nodeports(), "ns")
-        prompts = []
-        set_conflict_prompt_reader(lambda line: prompts.append(line) or "y")
-        check_rbg_nodeports([service], current={"infer": live}, resolve_inference=True)
-    if expected_port == 31015:
-        assert not conflicts and not prompts
-    else:
-        assert [item.purpose for item, _ in conflicts] == ["Coordinator infer"]
-        assert len(prompts) == 1 and str(expected_port) in prompts[0]
-    assert {entry["nodePort"] for entry in service["spec"]["ports"]} == {expected_port}

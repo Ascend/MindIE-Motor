@@ -131,7 +131,6 @@ repos:
       # --- Header check & cleanup ---
       # Removes useless coding/shebang lines; ensures Mulan PSL v2 license block is present.
       # Excludes pre-commit/ (hook scripts must be executable → need shebang).
-      # The inference listener is installed as an executable wheel script and needs its shebang.
       - id: check-header
         name: header check & cleanup
         entry: pre-commit/check_header.py
@@ -140,7 +139,6 @@ repos:
         exclude: >
           (?x)^(
             pre-commit/|
-            examples/deployer/lib/motor_infer_listener\.py$|
             build/|
             .*_pb2\.py$|
             .*_pb2_grpc\.py$|

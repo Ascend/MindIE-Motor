@@ -42,15 +42,6 @@ if [ ! -f "$_port_env_file" ]; then
 fi
 # shellcheck disable=SC1090
 source "$_port_env_file"
-if [ -n "${MOTOR_DOCKER_INFER_PORT:-}" ]; then
-    if ! python3 -c 'import json, sys
-with open(sys.argv[1], encoding="utf-8") as plan:
-    port = json.load(plan)["coordinator"]["coordinator_api_infer_port"]
-sys.exit(0 if int(port) == int(sys.argv[2]) else 1)' "$MOTOR_PORT_PLAN" "$MOTOR_DOCKER_INFER_PORT"; then
-        echo "无法使用已选的 Coordinator 推理端口 $MOTOR_DOCKER_INFER_PORT，请重新部署。" >&2
-        exit 1
-    fi
-fi
 
 # set_kv_store_env is generated at deploy time and exports the original ports.
 # Put the planned ports back after it runs.
@@ -103,8 +94,7 @@ motor_track_helper $!
     setup_log_paths --role "$ROLE" || exit 1
     exec python3 -m motor.coordinator.main
 ) &
-coordinator_pid=$!
-motor_track_child "$coordinator_pid"
+motor_track_child $!
 
 set_controller_env
 
@@ -228,5 +218,5 @@ else
     done
 fi
 
-motor_supervise_children "$coordinator_pid"
+motor_supervise_children
 exit $?

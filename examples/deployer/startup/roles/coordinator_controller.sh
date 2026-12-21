@@ -40,8 +40,7 @@ motor_track_helper $!
     setup_log_paths --role "$ROLE" || exit 1
     exec python3 -m motor.coordinator.main
 ) &
-coordinator_pid=$!
-motor_track_child "$coordinator_pid"
+motor_track_child $!
 
 set_controller_env
 # not necessary if no ccae
@@ -54,5 +53,5 @@ motor_track_helper $!
 ) &
 motor_track_child $!
 
-motor_supervise_children "$coordinator_pid"
+motor_supervise_children
 exit $?

@@ -55,7 +55,6 @@ setup(
     version=_read_version(),
     description="A Python package named motor.",
     packages=find_packages(exclude=["tests", "tests.*"]),
-    scripts=["examples/deployer/lib/motor_infer_listener.py"],
     python_requires=">=3.11",
     install_requires=[],
     package_data=_package_data,
