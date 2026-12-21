@@ -443,6 +443,7 @@ def _configure_ccae_reporter_role(infer_doc, user_config):
     if not containers:
         return
     container = containers[0]
+    container[C.IMAGE] = resolve_workload_image(user_config)
 
     controller_port = _ccae_reporter_port(
         user_config, C.MOTOR_CONTROLLER_CONFIG, "controller_api_port", C.DEFAULT_CONTROLLER_API_PORT

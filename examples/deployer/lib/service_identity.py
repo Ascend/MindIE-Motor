@@ -60,6 +60,7 @@ _OWNED_COMPONENTS = frozenset(
         "mindie-motor-kv-store",
         "mindie-motor-kv-conductor",
         "mindie-motor-mf-store",
+        C.CCAE_REPORTER_APP_LABEL,
     }
 )
 

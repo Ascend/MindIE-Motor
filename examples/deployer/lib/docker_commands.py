@@ -340,7 +340,12 @@ def render(
     kv_conductor = kv_conductor_enabled(user_config)
     engine_template = _engine_template_name(deploy.get("hardware_type"))
     reporter = (
-        _ccae_reporter_entry(in_container, controller_ip=controller_ip, coordinator_ip=coordinator_ip)
+        _ccae_reporter_entry(
+            in_container,
+            controller_ip=controller_ip,
+            coordinator_ip=coordinator_ip,
+            probe_services=probe_services,
+        )
         if ccae_reporter_enabled(user_config)
         else None
     )
@@ -443,11 +448,13 @@ def _ccae_reporter_entry(
     *,
     controller_ip: str | None = None,
     coordinator_ip: str | None = None,
+    probe_services: set[str] | None = None,
 ) -> tuple[str, list[str]]:
     """CCAE Reporter 独占一个容器，只连 Controller / Coordinator，不挂 NPU。
 
     ``controller_ip`` / ``coordinator_ip`` let a cross-host deployment point the
     Reporter at the management host instead of always using server 1.
+    Probe discovery omits the matching direct IP, the same way other roles do.
     """
     argv = ["--start"] if in_container else []
     argv.extend(
@@ -456,12 +463,13 @@ def _ccae_reporter_entry(
             CCAE_REPORTER_CONTAINER_NAME,
             "--role",
             CCAE_REPORTER_ROLE,
-            "--controller-ip",
-            controller_ip or _SERVER1_IP,
-            "--coordinator-ip",
-            coordinator_ip or _SERVER1_IP,
         ]
     )
+    probed = probe_services or set()
+    if "controller" not in probed:
+        argv.extend(["--controller-ip", controller_ip or _SERVER1_IP])
+    if "coordinator" not in probed:
+        argv.extend(["--coordinator-ip", coordinator_ip or _SERVER1_IP])
     return "CCAE Reporter", argv
 
 

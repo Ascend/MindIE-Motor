@@ -43,6 +43,11 @@ from lib.utils import (
 # Per-role Pod labels used by multi-deployment and InferServiceSet workloads.
 _CONTROLLER_APP_LABEL = "mindie-motor-controller"
 _COORDINATOR_APP_LABEL = "mindie-motor-coordinator"
+# Single-container Controller shares the Pod IP with Coordinator, so unset
+# listen ports default to 2026/2027. Keep these aligned with
+# motor.common.utils.single_container_ports.
+_SINGLE_CONTAINER_CONTROLLER_API_PORT = 2026
+_SINGLE_CONTAINER_CONTROLLER_OBS_PORT = 2027
 
 
 def _int_port(value, default: int) -> int:
@@ -86,11 +91,31 @@ def _load_reporter_template(template_yaml: str) -> dict:
     return docs[0]
 
 
-def _service_ports(user_config: dict) -> tuple[int, int, int]:
-    """Controller API / Controller observability / Coordinator observability ports."""
+def _is_single_container(user_config: dict, app_name: str | None = None) -> bool:
+    if app_name:
+        return True
+    deploy_config = user_config.get(C.MOTOR_DEPLOY_CONFIG)
+    if not isinstance(deploy_config, dict):
+        return False
+    return deploy_config.get(C.DEPLOY_MODE_CONFIG_KEY) == C.DEPLOY_MODE_SINGLE_CONTAINER
+
+
+def _service_ports(user_config: dict, single_container: bool = False) -> tuple[int, int, int]:
+    """Controller API / Controller observability / Coordinator observability ports.
+
+    Service ports stay 1026/1027. ``targetPort`` follows the process listen port:
+    separate Controller Pods keep 1026/1027, while single-container Controller
+    defaults to 2026/2027 unless user_config sets the ports explicitly.
+    """
+    controller_api_default = (
+        _SINGLE_CONTAINER_CONTROLLER_API_PORT if single_container else C.DEFAULT_CONTROLLER_API_PORT
+    )
+    controller_obs_default = (
+        _SINGLE_CONTAINER_CONTROLLER_OBS_PORT if single_container else C.DEFAULT_CONTROLLER_OBS_PORT
+    )
     return (
-        _api_port(user_config, C.MOTOR_CONTROLLER_CONFIG, "controller_api_port", C.DEFAULT_CONTROLLER_API_PORT),
-        _api_port(user_config, C.MOTOR_CONTROLLER_CONFIG, "observability_api_port", C.DEFAULT_CONTROLLER_OBS_PORT),
+        _api_port(user_config, C.MOTOR_CONTROLLER_CONFIG, "controller_api_port", controller_api_default),
+        _api_port(user_config, C.MOTOR_CONTROLLER_CONFIG, "observability_api_port", controller_obs_default),
         _api_port(user_config, C.MOTOR_COORDINATOR_CONFIG, "coordinator_obs_port", C.DEFAULT_COORDINATOR_OBS_PORT),
     )
 
@@ -104,7 +129,9 @@ def build_access_services(user_config: dict, app_name: str | None = None) -> lis
     """
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
     namespace = deploy_config[C.CONFIG_JOB_ID]
-    controller_api_port, controller_obs_port, coordinator_obs_port = _service_ports(user_config)
+    controller_api_port, controller_obs_port, coordinator_obs_port = _service_ports(
+        user_config, single_container=_is_single_container(user_config, app_name)
+    )
     controller_selector = {C.APP: app_name or _CONTROLLER_APP_LABEL}
     coordinator_selector = {C.APP: app_name or _COORDINATOR_APP_LABEL}
     return [
