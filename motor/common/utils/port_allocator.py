@@ -192,12 +192,13 @@ def _parse_host_port(address: str, default_port: int) -> tuple[str, int]:
     if not address:
         return "", default_port
     host, port_str = split_address(address)
+    host = host or "127.0.0.1"
     if not port_str:
-        return host or "127.0.0.1", default_port
+        return host, default_port
     try:
-        return host or "127.0.0.1", int(port_str)
+        return host, int(port_str)
     except ValueError:
-        return address, default_port
+        return host, default_port
 
 
 def _strip_endpoint_host(endpoint: str) -> str:
