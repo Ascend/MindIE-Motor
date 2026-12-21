@@ -15,6 +15,25 @@ import stat
 import socket
 
 
+LOG_UPLOAD_ENV = "CCAE_REPORTER_LOG_UPLOAD"
+
+_FALSY_ENV_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def log_upload_enabled() -> bool:
+    """Whether the local log-read / Kafka upload pipeline is enabled.
+
+    A standalone Reporter may run on a different host than Controller and
+    Coordinator and therefore cannot read their log files; deployments switch
+    the pipeline off with ``CCAE_REPORTER_LOG_UPLOAD=0``. The pipeline itself is
+    kept in place for the log-upload follow-up requirement.
+    """
+    raw = os.getenv(LOG_UPLOAD_ENV)
+    if raw is None:
+        return True
+    return raw.strip().lower() not in _FALSY_ENV_VALUES
+
+
 def format_address(host, port):
     try:
         if isinstance(ipaddress.ip_address(host.strip("[]")), ipaddress.IPv6Address):

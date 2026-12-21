@@ -40,8 +40,7 @@ MindIE Motor核心组件定义如下：
 作为集群的**状态管控器和决策大脑**，负责全局业务状态管控及RAS能力决策。
 
 - **FaultManager**：故障管理模块，负责接收故障上报并执行隔离、重启、自愈恢复等操作。
-- **InsManager**：实例管理器，负责PD实例身份（Prefill 或 Decode）的分配与动态调整。
-- **CCAEReporter**：运维管理信息上报，将实例状态及Metrics信息同步至[CCAE](https://www.hiascend.com/software/ccae)等运维管理平台。
+- **InsManager**：实例管理器，负责 PD 实例身份（Prefill 或 Decode）的分配与动态调整。
 - **EventPusher**：事件推送器，同步实例状态信息给Coordinator。
 
 ### Deployer
@@ -52,6 +51,7 @@ MindIE Motor核心组件定义如下：
 - **Probe**：[健康探针](https://kubernetes.io/zh-cn/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/)配置脚本。
 - **LogCollector**：Kubernetes日志收集脚本。
 - **BootHelper**：容器启动脚本，自动配置环境变量。
+- **CCAE Reporter**（可选）：独立部署的北向适配服务，将 Controller 的实例状态、告警和 Metrics 信息上报至 CCAE 等运维管理平台，不随 Controller / Coordinator 启动。
 
 ### NodeManager
 

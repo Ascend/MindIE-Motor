@@ -265,14 +265,12 @@ def test_single_container_script_isolates_paths_and_preserves_role_environment(t
             "coordinator-0",
             "kv_store-0",
             "kv_conductor-0",
-            "reporter-controller-0",
-            "reporter-coordinator-0",
             "parent-0",
         }
         | engines
     )
     assert observed["kv_conductor-0"]["argv"] == ["--host", "::" if hybrid else "0.0.0.0", "--port", "13333"]
-    for name in ("kv_store-0", "reporter-controller-0", "reporter-coordinator-0", "parent-0"):
+    for name in ("kv_store-0", "parent-0"):
         assert "MOTOR_LOG_PATH" not in observed[name]
         assert "SERVICE_ENGINE_LOG_PATH" not in observed[name]
         assert "TORCHINDUCTOR_CACHE_DIR" not in observed[name]

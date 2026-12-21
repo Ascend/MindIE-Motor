@@ -560,10 +560,10 @@ set_mf_store_env() {
 }
 
 # Supervise Motor processes started by one boot.sh role script. Optional
-# helpers such as ccae_reporter are tracked separately: their early exit
-# must not tear down Coordinator / Controller / NodeManager, but EXIT/INT
-# still kills them. Never use a bare ``wait`` here — that waits for every
-# background job, including reporters that ignore SIGINT.
+# helper processes are tracked separately: their early exit must not tear down
+# Coordinator / Controller / NodeManager, but EXIT/INT still kills them.
+# Never use a bare ``wait`` here — that waits for every background job,
+# including helpers that ignore SIGINT.
 motor_child_pids=()
 motor_helper_pids=()
 
