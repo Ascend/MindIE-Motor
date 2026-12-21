@@ -168,7 +168,7 @@ def _preprocess_items(
 
 def exchange_arguments(message: dict) -> None:
     """
-    Converts the tool call arguments in the message from a string to a JSON object.
+    Normalize tool arguments to JSON objects for chat templates and DSML encoding.
 
     Args:
         message: Message dictionary containing tool invoking information.
@@ -191,10 +191,13 @@ def exchange_arguments(message: dict) -> None:
         if tool.get("type", "function") != "function" or not isinstance(function, dict):
             continue
         arguments = function.get(OpenAIField.ARGUMENTS)
-        if not arguments:
-            function[OpenAIField.ARGUMENTS] = {}
-        elif not isinstance(arguments, (dict, list)):
-            function[OpenAIField.ARGUMENTS] = json.loads(arguments)
+        if isinstance(arguments, str) and arguments:
+            try:
+                arguments = json.loads(arguments)
+            except (ValueError, RecursionError):
+                arguments = {}
+        # Match vLLM Render: malformed or non-object arguments become an empty mapping.
+        function[OpenAIField.ARGUMENTS] = arguments if isinstance(arguments, dict) else {}
 
 
 def exchange_tool_content(message: dict) -> None:

@@ -2305,11 +2305,12 @@ class TestExchangeArguments:
         exchange_arguments(message)
         assert message["tool_calls"][0]["function"]["arguments"] == {"city": "Shanghai"}
 
-    def test_invalid_json_string(self):
-        """Test: invalid json string"""
-        message = {"tool_calls": [{"function": {"arguments": '{"city": "Beijing", invalid json}'}}]}
-        with pytest.raises(json.JSONDecodeError):
-            exchange_arguments(message)
+    @pytest.mark.parametrize("arguments", ['{"resource":"{"kind":1}"}', "[1]", "42", "null", '"x"', [1], True])
+    def test_invalid_arguments_become_empty_objects(self, arguments):
+        calls = [{"function": {"arguments": arguments}}, {"function": {"arguments": '{"count": 2}'}}]
+        exchange_arguments({"tool_calls": calls})
+        assert calls[0]["function"]["arguments"] == {}
+        assert calls[1]["function"]["arguments"] == {"count": 2}
 
     def test_multiple_tool_calls(self):
         """Test: multiple tool calls"""
