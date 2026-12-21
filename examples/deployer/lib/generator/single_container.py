@@ -114,4 +114,9 @@ def generate_yaml_single_container(input_yaml, output_file, user_config):
         pvc_template = os.path.join(os.path.dirname(input_yaml), "storage_pvc_template.yaml")
         data.extend(build_storage_pvc_docs(pvc_template, user_config, storage_entries))
     k8s_utils.configure_pod_log_identity(deployment_data[C.SPEC][C.TEMPLATE][C.SPEC])
+    # A separate Reporter Deployment cannot be applied by the single-file path, so it is
+    # embedded here together with the Services that expose the co-located control plane.
+    from lib.generator.ccae_reporter import append_single_container_reporter  # pylint: disable=cyclic-import
+
+    append_single_container_reporter(data, input_yaml, user_config, app_name)
     write_yaml(data, output_file, False)
