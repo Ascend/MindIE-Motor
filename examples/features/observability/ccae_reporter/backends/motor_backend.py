@@ -24,6 +24,7 @@ service (no shared Pod with Motor):
 | CONTROLLER_API_PORT        | motor_controller_config.api_config.controller_api_port |
 | CONTROLLER_OBS_PORT        | ...api_config.observability_api_port                   |
 | COORDINATOR_SERVICE_HOST   | Env.coordinator_obs_service / $POD_IP / 127.0.0.1      |
+| COORDINATOR_MGMT_PORT      | motor_coordinator_config.api_config.coordinator_api_mgmt_port |
 | COORDINATOR_OBS_PORT       | motor_coordinator_config.api_config.coordinator_obs_port |
 
 Unset variables keep the previous behaviour (POD_IP + user_config.json ports).
@@ -33,6 +34,7 @@ the same probe path as the other Docker callers and ignores a fixed host.
 
 import os
 import base64
+import threading
 
 from ccae_reporter.common.logging import Log
 from ccae_reporter.common.util import format_address
@@ -46,12 +48,14 @@ from .base_backend import BaseBackend
 # Align with motor.config.controller.ApiConfig / coordinator.ApiConfig defaults.
 _DEFAULT_CONTROLLER_API_PORT = 1026
 _DEFAULT_OBSERVABILITY_API_PORT = 1027
+_DEFAULT_COORDINATOR_MGMT_PORT = 1026
 _DEFAULT_COORDINATOR_OBS_PORT = 1027
 
 CONTROLLER_SERVICE_HOST_ENV = "CONTROLLER_SERVICE_HOST"
 CONTROLLER_API_PORT_ENV = "CONTROLLER_API_PORT"
 CONTROLLER_OBS_PORT_ENV = "CONTROLLER_OBS_PORT"
 COORDINATOR_SERVICE_HOST_ENV = "COORDINATOR_SERVICE_HOST"
+COORDINATOR_MGMT_PORT_ENV = "COORDINATOR_MGMT_PORT"
 COORDINATOR_OBS_PORT_ENV = "COORDINATOR_OBS_PORT"
 
 _MAX_PORT = 65535
@@ -152,7 +156,18 @@ class MotorBackend(BaseBackend):
                 address=_format_http_address(controller_host, self._probe_port, self._probe_source)
             )
 
-        # Coordinator observability API (metrics now served by Coordinator's obs server)
+        # Coordinator management API (readiness) and observability API (metrics)
+        self._coord_mgmt_port, self._coord_mgmt_source = _resolve_port(
+            COORDINATOR_MGMT_PORT_ENV,
+            "motor_coordinator_config.api_config.coordinator_api_mgmt_port",
+            _DEFAULT_COORDINATOR_MGMT_PORT,
+        )
+        self.coord_probe_client = None
+        if self._coordinator_monitor is None:
+            self.coord_probe_client = SafeHTTPSClient(
+                address=_format_http_address(coordinator_host, self._coord_mgmt_port, self._coord_mgmt_source)
+            )
+
         self._coord_port, self._coord_source = _resolve_port(
             COORDINATOR_OBS_PORT_ENV,
             "motor_coordinator_config.api_config.coordinator_obs_port",
@@ -164,17 +179,41 @@ class MotorBackend(BaseBackend):
                 address=_format_http_address(coordinator_host, self._coord_port, self._coord_source)
             )
 
+        # Probe mode may switch hosts; reuse one client per role until the address changes.
+        self._probe_client_lock = threading.Lock()
+        self._probe_clients: dict[str, tuple[str, SafeHTTPSClient]] = {}
+
+    def _cached_probe_client(self, key: str, address: str):
+        with self._probe_client_lock:
+            cached = self._probe_clients.get(key)
+            if cached is not None and cached[0] == address:
+                return cached[1]
+            if cached is not None:
+                try:
+                    cached[1].close()
+                except Exception:  # nosec B110 — best-effort close on a client we are discarding
+                    pass
+            client = SafeHTTPSClient(address=address)
+            self._probe_clients[key] = (address, client)
+            return client
+
     def _controller_obs_client(self):
         if self._controller_monitor is None:
             return self.obs_client
         host = self._controller_monitor.select("api").host
-        return SafeHTTPSClient(address=_format_http_address(host, self._obs_port, self._obs_source))
+        return self._cached_probe_client(
+            "controller_obs",
+            _format_http_address(host, self._obs_port, self._obs_source),
+        )
 
     def _controller_api_client(self):
         if self._controller_monitor is None:
             return self.probe_client
         host = self._controller_monitor.select("api").host
-        return SafeHTTPSClient(address=_format_http_address(host, self._probe_port, self._probe_source))
+        return self._cached_probe_client(
+            "controller_api",
+            _format_http_address(host, self._probe_port, self._probe_source),
+        )
 
     def _coordinator_obs_client(self):
         if self._coordinator_monitor is None:
@@ -183,7 +222,19 @@ class MotorBackend(BaseBackend):
             "observability" if "observability" in self._coordinator_monitor.members[0].ports else "management"
         )
         host = snapshot.host
-        return SafeHTTPSClient(address=_format_http_address(host, self._coord_port, self._coord_source))
+        return self._cached_probe_client(
+            "coordinator_obs",
+            _format_http_address(host, self._coord_port, self._coord_source),
+        )
+
+    def _coordinator_mgmt_client(self):
+        if self._coordinator_monitor is None:
+            return self.coord_probe_client
+        host = self._coordinator_monitor.select("management").host
+        return self._cached_probe_client(
+            "coordinator_mgmt",
+            _format_http_address(host, self._coord_mgmt_port, self._coord_mgmt_source),
+        )
 
     def fetch_alarm_info(self) -> list:
         if not self.is_alive():
@@ -231,7 +282,12 @@ class MotorBackend(BaseBackend):
     def is_alive(self) -> bool:
         url = "/readiness"
         try:
-            response = self._controller_api_client().do_get(url)
+            client = (
+                self._coordinator_mgmt_client()
+                if self.identity == "Coordinator"
+                else self._controller_api_client()
+            )
+            response = client.do_get(url)
             if response.status_code != 200:
                 return False
             return True

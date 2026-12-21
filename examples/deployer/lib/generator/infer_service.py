@@ -451,6 +451,9 @@ def _configure_ccae_reporter_role(infer_doc, user_config):
     controller_obs_port = _ccae_reporter_port(
         user_config, C.MOTOR_CONTROLLER_CONFIG, "observability_api_port", C.DEFAULT_CONTROLLER_OBS_PORT
     )
+    coordinator_mgmt_port = _ccae_reporter_port(
+        user_config, C.MOTOR_COORDINATOR_CONFIG, "coordinator_api_mgmt_port", C.DEFAULT_COORDINATOR_MGMT_PORT
+    )
     coordinator_obs_port = _ccae_reporter_port(
         user_config, C.MOTOR_COORDINATOR_CONFIG, "coordinator_obs_port", C.DEFAULT_COORDINATOR_OBS_PORT
     )
@@ -486,8 +489,10 @@ def _configure_ccae_reporter_role(infer_doc, user_config):
                 port_entry[C.TARGET_PORT] = controller_port
             elif "controller" in name:
                 port_entry[C.TARGET_PORT] = controller_obs_port
-            else:
+            elif port_name == "observability":
                 port_entry[C.TARGET_PORT] = coordinator_obs_port
+            else:
+                port_entry[C.TARGET_PORT] = coordinator_mgmt_port
 
     infer_name = infer_doc.get(C.METADATA, {}).get(C.NAME, "mindie-server")
     namespace = infer_doc.get(C.METADATA, {}).get(C.NAMESPACE, "")
@@ -511,6 +516,7 @@ def _configure_ccae_reporter_role(infer_doc, user_config):
             {C.NAME: C.ENV_CONTROLLER_API_PORT, C.VALUE: str(C.DEFAULT_CONTROLLER_API_PORT)},
             {C.NAME: C.ENV_CONTROLLER_OBS_PORT, C.VALUE: str(C.DEFAULT_CONTROLLER_OBS_PORT)},
             {C.NAME: C.ENV_COORDINATOR_SERVICE_HOST, C.VALUE: coordinator_fqdn},
+            {C.NAME: C.ENV_COORDINATOR_MGMT_PORT, C.VALUE: str(C.DEFAULT_COORDINATOR_MGMT_PORT)},
             {C.NAME: C.ENV_COORDINATOR_OBS_PORT, C.VALUE: str(C.DEFAULT_COORDINATOR_OBS_PORT)},
             {C.NAME: C.ENV_CCAE_REPORTER_LOG_UPLOAD, C.VALUE: C.CCAE_REPORTER_LOG_UPLOAD_DISABLED},
         ],

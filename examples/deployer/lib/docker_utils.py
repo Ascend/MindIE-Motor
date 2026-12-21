@@ -390,6 +390,7 @@ class DockerDeployParams:
     # CCAE Reporter publishes these Controller ports to the reporter container.
     controller_api_port: int = DEFAULT_CONTROLLER_API_PORT
     controller_obs_port: int = DEFAULT_CONTROLLER_OBS_PORT
+    coordinator_mgmt_port: int = DEFAULT_COORD_MGMT_PORT
 
 
 def _known_hardware_types() -> list[str]:
@@ -600,6 +601,7 @@ def derive_params(user_config: dict, *, probe_ips: dict[str, list[str]]) -> Dock
     coord_api = get_json_by_path(user_config, f"{C.MOTOR_COORDINATOR_CONFIG}.{_API_CONFIG}", {}) or {}
     infer_container_port = int(coord_api.get(_COORD_INFER_PORT, DEFAULT_COORD_INFER_PORT))
     obs_container_port = int(coord_api.get(_COORD_OBS_PORT, DEFAULT_COORD_OBS_PORT))
+    coordinator_mgmt_port = int(coord_api.get(_COORD_MGMT_PORT, DEFAULT_COORD_MGMT_PORT))
     infer_host_port = _host_port(deploy_config, C.COORDINATOR_INFER_NODE_PORT, DEFAULT_INFER_NODE_PORT)
     obs_host_port = _host_port(deploy_config, C.COORDINATOR_OBS_NODE_PORT, DEFAULT_OBS_NODE_PORT)
 
@@ -633,6 +635,7 @@ def derive_params(user_config: dict, *, probe_ips: dict[str, list[str]]) -> Dock
         probe_ips=probe_ips,
         controller_api_port=controller_api_port,
         controller_obs_port=controller_obs_port,
+        coordinator_mgmt_port=coordinator_mgmt_port,
     )
 
 
@@ -1758,6 +1761,7 @@ def render_start_motor_sh(
                 lines.append(f'export {C.ENV_COORDINATOR_SERVICE_HOST}="{identity.coordinator_ip}"')
             lines.extend(
                 [
+                    f'export {C.ENV_COORDINATOR_MGMT_PORT}="{params.coordinator_mgmt_port}"',
                     f'export {C.ENV_COORDINATOR_OBS_PORT}="{params.obs_container_port}"',
                     f'export {C.ENV_CCAE_REPORTER_LOG_UPLOAD}="{C.CCAE_REPORTER_LOG_UPLOAD_DISABLED}"',
                 ]

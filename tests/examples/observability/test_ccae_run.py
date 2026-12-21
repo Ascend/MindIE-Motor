@@ -43,11 +43,11 @@ def test_reporter_disabled_without_north_config(run_mod) -> None:
     assert run_module.reporter_enabled() is False
 
 
-def test_reporter_disabled_without_north_tls_section(run_mod) -> None:
+def test_reporter_enabled_without_north_tls_section(run_mod) -> None:
     config_mod, run_module = run_mod
     config_mod.ConfigUtil.config = _config({"name": "ccae_reporter"}, None)
 
-    assert run_module.reporter_enabled() is False
+    assert run_module.reporter_enabled() is True
 
 
 def test_reporter_enabled_with_ccae_reporter_and_north_tls(run_mod) -> None:

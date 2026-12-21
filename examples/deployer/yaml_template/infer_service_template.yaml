@@ -1173,6 +1173,10 @@ spec:
           selector:
             app: mindie-motor-coordinator
           ports:
+          - name: management
+            port: 1026
+            protocol: TCP
+            targetPort: 1026
           - name: observability
             port: 1027
             protocol: TCP

@@ -79,6 +79,7 @@ def _address_env_items(*, controller_host: str, coordinator_host: str) -> list[d
         {C.NAME: C.ENV_CONTROLLER_API_PORT, C.VALUE: str(C.DEFAULT_CONTROLLER_API_PORT)},
         {C.NAME: C.ENV_CONTROLLER_OBS_PORT, C.VALUE: str(C.DEFAULT_CONTROLLER_OBS_PORT)},
         {C.NAME: C.ENV_COORDINATOR_SERVICE_HOST, C.VALUE: coordinator_host},
+        {C.NAME: C.ENV_COORDINATOR_MGMT_PORT, C.VALUE: str(C.DEFAULT_COORDINATOR_MGMT_PORT)},
         {C.NAME: C.ENV_COORDINATOR_OBS_PORT, C.VALUE: str(C.DEFAULT_COORDINATOR_OBS_PORT)},
         {C.NAME: C.ENV_CCAE_REPORTER_LOG_UPLOAD, C.VALUE: C.CCAE_REPORTER_LOG_UPLOAD_DISABLED},
     ]
@@ -100,8 +101,8 @@ def _is_single_container(user_config: dict, app_name: str | None = None) -> bool
     return deploy_config.get(C.DEPLOY_MODE_CONFIG_KEY) == C.DEPLOY_MODE_SINGLE_CONTAINER
 
 
-def _service_ports(user_config: dict, single_container: bool = False) -> tuple[int, int, int]:
-    """Controller API / Controller observability / Coordinator observability ports.
+def _service_ports(user_config: dict, single_container: bool = False) -> tuple[int, int, int, int]:
+    """Controller API / Controller observability / Coordinator management / Coordinator observability ports.
 
     Service ports stay 1026/1027. ``targetPort`` follows the process listen port:
     separate Controller Pods keep 1026/1027, while single-container Controller
@@ -116,6 +117,9 @@ def _service_ports(user_config: dict, single_container: bool = False) -> tuple[i
     return (
         _api_port(user_config, C.MOTOR_CONTROLLER_CONFIG, "controller_api_port", controller_api_default),
         _api_port(user_config, C.MOTOR_CONTROLLER_CONFIG, "observability_api_port", controller_obs_default),
+        _api_port(
+            user_config, C.MOTOR_COORDINATOR_CONFIG, "coordinator_api_mgmt_port", C.DEFAULT_COORDINATOR_MGMT_PORT
+        ),
         _api_port(user_config, C.MOTOR_COORDINATOR_CONFIG, "coordinator_obs_port", C.DEFAULT_COORDINATOR_OBS_PORT),
     )
 
@@ -129,7 +133,7 @@ def build_access_services(user_config: dict, app_name: str | None = None) -> lis
     """
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
     namespace = deploy_config[C.CONFIG_JOB_ID]
-    controller_api_port, controller_obs_port, coordinator_obs_port = _service_ports(
+    controller_api_port, controller_obs_port, coordinator_mgmt_port, coordinator_obs_port = _service_ports(
         user_config, single_container=_is_single_container(user_config, app_name)
     )
     controller_selector = {C.APP: app_name or _CONTROLLER_APP_LABEL}
@@ -174,6 +178,12 @@ def build_access_services(user_config: dict, app_name: str | None = None) -> lis
                 "selector": coordinator_selector,
                 "sessionAffinity": None,
                 "ports": [
+                    {
+                        "name": "management",
+                        "port": C.DEFAULT_COORDINATOR_MGMT_PORT,
+                        "protocol": "TCP",
+                        "targetPort": coordinator_mgmt_port,
+                    },
                     {
                         "name": "observability",
                         "port": C.DEFAULT_COORDINATOR_OBS_PORT,
