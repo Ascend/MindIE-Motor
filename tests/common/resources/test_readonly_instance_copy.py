@@ -65,6 +65,18 @@ def test_to_instance_preserves_independent_ft_capability_copy():
     assert copied.ft_capability is not instance.ft_capability
 
 
+def test_deepcopy_preserves_independent_ft_capability_copy():
+    instance = _instance()
+    instance.ft_capability.enabled = True
+    instance.ft_capability.scale_down_supported = True
+    instance.ft_capability.external_lb = True
+
+    copied = copy.deepcopy(ReadOnlyInstance(instance))
+
+    assert copied.ft_capability == instance.ft_capability
+    assert copied.ft_capability is not instance.ft_capability
+
+
 def test_deepcopy_preserves_dispatch_fields():
     read_only = ReadOnlyInstance(_instance())
 
