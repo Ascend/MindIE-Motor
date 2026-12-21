@@ -994,6 +994,7 @@ def test_worker_init_without_migration_uses_launch_policy(monkeypatch, check_ini
     ("field", "old", "new"),
     [
         ("standalone", "4GB", "0GB"),
+        ("standalone", "ock.mmc.local_service.dram.size = 4GB\n", ""),
         ("inprocess", "0GB", "8GB"),
         ("standalone", "device_urma", "device_sdma"),
         ("inprocess", "meta:50088", "other:50088"),

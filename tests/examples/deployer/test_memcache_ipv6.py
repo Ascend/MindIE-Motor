@@ -119,10 +119,10 @@ def _check_provider_config(paths, expected_error):
 @pytest.mark.parametrize(
     ("hardware", "mode", "template_kind", "worker_dram", "provider_dram", "protocol"),
     [
-        ("Ascend950", "standalone", "stock", "0GB", "2GB", "device_urma"),
-        ("Ascend950", "env-standalone", "stock", "0GB", "2GB", "device_urma"),
-        ("Ascend950", "standalone", "legacy", "0GB", "2GB", "device_urma"),
-        ("Ascend950-Pod16", "standalone", "stock", "0GB", "2GB", "device_urma"),
+        ("Ascend950", "standalone", "stock", "0GB", "0GB", "device_urma"),
+        ("Ascend950", "env-standalone", "stock", "0GB", "0GB", "device_urma"),
+        ("Ascend950", "standalone", "legacy", "0GB", "0GB", "device_urma"),
+        ("Ascend950-Pod16", "standalone", "stock", "0GB", "0GB", "device_urma"),
         ("Ascend950", "standalone", "pinned", "0GB", "37GB", "host_shm:device_urma"),
         ("Ascend950", "standalone", "pinned", "0GB", "37GB", "device_urma"),
         ("Ascend950", "standalone", "pinned", "0GB", "37GB", "device_sdma"),
@@ -169,8 +169,13 @@ def test_render_memcache_pool_ownership(
                 "ock.mmc.local_service.protocol = device_sdma",
                 "## A5 standalone protocol default\nock.mmc.local_service.protocol = host_shm:device_urma",
             )
+            if template == "mmc-local-standalone.conf":
+                # Old ConfigMaps can still carry the marker that used to trigger a 2GB override.
+                src = src.replace(
+                    "ock.mmc.local_service.dram.size = 0GB",
+                    "## A5 standalone provider DRAM default\nock.mmc.local_service.dram.size = 0GB",
+                )
         elif custom:
-            src = src.replace("## A5 standalone provider DRAM default\n", "")
             src = re.sub(
                 r"(?m)^ock\.mmc\.local_service\.protocol = .+$",
                 f"ock.mmc.local_service.protocol = {protocol}",
@@ -227,8 +232,10 @@ def test_render_memcache_pool_ownership(
     expected_error = None
     if template_kind == "mismatch-address":
         expected_error = "same ock.mmc.meta_service_url"
-    elif standalone and (worker_dram != "0GB" or provider_dram == "0GB"):
-        expected_error = "DRAM"
+    elif standalone and provider_dram == "0GB":
+        expected_error = "positive provider DRAM budget"
+    elif standalone and worker_dram != "0GB":
+        expected_error = "zero worker DRAM"
     previous = None
     for _ in range(2):
         result = subprocess.run(

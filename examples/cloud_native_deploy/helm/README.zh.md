@@ -76,7 +76,7 @@ Controller、Coordinator、Engine、KV Pool 和 KV Conductor 等运行时资源�
    该 RBG 示例为Atlas 800I A3超节点服务器（`800I_A3`），P/D 均为每实例单 Pod、每 Pod 16 NPU。
    该Atlas 800I A3超节点服务器示例不是Ascend 950PR&950DT系列产品 DeepSeek-V4.1-Flash 配置。使用Ascend 950PR&950DT系列产品时应采用
    `model_configs/vllm/models/deepseek_v4.1_flash/A5/`：`hardware_type: Ascend950`、P/D 1/1、
-   每实例单 Pod、每 Pod 8 NPU、P/D 的 DP×TP×PP 为 8×1×1、KV memcache inprocess、P/D
+   每实例单 Pod、每 Pod 8 NPU、P/D 的 DP×TP×PP 为 8×1×1、KV memcache standalone、P/D
    `HCCL_OP_EXPANSION_MODE=CCU_SCHED`，不能只把Atlas 800I A3超节点服务器示例的 `hardware_type` 改成 A5。
    使用Atlas 800I A2推理服务器/Ascend 950PR&950DT系列产品或其他模型时，在 `userConfig` JSON 字符串中替换相应典配，并配置对应的 `envConfig`，
    具体字段见 [服务器配置调整](../../deployer/lib/rbg/README.md#服务器配置调整)与

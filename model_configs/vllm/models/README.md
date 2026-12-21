@@ -45,6 +45,11 @@ examples/deployer/config_tool/
 4. 当前不支持单容器PD分离和单容器PD混部的场景。
 5. 使用 Docker 或 Kubernetes 部署时，若模型典配要求 `--ipc=host`（如 DeepSeek-V4.1-Flash A3），在生成的 `env.json` 的 `motor_common_env` 中添加 `"MOTOR_ENABLE_IPC_HOST": 1`；未配置时默认关闭，配置生成器不自动添加此字段。Slurm 部署无需配置此开关。具体说明见[deployer 环境变量配置](../../../examples/deployer/README.md#envjson)。
 
+6. 启用 MemCache 的 A5 典配与 A3 一样，在 `user_config.json` 中显式设置 `kv_cache_store_config.local_service_mode` 为 `standalone`。A5 推荐在独立 Kubernetes vLLM 引擎 Pod 上使用 Device UB 纯 DRAM 池，每个计算节点最多运行一个独立 LocalService。
+
+    - A3 和 A5 部署前均须按主机内存预算在 `mmc-local-standalone.conf` 中将 `ock.mmc.local_service.dram.size` 设为正数容量。worker 使用的 `mmc-local-inprocess.conf` 保持 `0GB`。A5 独立池容量缺失或为 `0GB` 时，启动校验会报错。
+    - 在 A5 上使用 Host RoCE、UB_RTP、SSD、Slurm 或单容器（`single_container`）时，须显式改用 `inprocess`，并按组网配置协议和每个 worker 的 DRAM 容量。单容器仍受第 4 条的部署限制。详见 [MemCache 配置说明](../../../docs/zh/user_guide/features/inference_scheduling/kv_cache_store/memcache.md)。
+
 ## 使用方法
 
 1. 进入配置脚本主目录。

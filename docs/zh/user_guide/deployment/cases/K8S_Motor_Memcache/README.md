@@ -439,6 +439,10 @@ python3 deploy.py --mode general_config --deploy-scenario separate --hardware-ty
 
 生成目录为 `config_tool >> output_config`，自动生成后手动修改 `user_config.json` 中的模型权重和镜像 image URL。
 
+`general_config` 不会自动生成 `kv_cache_store_config`。本例使用 A3 独立 LocalService，请在 `user_config.json` 顶层添加 `"kv_cache_store_config": {"backend": "memcache", "local_service_mode": "standalone"}`。
+
+A5 的独立 Kubernetes vLLM 引擎 Pod 使用 Device UB 纯 DRAM 池时，也推荐在 `user_config.json` 中显式设置 `kv_cache_store_config.local_service_mode` 为 `standalone`，并为 `mmc-local-standalone.conf` 中的 `ock.mmc.local_service.dram.size` 设置正数容量。下文 A3 的 SSD 配置不适用于 A5 独立池。详见 [MemCache 配置说明](../../../features/inference_scheduling/kv_cache_store/memcache.md)。
+
 **3）MemCache 配置**
 
 修改 `examples/deployer/startup/roles/kv_store_backends/memcache` 目录下的 `mmc-local-standalone.conf` 和 `mmc-local-inprocess.conf`。

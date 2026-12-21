@@ -391,7 +391,7 @@ mind-cluster v26.2.0 实现了Atlas 800I A3超节点服务器、Ascend 950PR&950
 |----------------|-----------------|------------|----------------------|----------------------|------------|------------|---------|
 | [Atlas 800I A2推理服务器配置](../../../../model_configs/vllm/models/deepseek_v4.1_flash/A2/user_config.json) | `800I_A2` | 1 / 1 | 2 / 2 | 8 / 8 | 4×4×1 | 8×2×1 | mooncake |
 | [Atlas 800I A3超节点服务器配置](../../../../model_configs/vllm/models/deepseek_v4.1_flash/A3/user_config.json) | `800I_A3` | 1 / 1 | 1 / 1 | 16 / 16 | 4×4×1 | 8×2×1 | memcache standalone |
-| [Ascend 950PR&950DT系列产品配置](../../../../model_configs/vllm/models/deepseek_v4.1_flash/A5/user_config.json) | `Ascend950` | 1 / 1 | 1 / 1 | 8 / 8 | 8×1×1 | 8×1×1 | memcache inprocess |
+| [Ascend 950PR&950DT系列产品配置](../../../../model_configs/vllm/models/deepseek_v4.1_flash/A5/user_config.json) | `Ascend950` | 1 / 1 | 1 / 1 | 8 / 8 | 8×1×1 | 8×1×1 | memcache standalone |
 
 每个实例的 `Pod 数 × 每 Pod NPU 数` 与其 `DP × TP × PP` 在上述典配中均相等：
 Atlas 800I A2推理服务器、Atlas 800I A3超节点服务器的 P/D 每实例均为 16 NPU，Ascend 950PR&950DT系列产品均为 8 NPU。初始 P+D 总申请量分别为 32、32、16 NPU。
@@ -461,7 +461,7 @@ Ascend 950PR&950DT系列产品的完整配置位于 `model_configs/vllm/models/d
 | RBG 渲染的 P/D `sp-block` | `8` / `8`（生成值，不代表超节点调度已启用） |
 | 默认 `huawei.com/schedule_policy` | `chip8-node8`（非超节点策略） |
 | P/D `quantization` | `deepseek_v4_fp8` |
-| KV | `memcache` + `inprocess` |
+| KV | `memcache` + `standalone` |
 | `motor_common_env.MOTOR_ENABLE_IPC_HOST` | `1` |
 | P/D `HCCL_OP_EXPANSION_MODE` | `CCU_SCHED` |
 | P/D `HCCL_BUFFSIZE` | Prefill `1024`，Decode `1600` |
@@ -502,7 +502,7 @@ Ascend 950PR&950DT系列产品的完整配置位于 `model_configs/vllm/models/d
 
 最后两行的 `kv_connector_extra_config` 均位于 `kv_transfer_config` 下。
 AscendStoreConnector 内的 `lookup_rpc_port` 保持字符串 `"0"`，`use_layerwise` 保持 `false`；
-确认运行镜像中存在默认客户端配置 `/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf`。`enforce-eager` 和 `speculative-config.enforce_eager` 位于不同层级，
+部署前，须在 `mmc-local-standalone.conf` 中将 `ock.mmc.local_service.dram.size` 设为正数容量，客户端模板 `mmc-local-inprocess.conf` 保持 `0GB`。部署后，确认引擎 Pod 挂载了节点共享目录 `/run/mindie-motor/memcache`，并检查 `/usr/local/Ascend/Motor/conf/` 下的客户端配置 `mmc-local-inprocess.conf` 和独立进程配置 `mmc-local-standalone.conf`。`enforce-eager` 和 `speculative-config.enforce_eager` 位于不同层级，
 不要互相替换；Ascend 950PR&950DT系列产品 Decode 的重计算开关在 `additional-config.scheduler_config` 内，不能照抄Atlas 800I A3超节点服务器的扁平写法。
 
 Ascend 950PR&950DT系列产品的完整 `env.json` 还应保留以下公共环境和 P/D 环境。公共环境位于 `motor_common_env`，

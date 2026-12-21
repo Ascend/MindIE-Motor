@@ -22,9 +22,9 @@ Atlas 800I A3超节点服务器使用教程中的 128K/1K 多前缀部署拓扑�
 ## Motor 部署适配
 
 1. 下载表中权重，填写 `motor_deploy_config.image_name`、`weight_mount_path` 和 P/D 引擎的 `model`。P/D 必须加载相同权重。
-2. P/D 使用 `MultiConnector`，组合 `MooncakeConnectorV2` 传输和 `AscendStoreConnector` 缓存，`use_layerwise=false`。`kv_cache_store_config` 显式启用 `memcache`，按 Motor 的硬件部署约定：Atlas 800I A2推理服务器/Ascend 950PR&950DT系列产品设置 `local_service_mode=inprocess`，Atlas 800I A3超节点服务器设置 `local_service_mode=standalone`，由 NodeManager 拉起独立 LocalService。Atlas 800I A3超节点服务器的 worker 使用 `mmc-local-inprocess.conf`，独立 LocalService 子进程使用同目录的 `mmc-local-standalone.conf`。
+2. P/D 使用 `MultiConnector`，组合 `MooncakeConnectorV2` 传输和 `AscendStoreConnector` 缓存，`use_layerwise=false`。`kv_cache_store_config` 显式启用 `memcache`。Atlas 800I A2推理服务器设置 `local_service_mode=inprocess`。Atlas 800I A3超节点服务器和 Ascend 950PR&950DT 系列产品的典配均显式设置 `local_service_mode=standalone`，由 NodeManager 拉起独立 LocalService。Ascend 950PR&950DT 系列产品的常规和长上下文典配均使用 Device UB 纯 DRAM 池，每个计算节点最多运行一个独立 LocalService。
 3. MetaService 由 Motor 拉起，使用 Motor 的 RPC/ConfigStore 端口 50088/50089，LocalService 配置中的 `mindie-motor-kvs-master` 由部署启动脚本替换为实际服务地址。无需再启动教程中的手工 MetaService 或 Proxy。MetaService 的淘汰策略由 Motor 的 MetaService 启动配置管理，教程的 `mmc-meta.conf` 不会自动生效。
-4. LocalService 使用 deployer 的 [inprocess 模板](../../../../examples/deployer/startup/roles/kv_store_backends/memcache/mmc-local-inprocess.conf) 和 [standalone 模板](../../../../examples/deployer/startup/roles/kv_store_backends/memcache/mmc-local-standalone.conf)。Atlas 800I A2推理服务器/Ascend 950PR&950DT系列产品在 inprocess 模板中配置协议及实际 DRAM 容量；Atlas 800I A3超节点服务器的 inprocess 模板作为 worker 客户端，保持 `dram.size=0GB`，在 standalone 模板中设置 `protocol=device_sdma` 和实际 DRAM 容量。Motor 会将两份模板同步到容器内 `/usr/local/Ascend/Motor/conf/`。
+4. LocalService 使用 deployer 的 [inprocess 模板](../../../../examples/deployer/startup/roles/kv_store_backends/memcache/mmc-local-inprocess.conf) 和 [standalone 模板](../../../../examples/deployer/startup/roles/kv_store_backends/memcache/mmc-local-standalone.conf)。Atlas 800I A2推理服务器在 inprocess 模板中配置协议及每个 worker 的 DRAM 容量。使用独立 LocalService 时，worker 使用 inprocess 模板作为客户端，保持 `dram.size=0GB`，独立进程的 DRAM 容量在 standalone 模板中设置。Motor 会将两份模板同步到容器内 `/usr/local/Ascend/Motor/conf/`。
 5. 本典配关闭 SSD，无需准备缓存块设备、块设备 PVC 或 `volumeDevices`。MemCache 部署方式参见 [Motor MemCache 指导](../../../../docs/zh/user_guide/features/inference_scheduling/kv_cache_store/memcache.md)。
 
 服务端口、设备可见性、主机 IP、通信网卡和 DP RPC 由 Motor 管理。保留了 Mooncake 子 connector 的 `prefill/decode` 并行声明；调整切分时需同步修改引擎、connector 和部署卡数。
@@ -35,14 +35,14 @@ Atlas 800I A3超节点服务器使用教程中的 128K/1K 多前缀部署拓扑�
 | --- | --- | --- | --- |
 | Atlas 800I A2推理服务器 | inprocess / mmc-local-inprocess.conf | device_rdma | 按每个 worker 预算，10GB 为示例起点 |
 | Atlas 800I A3超节点服务器 | standalone / mmc-local-standalone.conf | device_sdma | 按独立 LocalService 的容量需求及主机预算设置 |
-| Ascend 950PR&950DT系列产品（典配） | inprocess / mmc-local-inprocess.conf | device_urma | 按每个 worker 预算，10GB 为示例起点 |
-| Ascend 950PR&950DT系列产品（Device UB 显式独立池） | standalone / mmc-local-standalone.conf | device_urma | 独立 LocalService 提供 DRAM，各 worker 贡献 0GB |
+| Ascend 950PR&950DT系列产品（典配） | standalone / mmc-local-standalone.conf | device_urma | 独立 LocalService 提供 DRAM，各 worker 贡献 0GB |
+| Ascend 950PR&950DT系列产品（显式选择进程内模式） | inprocess / mmc-local-inprocess.conf | device_urma | 按每个 worker 的 DRAM 容量设置 `MMC_A5_INPROCESS_DRAM_SIZE` |
 
-上述 DRAM 容量需在 deployer 模板中设置，未写入 `user_config.json` 或 `env.json`。Atlas 800I A2推理服务器教程未给出固定容量；Atlas 800I A3超节点服务器在此采用 Motor 的 standalone 模式，不再使用教程的每个 worker 10GB 内存分配方式。Atlas 800I A3超节点服务器的 worker 客户端配置保持 `dram.size=0GB`。
+部署前，请在 `mmc-local-standalone.conf` 中将 `ock.mmc.local_service.dram.size` 设为正数容量。Ascend 950PR&950DT 系列产品使用 `standalone` 时，若该字段缺失或仍为 `0GB`，NodeManager 会在引擎启动前报错。若显式选择 `local_service_mode=inprocess`，可在 `env.json` 的 `motor_common_env` 中设置 `MMC_A5_INPROCESS_DRAM_SIZE`。
 
 模板中的 `ock.mmc.local_service.storage.enabled` 保持 `false`，`ubsio.disk.path` 保持为空，以关闭 SSD。
 
-Atlas 800I A2推理服务器/Ascend 950PR&950DT系列产品每个 worker 的 DRAM 缓存、Atlas 800I A3超节点服务器独立 LocalService 的 DRAM 缓存，均需与 Engram、vLLM、操作系统和 `/dev/shm` 一并纳入主机内存预算，不能将 `dshm_size` 当作总主机内存。Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器的 `dshm_size=128Gi`，Ascend 950PR&950DT系列产品为 `500Gi`。
+主机内存预算应包括 DRAM 缓存、Engram、vLLM、操作系统和 `/dev/shm`。进程内模式按各 worker 的容量求和，独立模式按本机独立 LocalService 的容量计算。Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器的 `dshm_size=128Gi`，Ascend 950PR&950DT系列产品为 `500Gi`。
 
 ## 验证
 

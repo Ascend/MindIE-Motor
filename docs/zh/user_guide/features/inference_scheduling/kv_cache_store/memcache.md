@@ -22,7 +22,7 @@ MemCache 由集中式的 `MetaService`（管理全局元数据）和运行在各
 | 硬件 | 支持 Atlas 800I A2推理服务器、Ascend 950PR系列产品、Atlas 800I A3超节点服务器。 |
 | 部署场景 | 仅支持 PD 分离部署场景。 |
 | 引擎 | 仅支持 vLLM 推理引擎。 |
-| 部署模式 | Atlas 800I A2推理服务器固定使用 `inprocess`。Atlas 800I A3超节点服务器支持 `inprocess` 和 `standalone`（推荐，启用独立进程须显式设置为 `standalone`）。Ascend 950PR系列产品默认使用 `inprocess`；在 Device UB 环境的独立 Kubernetes vLLM 引擎 Pod 中支持显式设置为 `standalone`（纯 DRAM 池）。 |
+| 部署模式 | Atlas 800I A2推理服务器固定使用 `inprocess`。Atlas 800I A3超节点服务器支持 `inprocess` 和 `standalone`（推荐，启用独立进程须显式设置为 `standalone`）。Ascend 950PR 系列产品在独立 Kubernetes vLLM 引擎 Pod 中使用 Device UB 纯 DRAM 池时，推荐显式设置 `local_service_mode=standalone`。 |
 | 软件依赖 | 基础能力开箱即用（`memcache_hybrid` 已预装）；开启 KV Events 广播需 `memcache_hybrid` v1.2.0 及以上版本。 |
 | 其他限制 | 最小入池粒度为 128 token（更短的 prompt 不会入池）；新写入须先在 DRAM 分配连续空间。 |
 
@@ -79,7 +79,13 @@ MemCache 由集中式的 `MetaService`（管理全局元数据）和运行在各
    | --- | --- |
    | Atlas 800I A2推理服务器 | `inprocess` |
    | Atlas 800I A3超节点服务器 | `inprocess` / `standalone`（推荐） |
-   | Ascend 950PR系列产品 | `inprocess`（默认） / `standalone`（仅支持 Device UB 纯 DRAM 池） |
+   | Ascend 950PR系列产品 | `inprocess` / `standalone`（推荐，仅支持 Device UB 纯 DRAM 池） |
+
+   A3 和 A5 的 MemCache 典配均在 `user_config.json` 的 `kv_cache_store_config` 中显式设置 `"local_service_mode": "standalone"`。自定义配置也推荐在此显式指定模式。`deploy.py` 根据该字段判断是否为 A5 独立池下发 `MMC_DRAIN_API_URL`，仅设置环境变量不能替代这一步。
+
+   未指定 `local_service_mode` 时，启动脚本读取当时生效的 `MMC_LOCAL_SERVICE_MODE`。两者均未设置时，仍使用 `inprocess`。
+
+   在 A5 上使用 Host RoCE、UB_RTP、SSD、Slurm 或单容器（`single_container`）部署时，请在 `user_config.json` 中将 `local_service_mode` 改为 `inprocess`。单容器不支持 A5 独立 LocalService，标准 Slurm 脚本未挂载节点共享锁目录。切换后请按表 1 配置通信协议，并按每个 worker 核算 DRAM 容量。
 
    **`inprocess` 模式配置**
 
@@ -98,7 +104,7 @@ MemCache 由集中式的 `MetaService`（管理全局元数据）和运行在各
 
      1. 分别配置两份 `.conf` 文件中的 DRAM 容量：
         - `mmc-local-inprocess.conf`（vLLM worker 客户端）：保持 `ock.mmc.local_service.dram.size = 0GB`。
-        - `mmc-local-standalone.conf`（独立 LocalService 进程）：将 `ock.mmc.local_service.dram.size` 设为正数容量；A3 可按需配置（如 `100GB`）。
+        - `mmc-local-standalone.conf`（独立 LocalService 进程）：A3 和 A5 均须在部署前按主机内存预算将 `ock.mmc.local_service.dram.size` 设为正数容量（如 `100GB`）。在 A5 上，若该字段缺失或仍为 `0GB`，NodeManager 会在引擎启动前报错。
      2. 在 `user_config.json` 顶层配置 `kv_cache_store_config`（须显式设置 `"local_service_mode": "standalone"`）：
 
         ```json
@@ -118,15 +124,16 @@ MemCache 由集中式的 `MetaService`（管理全局元数据）和运行在各
    | --- | --- | --- | --- | --- |
    | `backend` | string | `"memcache"` | 是 | 须与 `AscendStoreConnector` 中的 `backend` 一致。 |
    | `local_service_mode` | string | `"inprocess"` / `"standalone"` | 否 | 按表 2 选择当前硬件支持的模式。 |
-   | `mode` | string | `"combined"` | 否 | A5 Device UB 的独立 DRAM 池场景须配置为 `"combined"`。 |
+   | `mode` | string | `"combined"` | 否 | A5 Device UB 独立 DRAM 池要求使用合设模式，默认值为 `"combined"`，可省略该字段。 |
    | `target_job_id` | string | 目标服务 `job_id` | 否 | 复用其他推理服务的 `kv_store`，配置及回退规则见步骤 4。 |
 
    **A5 Device UB 的 `standalone` 补充配置**
 
    P/D 分别部署为独立的 Kubernetes vLLM 引擎 Pod 时，在前述配置基础上还需：
 
-   1. 在 `user_config.json` 的 `kv_cache_store_config` 中增加 `"mode": "combined"`，并保持 `motor_controller_config.fault_tolerance_config.enable_kv_migration` 关闭。P/D 的 `env.json` 沿用 Device UB 典配的 `ASCEND_LOCAL_COMM_RES={"version":"1.3"}`。
-   2. 同节点 P/D Pod 均将宿主机目录 `/run/mindie-motor/memcache` 读写挂载到容器同一路径，并确保 NodeManager 对该目录有写权限。
+   1. 在 P/D 的 `env.json` 中将 `ASCEND_LOCAL_COMM_RES` 设为 `{"version":"1.3"}`，保持 `ASCEND_LOCAL_COMM_RES_PATH` 为空，且 `MF_HYBM_RDMA_USE_HCOMM` 不能为 `1`。
+   2. 同节点的 P/D Pod 须将宿主机目录 `/run/mindie-motor/memcache` 读写挂载到容器内的同一路径，并确保 NodeManager 有写权限。标准 Kubernetes 部署器会自动挂载此目录。
+   3. 同节点多个 Pod 共享一个 LocalService 时，保持 `motor_controller_config.fault_tolerance_config.enable_kv_migration` 关闭（默认值为 `false`）。启用 [KV 池化迁移](./kv_migration.md) 时，每个参与迁移的 Pod 都须拥有独立的本地 LocalService，并能访问 MetaService 的 HTTP 接口。
 
 3. 配置 Prefill 和 Decode 实例的 `kv_transfer_config`
 

@@ -77,7 +77,7 @@ single Pod only recreates that Pod, not the whole instance. See the
 The RBG values sample uses Atlas 800I A3 (`800I_A3`), one Pod per P/D instance, and 16 NPUs per Pod.
 This Atlas 800I A3 sample is not the Ascend 950PR&950DT products DeepSeek-V4.1-Flash configuration. For Ascend 950PR&950DT products, use
 `model_configs/vllm/models/deepseek_v4.1_flash/A5/`: `hardware_type: Ascend950`, P/D 1/1, one Pod
-per instance, 8 NPUs per Pod, P/D DP×TP×PP of 8×1×1, KV memcache inprocess, and P/D
+per instance, 8 NPUs per Pod, P/D DP×TP×PP of 8×1×1, KV memcache standalone, and P/D
 `HCCL_OP_EXPANSION_MODE=CCU_SCHED`. Do not only change `hardware_type` in the Atlas 800I A3 sample.
 For Atlas 800I A2/Ascend 950PR&950DT products or another model, use its matching configuration inside the `userConfig` JSON string
 and supply the corresponding `envConfig`; follow the

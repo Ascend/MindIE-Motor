@@ -87,7 +87,7 @@ The default memlock of a container is only 64 MB. When Prefill enables `MF_HYBM_
 
 ### Modify memcache conf
 
-The host RoCE scenario uses `device_rdma`. The protocol is configured by the user and is not automatically modified by the startup script.
+Host RoCE uses `device_rdma`. Explicitly set `kv_cache_store_config.local_service_mode` to `inprocess` in `user_config.json` to preserve the configured protocol.
 
   1. Open the two existing conf files.
 
@@ -261,7 +261,7 @@ Edit the two files in the configuration directory passed to `deploy.py --config_
 
 This scenario performs parameter plane data transmission based on the UB_RTP protocol. On top of the PD disaggregation deployment guide, additionally modify the following content to complete the deployment.
 
-  1. Modify `user_config.json`. Set `motor_deploy_config.hardware_type` to `Ascend950-Pod16`.
+  1. In `user_config.json`, set `motor_deploy_config.hardware_type` to `Ascend950-Pod16` and `kv_cache_store_config.local_service_mode` to `inprocess` to preserve the `device_ub_rtp` protocol.
 
   2. Modify `env.json`. Write the following into `motor_common_env`, `motor_engine_prefill_env`, and `motor_engine_decode_env`:
 
@@ -283,24 +283,19 @@ This scenario performs parameter plane data transmission based on the UB_RTP pro
 
 ## Cross-SuperPoD Scenario (Parameter Plane Data Transmission Based on the UBoE Protocol)
 
-On top of the PD disaggregation deployment guide, additionally modify the following content to complete the deployment.
+For UBoE, MemCache uses `device_urma` with `MF_DEVICE_URMA_ENABLE_UBOE` enabled. A5 `standalone` supports this configuration.
 
-  1. Modify `user_config.json`. Set `motor_deploy_config.hardware_type` to `Ascend950`.
+1. In `user_config.json`, set `motor_deploy_config.hardware_type` to `Ascend950`.
 
-  2. Modify `env.json`. Write the following into `motor_common_env`, `motor_engine_prefill_env`, and `motor_engine_decode_env`:
+2. In `env.json`, add the following settings to `motor_common_env`, `motor_engine_prefill_env`, and `motor_engine_decode_env`.
 
-      ```text
-      ASCEND_GLOBAL_RESOURCE_CONFIG={"comm_resource_config.protocol_desc":["uboe:device"]}
-      ASCEND_LOCAL_COMM_RES={"version":"1.3"}
-      ```
+   ```json
+   {
+     "ASCEND_GLOBAL_RESOURCE_CONFIG": "{\"comm_resource_config.protocol_desc\":[\"uboe:device\"]}",
+     "ASCEND_LOCAL_COMM_RES": "{\"version\":\"1.3\"}",
+     "MF_DEVICE_URMA_ENABLE_UBOE": "1"
+   }
+   ```
 
-      >[!NOTE]NOTE
-      > In this scenario, root privileges are automatically enabled for the container where the inference engine resides, and two host paths, `/dev/ummu` and `/dev/uburma`, are additionally mounted.
-
-  3. Modify `mmc-local-inprocess.conf` and `mmc-local-standalone.conf` under `examples/deployer/startup/roles/kv_store_backends/memcache/`, changing the protocol item in both files to:
-
-      ```ini
-      ock.mmc.local_service.protocol = device_uboe
-      ```
-
-      MemCache and MemFabric versions that support `device_uboe` are required. `protocol_desc` does not modify this configuration item.
+   >[!NOTE]
+   > The deployer automatically enables root privileges for the engine container and mounts the host paths `/dev/ummu` and `/dev/uburma`.

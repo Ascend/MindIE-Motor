@@ -221,6 +221,6 @@
   "kv_cache_store_config": {
     "backend": "memcache",
     "port": 50088,
-    "local_service_mode": "inprocess"
+    "local_service_mode": "standalone"
   }
 }

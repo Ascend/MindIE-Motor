@@ -40,7 +40,7 @@ MindIE Motor 使用 `MultiConnector` 组合 P/D 传输 Connector 与 Store Conne
 
 | 约束维度 | 要求 |
 |----------|------|
-| 硬件 | Atlas 800I A2 推理服务器使用 `inprocess`。Atlas 800I A3 超节点服务器支持 `inprocess` 和 `standalone`，启用独立 LocalService 时须显式选择 `standalone`。Ascend 950PR 系列产品默认使用 `inprocess`；在 Device UB 环境的独立 Kubernetes vLLM 引擎 Pod 中，纯 DRAM 池支持显式设置为 `standalone`。 |
+| 硬件 | Atlas 800I A2 推理服务器使用 `inprocess`。Atlas 800I A3 超节点服务器支持 `inprocess` 和 `standalone`，启用独立 LocalService 时须显式选择 `standalone`。Ascend 950PR 系列产品在独立 Kubernetes vLLM 引擎 Pod 中使用 Device UB 纯 DRAM 池时，推荐显式设置 `local_service_mode=standalone`。 |
 | 部署场景 | 仅支持 PD 分离部署场景。 |
 | 引擎 | 仅支持 vLLM 推理引擎。 |
 | 特性互斥 | <ul><li>禁止配置 `"backend": "ucm"`，UCM 不通过 `AscendStoreConnector` 的 backend 机制接入。</li><li>`AscendStoreConnector` 和 `kv_cache_store_config` 中的 `backend` 必须保持一致。</li><li>`MooncakeConnectorV1` 等负责 P/D 实时传输，与 `AscendStoreConnector` 的 Mooncake Backend 不是同一层配置，不可混淆。</li></ul> |

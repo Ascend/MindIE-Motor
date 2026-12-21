@@ -22,7 +22,7 @@ MemCache consists of a centralized `MetaService` (managing global metadata) and 
 | Hardware | Supports the Atlas 800I A2, Ascend 950PR products, and the Atlas 800I A3 super-node server. |
 | Deployment scenario | Only the PD disaggregation deployment scenario is supported. |
 | Engine | Only the vLLM inference engine is supported. |
-| Deployment mode | The Atlas 800I A2 fixedly uses `inprocess`. The Atlas 800I A3 super-node server supports `inprocess` and `standalone` (recommended; explicitly set `standalone` to enable the standalone process). Ascend 950PR products use `inprocess` by default; in a standalone Kubernetes vLLM engine Pod in a Device UB environment, they support explicitly setting `standalone` (pure DRAM pool). |
+| Deployment mode | The Atlas 800I A2 fixedly uses `inprocess`. The Atlas 800I A3 super-node server supports `inprocess` and `standalone` (recommended; explicitly set `standalone` to enable the standalone process). On Ascend 950PR products, we recommend explicitly setting `local_service_mode=standalone` for a DRAM-only pool over Device UB in a dedicated Kubernetes vLLM engine Pod. |
 | Software dependency | Basic capabilities are ready to use out of the box (`memcache_hybrid` is preinstalled); enabling KV Events broadcast requires `memcache_hybrid` v1.2.0 or later. |
 | Other limitations | The minimum pooling granularity is 128 tokens (shorter prompts are not pooled); a new write must first allocate contiguous space in DRAM. |
 
@@ -58,7 +58,7 @@ On the basis of the P/D disaggregation service deployment, complete steps 1–3 
    | Ascend 950PR products | Device UB | `device_urma` |
    | Ascend 950PR products | 1825 NIC / Host RoCE | `device_rdma` |
    | Ascend 950PR products | UB_RTP | `device_ub_rtp` |
-   | Ascend 950PR products | UBoE | `device_uboe` |
+   | Ascend 950PR products | UBoE | `device_urma` |
 
    >[!NOTE] NOTE
    >When Ascend 950PR products select `standalone` in a Device UB environment, the standard deployment script (`common.sh`) automatically writes the protocol and deployment mode of the two runtime files as `ock.mmc.local_service.protocol = device_urma` and `ock.mmc.local_service.deployment_mode = standalone`. When deploying manually and bypassing the script, the protocols of the two files must be consistent; when using `host_shm:device_urma`, both files must explicitly set `deployment_mode=standalone`, while the legacy `device_urma` configuration can omit this field.
@@ -73,7 +73,13 @@ On the basis of the P/D disaggregation service deployment, complete steps 1–3 
    | --- | --- |
    | Atlas 800I A2 | `inprocess` |
    | Atlas 800I A3 super-node server | `inprocess` / `standalone` (recommended) |
-   | Ascend 950PR products | `inprocess` (default) / `standalone` (only Device UB pure DRAM pool) |
+   | Ascend 950PR products | `inprocess` / `standalone` (recommended for DRAM-only pools over Device UB) |
+
+   The A3 and A5 MemCache presets explicitly set `"local_service_mode": "standalone"` under `kv_cache_store_config` in `user_config.json`. We recommend setting the mode there for custom deployments as well. The deployer checks this field when deciding whether to supply `MMC_DRAIN_API_URL` for an A5 standalone pool. An environment variable alone does not provide this setting to the deployer.
+
+   If `local_service_mode` is omitted, the startup script checks `MMC_LOCAL_SERVICE_MODE` in its environment. If neither is set, the script uses `inprocess`.
+
+   On A5, set `local_service_mode` to `inprocess` in `user_config.json` when using Host RoCE, UB_RTP, SSD storage, Slurm, or a single container (`single_container`). A5 standalone requires a dedicated engine Pod, and the standard Slurm script does not mount the shared lock directory. When switching to `inprocess`, select the protocol from Table 1 and budget DRAM per worker.
 
    **`inprocess` mode configuration**
 
@@ -92,7 +98,7 @@ On the basis of the P/D disaggregation service deployment, complete steps 1–3 
 
      1. Configure the DRAM capacity in the two `.conf` files respectively:
         - `mmc-local-inprocess.conf` (vLLM worker client): keep `ock.mmc.local_service.dram.size = 0GB`.
-        - `mmc-local-standalone.conf` (standalone LocalService process): set `ock.mmc.local_service.dram.size` to a positive capacity; for A3, configure it as needed (for example `100GB`).
+        - On both A3 and A5, set `ock.mmc.local_service.dram.size` in `mmc-local-standalone.conf` to a positive capacity (for example, `100GB`) based on the host memory budget before deployment. On A5, NodeManager reports an error before the engine starts if the field is missing or still set to `0GB`.
      2. Configure `kv_cache_store_config` at the top level of `user_config.json` (must explicitly set `"local_service_mode": "standalone"`):
 
         ```json
@@ -104,7 +110,7 @@ On the basis of the P/D disaggregation service deployment, complete steps 1–3 
 
      >[!NOTE] NOTE
      >Supplementary notes for enabling Device UB `standalone` on Ascend 950PR products:
-     >- Only a pure DRAM pool is supported (SSD is not enabled).
+     >- The pool must use DRAM only. Keep SSD storage disabled and `ock.mmc.local_service.hbm.size` set to `0GB`.
 
    **Table 3** `kv_cache_store_config` parameter description
 
@@ -112,15 +118,16 @@ On the basis of the P/D disaggregation service deployment, complete steps 1–3 
    | --- | --- | --- | --- | --- |
    | `backend` | string | `"memcache"` | Yes | Must be consistent with the `backend` in `AscendStoreConnector`. |
    | `local_service_mode` | string | `"inprocess"` / `"standalone"` | No | Select the mode supported by the current hardware according to Table 2. |
-   | `mode` | string | `"combined"` | No | Must be configured as `"combined"` for the standalone DRAM pool scenario of A5 Device UB. |
+   | `mode` | string | `"combined"` | No | A standalone DRAM pool over Device UB on A5 requires `"combined"`. This is the default, so you can omit the field. |
    | `target_job_id` | string | The target service `job_id` | No | Reuses the `kv_store` of another inference service. For the configuration and fallback rules, see step 4. |
 
    **Supplementary configuration for A5 Device UB `standalone`**
 
    When P/D are deployed as separate Kubernetes vLLM engine Pods, in addition to the preceding configuration, the following is required:
 
-   1. Add `"mode": "combined"` to `kv_cache_store_config` in `user_config.json`, and keep `motor_controller_config.fault_tolerance_config.enable_kv_migration` disabled. The `env.json` of P/D keeps the Device UB reference `ASCEND_LOCAL_COMM_RES={"version":"1.3"}`.
-   2. The P/D Pods on the same node both mount the host directory `/run/mindie-motor/memcache` read-write to the same path in the container, and ensure that NodeManager has write permission on this directory.
+   1. For both Prefill and Decode, set `ASCEND_LOCAL_COMM_RES` to `{"version":"1.3"}` in `env.json`. Leave `ASCEND_LOCAL_COMM_RES_PATH` empty and ensure that `MF_HYBM_RDMA_USE_HCOMM` is not set to `1`.
+   2. Mount the host directory `/run/mindie-motor/memcache` read-write at the same path in each engine Pod on the node. Ensure that NodeManager can write to it. The standard Kubernetes deployer mounts this directory automatically.
+   3. If Pods on the same node share a LocalService, keep `motor_controller_config.fault_tolerance_config.enable_kv_migration` disabled (the default is `false`). For [KV cache migration](./kv_migration.md), each participating Pod must have its own LocalService and access to the MetaService HTTP API.
 
 3. Configure `kv_transfer_config` of the Prefill and Decode instances
 

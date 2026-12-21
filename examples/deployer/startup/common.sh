@@ -303,7 +303,6 @@ print(mode or os.getenv("MMC_LOCAL_SERVICE_MODE") or "inprocess")' "$USER_CONFIG
                 # The vLLM client and independent provider use the same native profile.
                 # Remove old or duplicate definitions before writing the two settings.
                 sed -E -i.bak \
-                    -e '/^## A5 standalone provider DRAM default[[:space:]]*$/{n;s|^(ock\.mmc\.local_service\.dram\.size) = 0GB[[:space:]]*$|\1 = 2GB|;}' \
                     -e '/^[[:space:]]*ock\.mmc\.local_service\.(protocol|deployment_mode)[[:space:]]*=/d' \
                     "$_dst" || return 1
                 rm -f "${_dst}.bak"

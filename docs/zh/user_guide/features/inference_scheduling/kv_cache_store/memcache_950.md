@@ -87,7 +87,7 @@ PD 分离同时通过 MultiConnector 做 KV 池化时，把 `ascend_local_comm_r
 
 ### 修改 memcache conf
 
-Host RoCE 场景使用 `device_rdma`。协议由用户配置，启动脚本不会自动修改。
+Host RoCE 场景使用 `device_rdma`。在 `user_config.json` 中显式设置 `kv_cache_store_config.local_service_mode` 为 `inprocess`，以保留手动配置的协议。
 
   1. 打开两份已经存在的 conf。
 
@@ -261,7 +261,7 @@ Host RoCE 场景使用 `device_rdma`。协议由用户配置，启动脚本不�
 
 该场景基于 UB_RTP 协议做参数面数据传输。在 PD 分离部署指导的基础上，额外修改以下内容，即可完成部署。
 
-  1. 修改 `user_config.json`。`motor_deploy_config.hardware_type` 设为 `Ascend950-Pod16`。
+  1. 修改 `user_config.json`。`motor_deploy_config.hardware_type` 设为 `Ascend950-Pod16`，`kv_cache_store_config.local_service_mode` 显式设为 `inprocess`，以保留 `device_ub_rtp` 协议。
 
   2. 修改 `env.json`。在 `motor_common_env`、`motor_engine_prefill_env`、`motor_engine_decode_env` 中写入：
 

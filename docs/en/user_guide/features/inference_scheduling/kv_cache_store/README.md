@@ -40,7 +40,7 @@ MindIE Motor uses `MultiConnector` to combine the P/D transfer Connector with th
 
 | Constraint Dimension | Requirement |
 |----------|------|
-| Hardware | The Atlas 800I A2 uses `inprocess`. The Atlas 800I A3 super-node server supports `inprocess` and `standalone`; when enabling the standalone LocalService, `standalone` must be explicitly selected. Ascend 950PR products use `inprocess` by default; in a standalone Kubernetes vLLM engine Pod in a Device UB environment, a pure DRAM pool supports explicitly setting `standalone`. |
+| Hardware | The Atlas 800I A2 uses `inprocess`. The Atlas 800I A3 super-node server supports `inprocess` and `standalone`; when enabling the standalone LocalService, `standalone` must be explicitly selected. On Ascend 950PR products, we recommend explicitly setting `local_service_mode=standalone` for a DRAM-only pool over Device UB in a dedicated Kubernetes vLLM engine Pod. |
 | Deployment scenario | Only the PD disaggregation deployment scenario is supported. |
 | Engine | Only the vLLM inference engine is supported. |
 | Feature mutual exclusion | <ul><li>`"backend": "ucm"` is not allowed, because UCM does not use the backend mechanism of `AscendStoreConnector`.</li><li>The `backend` in `AscendStoreConnector` and `kv_cache_store_config` must be consistent.</li><li>`MooncakeConnectorV1` and others are responsible for real-time P/D transfer, and are not the same layer of configuration as the Mooncake Backend of `AscendStoreConnector`, so they must not be confused.</li></ul> |
