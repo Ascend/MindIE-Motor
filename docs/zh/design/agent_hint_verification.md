@@ -39,7 +39,7 @@
 
 ## 3. 执行环境
 
-- 容器化环境：openEuler 24.03 + Python 3.11（与门禁编译/UT 镜像口径一致），`TORCH_DEVICE_BACKEND_AUTOLOAD=0`（无 NPU 透传的开发机跳过 torch_npu 后端加载），`bash tests/run_tests.sh`（pytest 封装，-n 6 并行）。
+- 容器化环境：openEuler 24.03 + Python 3.11（与门禁编译/UT 镜像口径一致），`TORCH_DEVICE_BACKEND_AUTOLOAD=0`（无 NPU 透传的开发机跳过 TorchNPU 后端加载），`bash tests/run_tests.sh`（pytest 封装，-n 6 并行）。
 
 ## 4. 执行记录
 
@@ -63,14 +63,14 @@
 | ruff format --check | 同上 | 全部已格式化 |
 | pylint | v4.0.5 + `pre-commit/pyproject.toml` | **exit 0**（0 findings） |
 | bandit | 1.9.4 + `pre-commit/pyproject.toml` | **exit 0**（B105×2 头名常量、B108 `/dev/shm` 以 `# nosec` + 理由注释豁免） |
-| check_modern_typing `--check` | 仓库钩子 | 通过 |
+| check_modern_typing --check | 仓库钩子 | 通过 |
 | check_header | 仓库钩子 | 通过（2 个文件删除冗余 `# -*- coding -*-` 行，Mulan 头置于首行） |
 
 gitleaks 离线二进制在开发环境不可用，本次未执行（门禁 CI 覆盖）。
 
 ### 4.3 端到端验证（轻量：真实 Coordinator 进程 + mock 引擎）
 
-在 openEuler 24.03 容器内从源码树拉起**真实 Coordinator 进程**（`python -m motor.coordinator.main`，含 InferenceWorker 子进程与 workload-shm 原生库），对端为 OpenAI 兼容 mock 引擎；开关全开：`MOTOR_SESSION_AFFINITY=1`（SHARED 共享表 + `PLACEMENT=balanced`）、`MOTOR_CACHE_CONTROL_LIFECYCLE=1`（sweep 1s）、`agent_status_config.enabled=true`、`strict_priority_config` 启用。驱动脚本以 HTTP 驱动 mgmt/infer 两个面，**24/24 检查全部通过**：
+在 openEuler 24.03 容器内从源码树启动**真实 Coordinator 进程**（`python -m motor.coordinator.main`，含 InferenceWorker 子进程与 workload-shm 原生库），对端为 OpenAI 兼容 mock 引擎；开关全开：`MOTOR_SESSION_AFFINITY=1`（SHARED 共享表 + `PLACEMENT=balanced`）、`MOTOR_CACHE_CONTROL_LIFECYCLE=1`（sweep 1s）、`agent_status_config.enabled=true`、`strict_priority_config` 启用。驱动脚本以 HTTP 驱动 mgmt/infer 两个面，**24/24 检查全部通过**：
 
 | 场景 | 判据（实测日志/响应原文） |
 | --- | --- |
@@ -87,10 +87,10 @@ gitleaks 离线二进制在开发环境不可用，本次未执行（门禁 CI �
 已知非缺陷项：Coordinator ObsServer 对 mock 引擎 `/metrics` 输出 Prometheus 解析
 ERROR（mock 未实现 metrics 端点，真实 vLLM 引擎不受影响）。
 
-### 4.4 端到端验证（完整：docker 部署真实 vLLM 引擎 + 真实推理流量）
+### 4.4 端到端验证（完整：Docker 部署真实 vLLM 引擎 + 真实推理流量）
 
 在本机（MindCluster 单节点，Atlas 800I A2 8×910B4，驱动 26.1.1）以 `docker_deploy.py`
-拉起双容器拓扑，对 **真实 vLLM 引擎（vllm-ascend 0.23.0rc1 / Llama3-8B-Chinese-Chat，
+启动双容器拓扑，对 **真实 vLLM 引擎（vllm-ascend 0.23.0rc1 / Llama3-8B-Chinese-Chat，
 device 1）** 发起真实推理流量，agent-hint 全链路 **23/23 检查通过**：
 
 | 项 | 内容 |

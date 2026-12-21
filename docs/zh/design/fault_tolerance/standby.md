@@ -34,7 +34,7 @@ Controller 和 Coordinator 使用独立的 ETCD 锁键（自动加上 `/controll
 <p align="center"><b>图1. 主备倒换架构图</b></p>
 
 - **正常情况（左图）**：主组件持有 ETCD 锁并定期续租；备组件未持锁，周期性尝试抢锁。业务流量全部路由到主组件。
-- **主挂掉，备升主（右图）**：主组件故障后不再续租，ETCD Lease TTL 超时后锁自动释放。备组件在下一轮检查中抢锁成功，升为新主，业务流量切换到新主。
+- **主故障，备升主（右图）**：主组件故障后不再续租，ETCD Lease TTL 超时后锁自动释放。备组件在下一轮检查中抢锁成功，升为新主，业务流量切换到新主。
 
 ### 2.2 Controller 主备设计
 
@@ -57,7 +57,7 @@ ETCD 锁 (StandbyManager)
 **设计要点：**
 
 - **角色判断无中间层**：`/readiness` 直接查询 `StandbyManager().is_master()`，不经过共享内存等额外抽象
-- **Standby 时最小化运行**：ControllerAPI 始终保持运行以响应探针和配置更新请求，但所有业务模块（InstanceManager、EventPusher、FaultManager 等）在 standby 时不启动，节省资源
+- **Standby 时最小化运行**：ControllerAPI 始终保持运行以响应探针和配置更新请求，但所有业务模块（InstanceManager、EventPusher、FaultManager 等）在 Standby 时不启动，节省资源
 - **双重流量隔离**：既靠 `/readiness` 返回 503 让 K8s 移出 Service Endpoint，也通过 HTTP 中间件在应用层拦截——即使有请求绕过 Service 到达 standby Pod，中间件也会直接拒绝
 - **告警上报**：升主时，从 ETCD 读取 `should_report_event` 键判断是否需要上报 `MasterToSlaveEvent` 事件，随后将该键置为 `true`（确保同一次故障只上报一次）
 
@@ -102,8 +102,8 @@ Coordinator 的 `/readiness` 不只是"我是 master 吗"，它综合判断以�
 **`/liveness` Daemon 存活检测：**
 
 - 检测 Daemon 孤儿：若 Mgmt 进程的父进程不是 Daemon，说明 Daemon 已退出 → 返回 503 → **触发 Pod 重启**
-- 检测 Daemon 心跳过期：与 readiness 共享同一份心跳数据
-- 注意：`/liveness` 不关心 master/standby 角色——standby 的 Coordinator 只要 Daemon 活着，liveness 就返回 200，**不会**触发不必要的 Pod 重启
+- 检测 Daemon 心跳过期：与 Readiness 共享同一份心跳数据
+- 注意：`/liveness` 不关心 Master/Standby 角色——Standby 的 Coordinator 只要 Daemon 存活，liveness 就返回 200，**不会**触发不必要的 Pod 重启
 
 ## 3. 主备倒换时序
 

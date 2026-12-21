@@ -2,12 +2,12 @@
 
 MindIE Motor 提供两种实例扩缩容方式，满足不同运维场景的需求：
 
-- **自动扩缩容**：依据推理实例的实时负载自动调整 Prefill / Decode 实例数量，适用于负载波动大、追求资源利用率的场景。
-- **手动扩缩容**：人工修改实例数并执行增量调整，适用于需要确定性变更行为、或集群不具备自动扩缩容条件的场景。
+- **自动弹性扩缩容**：依据推理实例的实时负载自动调整 Prefill / Decode 实例数量，适用于负载波动大、追求资源利用率的场景。
+- **手动扩缩容**：人工修改实例数并执行增量调整，适用于需要确定性变更行为、或集群不具备自动弹性扩缩容条件的场景。
 
-两种方式互补，分别对应"负载自适应"与"人工决策"两种扩缩容语义。本文档分别介绍两者的设计思路。
+两种方式互补，分别对应"负载自适应"与"人工决策"两种扩缩容语义。本文档分别介绍本文档分别介绍自动弹性扩缩容与手动扩缩容两种方式的设计思路。
 
-## 1. 自动扩缩容
+## 1. 自动弹性扩缩容
 
 ### 1.1 特性概述
 
@@ -43,7 +43,7 @@ MindIE Motor 提供两种实例扩缩容方式，满足不同运维场景的需�
 3. HPA 从 External Metrics API 获取负载数据，与用户配置的目标阈值对比。
 4. 当指标持续超出阈值时，HPA 通知 Infer Operator 增加副本；低于阈值时减少副本。
 
-设计要点：**指标聚合与扩缩容决策解耦**。Motor 只负责指标的采集、聚合与暴露，扩缩容决策完全交由 HPA 标准机制完成，Motor 不感知扩缩容过程。这使得自动扩缩容能力可以复用 K8s 生态成熟的 HPA 语义（稳定窗口、冷却、多指标最保守决策等），无需自研控制器。
+设计要点：**指标聚合与扩缩容决策解耦**。Motor 只负责指标的采集、聚合与暴露，扩缩容决策完全交由 HPA 标准机制完成，Motor 不感知扩缩容过程。这使得自动弹性扩缩容能力可以复用 K8s 生态成熟的 HPA 语义（稳定窗口、冷却、多指标最保守决策等），无需自研控制器。
 
 ### 1.3 指标设计
 
@@ -127,7 +127,7 @@ scalingPolicy:
 
 除原始引擎指标外，Motor Coordinator 在 `/metrics` 上直接暴露一组面向 HPA 的**契约指标**：容量规划利用率（`motor:prefill_utilization` / `motor:decode_utilization`，需求速率 /（当前实例数 × 单实例容量估计），>1 表示供给不足，HPA target 即目标利用率 ρ）、容量规划推导的所需实例数（`motor:prefill_replicas_required` / `motor:decode_replicas_required`）、入口请求速率（`motor:request_rate`）、Prefill 时延分位数（`vllm:request_prefill_time_seconds` p50/p95/p99）以及 PD 配比信号（`motor:pd_ratio_current` / `motor:pd_ratio_suggested`）。契约指标在输出渲染层同时以无冒号别名（`:` → `_`，如 `motor_prefill_utilization`）暴露，适配 K8s External Metrics 命名习惯；别名的生成同样由 Motor Coordinator 完成，External Metrics Adaptor 无需做名称映射或二次计算（指标语义详见[指标接口](../user_guide/api/metrics_interfaces.md)）。
 
-契约指标背后的容量规划模型同样归属 Motor Coordinator：需求侧由入口完成请求统计推导到达率 λ 与平均输入/输出长度，供给侧在线标定单实例容量（`C_p` 取纯 prefill 处理吞吐的 EMA，`C_d` 取单实例 generation TPS 峰值学习并带衰减下限 floor），再按 `N_p = ⌈λ·L̄_in/(C_p·ρ)⌉`、`N_d = max(吞吐约束, KV 约束)` 推导所需实例数。这一归属划分与前述解耦原则一致：需求推导、容量标定、实例数推导、配比建议等语义计算属于"指标聚合"，由 Motor 负责；而阈值判断、扩缩容执行、配比调整仍完全在 HPA / 外部控制器侧。特别地，`motor:pd_ratio_suggested` 只是基于所需实例数之比的**建议信号**（经指数平滑与区间裁剪），Motor 不依据它修改任何实例数量或 K8s 资源——参考执行方式（CronJob 定期按建议配比调整 InferServiceSet role replicas）见[自动弹性扩缩容](../user_guide/features/scaling_deployment/auto_scaling.md)。容量规划算法的正确性由仓库内合成闭环仿真测试（`tests/coordinator/core/`）回归保障。
+契约指标背后的容量规划模型同样归属 Motor Coordinator：需求侧由入口完成请求统计推导到达率 λ 与平均输入/输出长度，供给侧在线标定单实例容量（`C_p` 取纯 Prefill 处理吞吐的 EMA，`C_d` 取单实例 generation TPS 峰值学习并带衰减下限 floor），再按 `N_p = ⌈λ·L̄_in/(C_p·ρ)⌉`、`N_d = max(吞吐约束, KV 约束)` 推导所需实例数。这一归属划分与前述解耦原则一致：需求推导、容量标定、实例数推导、配比建议等语义计算属于"指标聚合"，由 Motor 负责；而阈值判断、扩缩容执行、配比调整仍完全在 HPA / 外部控制器侧。特别地，`motor:pd_ratio_suggested` 只是基于所需实例数之比的**建议信号**（经指数平滑与区间裁剪），Motor 不依据它修改任何实例数量或 K8s 资源——参考执行方式（CronJob 定期按建议配比调整 InferServiceSet role replicas）见[自动弹性扩缩容](../user_guide/features/scaling_deployment/auto_scaling.md)。容量规划算法的正确性由仓库内合成闭环仿真测试（`tests/coordinator/core/`）回归保障。
 
 ### 1.4 扩缩容策略配置
 
@@ -235,7 +235,7 @@ metrics:
 
 ### 1.5 关键设计考虑
 
-- **扩缩容范围**：自动扩缩容仅作用于 Prefill 和 Decode 实例；Router 不参与扩缩容。
+- **扩缩容范围**：自动弹性扩缩容仅作用于 Prefill 和 Decode 实例；Router 不参与扩缩容。
 - **缩容稳定窗口**：缩容存在稳定窗口（HPA 默认 5 分钟），避免负载短暂波动导致频繁扩缩。
 - **新实例性能预热**：扩容的新实例没有 KV Cache 缓存，Prefix Cache 特性会逐步重建缓存，因此新实例的推理性能可能出现小幅度劣化并在一段时间后恢复。
 - **依赖链路**：External Metrics Adaptor 需持续运行并正确配置 Coordinator 地址。若 Adaptor 异常，HPA 将无法获取指标，可能导致扩缩容失效。
@@ -250,11 +250,11 @@ metrics:
 
 适用场景：
 
-- 集群未部署 HPA / External Metrics Adaptor，不具备自动扩缩容条件。
+- 集群未部署 HPA / External Metrics Adaptor，不具备自动弹性扩缩容条件。
 - 需要精确预期变更行为（如按计划扩容、临时缩容、演练）。
-- 作为自动扩缩容不可用时的兜底手段。
+- 作为自动弹性扩缩容不可用时的兜底手段。
 
-与自动扩缩容的边界：手动扩缩容只调整 **Prefill / Decode 实例数**，Controller、Coordinator 等控制面组件不在扩缩容路径中。
+与自动弹性扩缩容的边界：手动扩缩容只调整 **Prefill / Decode 实例数**，Controller、Coordinator 等控制面组件不在扩缩容路径中。
 
 ### 2.2 核心设计思路
 
@@ -279,7 +279,7 @@ metrics:
 
 扩缩容路径的部署模式取自集群基线（而非本地输入），保证与集群实际拓扑一致：
 
-- **InferServiceSet 模式**：直接更新角色 replicas，与自动扩缩容共享同一份 YAML 形态。
+- **InferServiceSet 模式**：直接更新角色 replicas，与自动弹性扩缩容共享同一份 YAML 形态。
 - **multi_deployment 模式**：按引擎类型逐个增量 apply / delete 对应实例的 YAML。
 
 **5. 成功即刷新基线**
@@ -302,18 +302,18 @@ flowchart TD
     E --> F[写回 ConfigMap 刷新基线]
 ```
 
-### 2.3 与自动扩缩容的关系
+### 2.3 与自动弹性扩缩容的关系
 
 两种方式互补而非互斥：
 
-| 维度 | 自动扩缩容 | 手动扩缩容 |
+| 维度 | 自动弹性扩缩容 | 手动扩缩容 |
 |------|-----------|-----------|
 | 决策主体 | HPA（负载自适应） | 人工 |
 | 变更粒度 | min/max 范围内连续调整 | 一次性精确设定实例数 |
-| 适用场景 | 负载波动大、追求资源利用率 | 无自动扩缩容环境、需确定性变更 |
+| 适用场景 | 负载波动大、追求资源利用率 | 无自动弹性扩缩容环境、需确定性变更 |
 | 依赖 | Infer Operator + HPA + External Metrics Adaptor | 仅需集群 ConfigMap 基线 |
 
-两者可组合使用：手动扩缩容设定部署层实例数基数，自动扩缩容在 HPA 的 min/max 范围内进一步动态调整副本数。
+两者可组合使用：手动扩缩容设定部署层实例数基数，自动弹性扩缩容在 HPA 的 min/max 范围内进一步动态调整副本数。
 
 ## 3. 参考文档
 

@@ -27,7 +27,7 @@ Decode 引擎 Runtime Guard
   → Controller 按 precision_auto_recovery_enabled 决定是否终止该 Decode
 ```
 
-可观测进程启动后即挂上这条处理。检测器默认关闭，没有计数就不会告警。本链路不修改用户请求，不调用软件故障入口，不做 DP 缩容。
+可观测进程启动后即挂上这条处理。检测器默认关闭，没有计数就不会告警。本链路不修改用户请求，不走软件故障入口，不做 DP 缩容。
 
 出现新增时，Coordinator 对该 Decode endpoint 做一次拨测，并把失败次数写入告警附加信息。拨测不决定是否上报。Prefill 由当次调度选择，不写入告警。
 

@@ -4,7 +4,7 @@
 
 完整部署流程：1. 获取镜像；2. 准备配置文件；3. 服务部署与验证。
 
-下面以 DeepSeek-V4-Flash 模型、Atlas 800I A3 超节点服务器为例，演示部署全流程。
+下面以 DeepSeek-V4-Flash 模型、Atlas 800I A3超节点服务器为例，演示部署全流程。
 
 ## 获取镜像
 
@@ -14,7 +14,7 @@
 
   2、确保模型权重路径可读取，且 NPU 卡数满足标准配置要求。
 
-  3、使用RBG后端时，集群须预先安装`RoleBasedGroup`、`RoleInstanceSet`、`RoleInstance`、`RoleBasedGroupScalingAdapter`和`CoordinatedPolicy` CRD及对应controller。启用默认Gang Scheduling时还须安装Volcano。具体预先安装准备参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。可执行以下命令确认资源已注册：
+  3、使用RBG后端时，集群须预先安装`RoleBasedGroup`、`RoleInstanceSet`、`RoleInstance`、`RoleBasedGroupScalingAdapter`和`CoordinatedPolicy` CRD及对应Controller。启用默认Gang Scheduling时还须安装Volcano。具体预先安装准备参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。可执行以下命令确认资源已注册：
 
   ```bash
   kubectl api-resources | grep -E 'rolebasedgroup|roleinstanceset|roleinstance|coordinatedpolicy'
@@ -116,7 +116,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
    >
    >- 启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请先参考[步骤 6](#step0006)，执行终止服务操作后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../troubleshooting_guide.md)。
    >- 所有部署后端（含 RBG）在启动和 `--dry-run` 预览前均会执行安全预检。
-   >- 若命令提示推理 TLS、API Key安全预检未通过，请参见[部署前安全预检](./README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
+   >- 若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](./README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
    部署命令执行完成时，日志出现`all deploy end.`和`Deploy complete.`。
 

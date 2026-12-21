@@ -92,7 +92,7 @@ HPA（Horizontal Pod Autoscaler）通过External Metrics Adaptor或Prometheus + 
 
    - **External Metrics Adaptor**
 
-      链路：`Coordinator → External Metrics Adaptor → External Metrics API`
+      链路：Coordinator → External Metrics Adaptor → External Metrics API
 
       External Metrics Adaptor 周期性从 Coordinator 拉取 Prometheus 格式指标并注册为 External 指标。可使用 [External Metrics Adaptor](https://gitcode.com/Ascend/mindcluster-deploy/tree/master/infer-operator-metrics-adaptor) 直接部署，也可按需自行实现。
 
@@ -105,7 +105,7 @@ HPA（Horizontal Pod Autoscaler）通过External Metrics Adaptor或Prometheus + 
 
    - **Prometheus + Prometheus Adapter**
 
-      链路：`Coordinator → Prometheus → Prometheus Adapter → External Metrics API`
+      链路：Coordinator → Prometheus → Prometheus Adapter → External Metrics API
 
       1. Prometheus 从 Coordinator 的 `/metrics` 端点采集指标。
       2. Prometheus Adapter 根据 `externalRules` 中的 `metricsQuery` 查询 Prometheus，并将结果注册到 `external.metrics.k8s.io`。
@@ -458,7 +458,7 @@ MindIE Motor /metrics 端点提供了丰富的引擎级指标，下表列出推�
 
 > [!NOTE] 说明
 >
->- `motor:prompt_tokens_per_second` 和 `motor:generation_tokens_per_second` 是 MindIE Motor Coordinator 计算的服务级指标，基于 vLLM 原始 counter 计算 delta rate 得到，更准确地反映实时吞吐。
+>- `motor:prompt_tokens_per_second` 和 `motor:generation_tokens_per_second` 是 MindIE Motor Coordinator 计算的服务级指标，基于 vLLM 原始 Counter 计算 delta rate 得到，更准确地反映实时吞吐。
 >- Histogram 类型指标（如 `vllm:e2e_request_latency_seconds`）需要在指标接入组件侧计算分位数（p50/p95/p99）后作为独立指标暴露。
 >- 建议为 Prefill 和 Decode 分别配置不同的扩缩容指标，以匹配各自的计算特征（Prefill 为计算密集型，Decode 为访存密集型）。
 >- 表中指标需先确认在当前模型、`max_model_len` 和负载下确有区分度：请求无排队时 `vllm:num_requests_waiting` 会长期为 0，短序列下 `vllm:kv_cache_usage_perc` 也接近 0，这类指标无法驱动扩缩容，应改用[容量规划利用率](#容量规划利用率推荐)。

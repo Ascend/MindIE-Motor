@@ -2,7 +2,7 @@
 
 ## 特性介绍
 
-精度检测用于发现 Decode 推理过程中的运行时异常，并把结果上报为精度异常告警。检测由 vLLM-Ascend Runtime Guard 完成。Motor 不实现检测算法，也不修改用户请求。Coordinator 读取 Decode endpoint 的 `/metrics`，计数增加后透传上报 `Precision Anomaly Alarm`，告警 ID 为 `0xFC001009`。
+精度检测用于发现 Decode 推理过程中的运行时异常，并把结果上报为精度异常告警。检测由 vLLM-Ascend Runtime Guard 完成。Motor 不实现检测算法，也不修改用户请求。Coordinator 读取 Decode Endpoint 的 `/metrics`，计数增加后透传上报 `Precision Anomaly Alarm`，告警 ID 为 `0xFC001009`。
 
 > [!WARNING]
 > 当前精度异常检测可能存在误检和漏检，检测结果仅作为排查线索：告警不代表已确认精度异常，未告警也不代表没有精度异常。因此，当前不推荐开启 Controller 的精度异常自动恢复，建议保持 `motor_controller_config.precision_auto_recovery_enabled=false`，结合业务输出和日志人工确认后再处置，避免误检导致正常 Decode 实例被自动终止。

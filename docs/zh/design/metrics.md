@@ -89,7 +89,7 @@ motor/coordinator/metrics/
 
 **Layer 4 — `metrics_collector.py`（主编排器）**
 
-后台 daemon 线程周期性执行采集 → 聚合 → 服务流水线：
+后台 Daemon 线程周期性执行采集 → 聚合 → 服务流水线：
 
 ```text
 各 Engine /metrics 端点 (HTTP)
@@ -108,7 +108,7 @@ get_metrics("full")
   → _format_prometheus()              输出 Prometheus 文本
 ```
 
-### 五种指标视图
+### 五种聚合视图
 
 | 视图 | `type=` 参数 | 聚合范围 | 注入标签 | 用途 |
 |------|-------------|---------|---------|------|
@@ -125,7 +125,7 @@ get_metrics("full")
 原先 `MetricsCollector` 中有两处 Motor 自有指标的插入逻辑：
 
 1. `_append_coordinator_metrics()` — Service 级，在聚合后追加 worker 计数
-2. 新需求：DP 级 counter rate 指标（TPS），需在聚合前注入 endpoint metrics 列表
+2. 新需求：DP 级 counter rate 指标（TPS），需在聚合前注入 Endpoint metrics 列表
 
 为避免逻辑散落，抽象出统一的 **Motor 计算指标层**（`MotorMetricComputer`），集中管理所有 Motor 自有计算指标的注册与计算。
 
@@ -258,7 +258,7 @@ ComputedMetricDef(
 
 **完成**。`compute_type="counter_rate"` 已在 `MotorMetricComputer._correct_cumulative_counters()` 中实现，无需编写额外代码。TPS 指标会自动注入到各 endpoint 的 metrics 列表，并通过聚合流水线在所有视图中输出。
 
-注意：源计数还需加入 `_CUMULATIVE_COUNTERS`，否则不会做重启补偿，实例重启后累计值会回退。
+注意：源计数器还需加入 `_CUMULATIVE_COUNTERS`，否则不会做重启补偿，实例重启后累计值会回退。
 
 ### 场景二：新增 Service 级聚合指标
 

@@ -2,7 +2,7 @@
 
 本文说明如何查看 KV Conductor 的查询、阶段耗时、索引与事件序列号指标，以及 Coordinator 的调度选点、缓存未命中归因和原生请求全生命周期对账指标。开启亲和调度的部署步骤按 [KV Cache 亲和性调度](../inference_scheduling/kvcache_affinity.md) 执行，通用指标接口说明参见 [指标接口](../../api/metrics_interfaces.md)。
 
-本功能无需额外开启配置开关，服务拉起后指标自动生效。
+本功能无需额外开启配置开关，服务启动后指标自动生效。
 
 ## 指标入口与来源分类
 
@@ -19,7 +19,7 @@
 | --- | --- |
 | `kv_conductor` | KV Conductor 进程原生统计（查询请求、分段计时、内存前缀树与多级索引快照） |
 | `motor` | Coordinator 进程原生统计（ASGI 入口拦截、调度选点、CAS 资源分配、路由重试、共享内存跨 Worker 汇聚） |
-| `vllm` | 推理引擎（vLLM 等）通过 ZMQ 发布 HBM KV 块事件（`zmq_engine` / `replay`），并在推理响应 `usage.prompt_tokens_details.cached_tokens` 中返回实际复用 token 数 |
+| `vllm` | 推理引擎（vLLM 等）通过 ZMQ 发布 HBM KV 块事件（`zmq_engine` / `replay`），并在推理响应 `usage.prompt_tokens_details.cached_tokens` 中返回实际复用 Token 数 |
 | `mooncake` / `memcache` | KV 池化存储组件通过 ZMQ 发布 CPU/Disk 池化确认与淘汰事件（`zmq_pool`），并在缓存加载异常时由引擎侧上报错误信号 |
 
 ## 新增指标含义、计算方式与来源说明
@@ -39,7 +39,7 @@
 | `kv_conductor_index_offload_cache_entries{kind}` | 二阶段池化缓存条目数 | CPU/Disk 二阶段匹配缓存中的条目数，`kind` 取值 `offload`（引擎已卸载待确认）、`content`（内容映射）、`pending_pool`（池端已到达待关联） | 抓取 `/metrics` 时直接读取三类二阶段缓存容器的当前长度 | `kv_conductor`、`vllm`、`mooncake` / `memcache` |
 | `kv_conductor_index_valid` | 索引有效性标志 | 标识当前 KV Conductor 是否持有至少一个非空有效索引（`1` 有效，`0` 空或未就绪） | 当 `kv_conductor_index_entries > 0` 且 `kv_conductor_index_blocks{tier="total"} > 0` 时为 `1`，否则为 `0` | `kv_conductor` |
 | `kv_conductor_events_total{source,status}` | KV 事件处理总数 | 各事件源（`http` / `zmq_engine` / `zmq_pool` / `replay`）处于不同处理状态（`received` / `applied` / `parse_error` / `apply_error` / `dropped`）的事件累计数 | 事件到达、解析、写入索引或因块大小不匹配丢弃时，按 `(source, status)` 原子累加 | 统计在 `kv_conductor`；事件源：`vllm`（`zmq_engine`/`replay`）、`mooncake`/`memcache`（`zmq_pool`） |
-| `kv_conductor_event_batches_total{source,status}` | KV 事件批次总数 | 各事件源处理的事件批次（batch）累计次数，`status` 为 `applied` 或 `error` | 每处理完一帧 ZMQ 消息或一次 HTTP `/events` 批量上报，对应计数器 `+1` | `kv_conductor`、`vllm`、`mooncake` / `memcache` |
+| `kv_conductor_event_batches_total{source,status}` | KV 事件批次总数 | 各事件源处理的事件批次（Batch）累计次数，`status` 为 `applied` 或 `error` | 每处理完一帧 ZMQ 消息或一次 HTTP `/events` 批量上报，对应计数器 `+1` | `kv_conductor`、`vllm`、`mooncake` / `memcache` |
 | `kv_conductor_zmq_reconnects_total{source}` | ZMQ 订阅重连总数 | KV Conductor 订阅引擎（`zmq_engine`）或存储池（`zmq_pool`）事件流发生断连重连的累计次数 | ZMQ Subscriber 捕获连接断开或接收异常并重新建立连接时 `+1` | `kv_conductor`、`vllm`、`mooncake` / `memcache` |
 | `kv_conductor_event_seq_anomalies_total{source,kind}` | 事件序列号异常总数 | 带序列号的事件源（`zmq_engine` / `zmq_pool` / `replay`）出现的缺口（`gap`）、重复（`duplicate`）、乱序（`out_of_order`）异常次数 | 对比当前消息序列号 `seq` 与同一发布端上一条序列号 `last_seq`：`seq > last_seq + 1` 记 `gap`；`seq == last_seq` 记 `duplicate`；`seq < last_seq` 记 `out_of_order` | `kv_conductor`（校验 `vllm`、`mooncake` / `memcache` 事件流） |
 | `kv_conductor_event_seq_gap_messages_total{source}` | 序列号缺口缺失消息数 | 根据序列号跳跃幅度估算的累计丢失事件消息数量 | 每次检测到 `gap`（`seq > last_seq + 1`）时，累加 `seq - last_seq - 1` | `kv_conductor`、`vllm`、`mooncake` / `memcache` |
@@ -104,7 +104,7 @@
     curl -fsS "http://${CONDUCTOR_IP}:13333/metrics"
     ```
 
-2. 连续发送两次具有相同长前缀（token 数不少于一个 `block_size`，默认 `128`）的推理请求，验证 KV Conductor 命中计数增长。
+2. 连续发送两次具有相同长前缀（Token 数不少于一个 `block_size`，默认 `128`）的推理请求，验证 KV Conductor 命中计数增长。
 
     ```bash
     curl -fsS "http://${CONDUCTOR_IP}:13333/metrics" | grep -E 'kv_conductor_(queries_total|tier_queries_total|predicted_hit_tokens_total)'
@@ -139,7 +139,7 @@
 
 ![KV Conductor Pod 运行状态](../../../imgs/kv_conductor_metrics_pods.png)
 
-在管理节点访问 `curl http://10.244.233.224:13333/metrics`，返回 KV Conductor 的查询计数、错误计数和耗时直方图：
+在管理节点执行 `curl http://10.244.233.224:13333/metrics`，返回 KV Conductor 的查询计数、错误计数和耗时直方图：
 
 ![KV Conductor metrics 响应示例](../../../imgs/kv_conductor_metrics_curl.png)
 
@@ -168,4 +168,4 @@ PASS motor:kv_conductor_query_timeouts_total
 - `kv-conductor` Service 默认类型为 `ClusterIP`，不分配北向 NodePort，需在 Kubernetes 集群内通过 Pod IP 或 Service 域名访问 `:13333/metrics`。
 - 未启用 `kv_cache_affinity` 时不会部署 KV Conductor，此时仅 Coordinator 观测口（默认 NodePort `31017`）对外提供调度与请求生命周期指标。
 - Coordinator 新增的 `motor:scheduler_*`、`motor:kv_cache_*`、`motor:kv_conductor_query_timeouts_total` 和 `motor:coordinator_*` 指标仅随 `type=full`（默认）和 `type=motor` 视图返回，`instance`、`role`、`dp`、`node` 视图不包含这些全局序列。
-- 缓存未命中归因依赖引擎在响应 `usage.prompt_tokens_details.cached_tokens` 中返回实际缓存命中 token 数；若所用引擎或接口未返回该字段，归因计数器固定记入 `reason="unknown"`，不做估算。
+- 缓存未命中归因依赖引擎在响应 `usage.prompt_tokens_details.cached_tokens` 中返回实际缓存命中 Token 数；若所用引擎或接口未返回该字段，归因计数器固定记入 `reason="unknown"`，不做估算。

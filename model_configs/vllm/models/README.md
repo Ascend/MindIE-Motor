@@ -2,7 +2,7 @@
 
 MindIE Motor的一键部署工具可以实现“将vllm-ascend社区的部署脚本转换为Motor部署配置”，以降低操作成本并保证与下游推理引擎配置一致。
 
-**同级目录下已准备常用部署模型的配置示例**，例如：[deepseek v4 flash模型配置示例](./deepseek_v4_flash)。
+**同级目录下已准备常用部署模型的配置示例**，例如：[DeepSeek-V4-Flash模型配置示例](./deepseek_v4_flash)。
 
 ## 目录简介
 
@@ -21,7 +21,7 @@ examples/deployer/config_tool/
 
 ## 注意事项
 
-1. 在执行使用方法的第2步[在vllm-ascend社区查找模型部署脚本]时，请确保部署镜像中的vllm-ascend版本和社区版本一致，**避免新配置应用于旧代码的情况**。
+1. 在执行使用方法的第2步[在vllm-ascend社区查找部署脚本]时，请确保部署镜像中的vllm-ascend版本和社区版本一致，**避免新配置应用于旧代码的情况**。
 2. 生成的Motor配置仅给出一种可行的模型切分示例，**用户可根据集群服务器数量，调整服务占用的服务器数量和模型划分策略，调整模型切分策略时关注以下参数即可**。
 
       | 配置项 | 取值类型 | 取值范围 | 配置说明 |
@@ -73,11 +73,11 @@ GLM-5.2 和 GLM-5.3 的 `long_context/A3`、`long_context/A5` 目录提供 1M �
 
     进入[vllm-ascend模型部署指导网址](https://github.com/vllm-project/vllm-ascend/tree/main/docs/source/tutorials/models)，基于模型选择对应文档，在文档的“Online Service Deployment”小节（通常为第5小节）找到模型部署脚本（通常命名为`run_dp_template.sh`），重点关注：**PD混部部署脚本**（小标题名称为`Single-Node Online Deployment`）和**PD分离部署脚本**（小标题名称为`Multi-Node PD Separation Deployment`）。
 
-    **举例**：
+    **举例如下**
 
-      [dsv4 flash部署指导](https://github.com/vllm-project/vllm-ascend/blob/main/docs/source/tutorials/models/DeepSeek-V4-Flash.md#51-single-node-online-deployment)下。
+      比如[DeepSeek-V4-Flash部署指导](https://github.com/vllm-project/vllm-ascend/blob/main/docs/source/tutorials/models/DeepSeek-V4-Flash.md#51-single-node-online-deployment)页面中：
 
-    - 5.1小节的"A3 series"小标题下，即为**PD混部部署脚本**，内容如下：
+    - 5.1小节的“A3 series”小标题下，即为**PD混部部署脚本**，内容如下：
 
       ```bash
       export OMP_PROC_BIND=false
@@ -90,7 +90,7 @@ GLM-5.2 和 GLM-5.3 的 `long_context/A3`、`long_context/A5` 目录提供 1M �
           ...
       ```
 
-    - 5.2.1小节的"run_dp_template.sh"的脚本内容，即为**PD分离部署脚本**，以P实例脚本为例：
+    - 5.2.1小节的“run_dp_template.sh”的脚本内容，即为**PD分离部署脚本**，以P实例脚本为例：
 
       ```bash
       nic_name="xxxx" # change to your own nic name
@@ -117,7 +117,7 @@ GLM-5.2 和 GLM-5.3 的 `long_context/A3`、`long_context/A5` 目录提供 1M �
 
     - **场景一**：通过Motor部署PD分离服务。
 
-       无需额外修改，将上述网址中PD分离部署脚本直接拷贝至run_dp_template_prefill.sh(P节点)和run_dp_template_decode.sh(D节点)文件内。
+       无需额外修改，将上述网址中PD分离部署脚本直接拷贝至run_dp_template_prefill.sh（P节点）和run_dp_template_decode.sh（D节点）文件内。
 
     - **场景二**：通过Motor部署PD混部服务。
 

@@ -6,7 +6,7 @@
 
 1. 按照以下要求准备环境。
    - 所有服务器均已完成[环境准备](../../environment_preparation.md)。
-   - 使用RBG后端时，集群须预先安装`RoleBasedGroup`、`RoleInstanceSet`、`RoleInstance`、`RoleBasedGroupScalingAdapter`和`CoordinatedPolicy` CRD及对应controller。启用默认Gang Scheduling时还须安装Volcano。具体预先安装准备参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。可执行以下命令确认资源已注册：
+   - 使用RBG后端时，集群须预先安装`RoleBasedGroup`、`RoleInstanceSet`、`RoleInstance`、`RoleBasedGroupScalingAdapter`和`CoordinatedPolicy` CRD及对应Controller。启用默认Gang Scheduling时还须安装Volcano。具体预先安装准备参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。可执行以下命令确认资源已注册：
 
      ```bash
      kubectl api-resources | grep -E 'rolebasedgroup|roleinstanceset|roleinstance|coordinatedpolicy'
@@ -60,7 +60,7 @@
 
 ## 配置获取
 
-   1. MindIE Motor已在下表中提供了常用模型的配置示例（deepseek_v4.1_flash、glm 5.2、glm 5.3等），**用户修改少量配置后可直接使用**。
+   1. MindIE Motor已在下表中提供了常用模型的配置示例（deepseek_v4.1_flash、glm_5.2、glm_5.3等），**用户修改少量配置后可直接使用**。
 
       <table>
         <tr><th style="font-size:18px" align="center" colspan="4">常用模型</th></tr>
@@ -219,7 +219,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
 
    **查看组件日志、诊断文件和缓存**
 
-   使用已有 `plog-path` hostPath 日志卷的标准模板部署时，计算 Pod 内各组件写入的日志文件、诊断文件和缓存默认位于其所在宿主机的 `<宿主机日志根>/<模型名>/<service_id>/<Pod名>/<容器名>/`。宿主机日志根默认与 `env.json` 中的 `motor_common_env.MOTOR_LOG_ROOT_PATH` 相同，未配置时为 `/root/ascend/log`；`multi_deployment` 可通过 `logging_config.host_log_dir` 指定宿主机日志根。`service_id` 在环境生成阶段按 `<job_id>_<北京时间YYYYMMDDhhmmss>` 生成。挂载适用范围、组件子目录及控制面目录见[日志与诊断文件目录](../../maintenance/log_directory.md)。
+   使用已有 `plog-path` hostPath 日志卷的标准模板部署时，Pod 内各组件写入的日志文件、诊断文件和缓存默认位于其所在宿主机的 `<宿主机日志根>/<模型名>/<service_id>/<Pod名>/<容器名>/`。宿主机日志根默认与 `env.json` 中的 `motor_common_env.MOTOR_LOG_ROOT_PATH` 相同，未配置时为 `/root/ascend/log`；`multi_deployment` 可通过 `logging_config.host_log_dir` 指定宿主机日志根。`service_id` 在环境生成阶段按 `<job_id>_<北京时间YYYYMMDDhhmmss>` 生成。挂载适用范围、组件子目录及控制面目录见[日志与诊断文件目录](../../maintenance/log_directory.md)。
 
 4. 使用以下命令验证服务。
 
@@ -251,7 +251,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
 
 ## 特性配置
 
-[配置获取](#配置获取)中获取的user_config.json与env.json是基础部署配置。若要开启或调整主备倒换、异常实例重启、服务限流、KV Cache亲和调度、KV池化等能力，可参照本节内容做最小配置修改。
+[配置获取](#配置获取)中获取的user_config.json与env.json是基础部署配置。若要开启或调整主备倒换、异常实例重启、服务限流、KV Cache亲和性调度、KV池化等能力，可参照本节内容做最小配置修改。
 
 ### 主备倒换
 
@@ -277,7 +277,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
 
 **关闭特性**
 
-删除standby_config参数配置块，或将enable_master_standby参数设为：false。
+删除standby_config参数配置块，或将enable_master_standby参数设为 `false`。
 
 ### 异常实例重启
 
@@ -319,7 +319,7 @@ Coordinator记录一段时间内接收到的请求数量，达到阈值后停止
 
 **关闭特性**
 
-删除rate_limit_config参数配置块，或将enable_rate_limit参数设置为：false。
+删除rate_limit_config参数配置块，或将enable_rate_limit参数设置为 `false`。
 
 >[!NOTE] 说明
 >该特性详细文档请参考[服务限流](../../features/fault_tolerance/rate_limiting.md)。字段说明请参考 [user_config.json配置文件全量参数说明](../../configuration/config_reference.md#motor_coordinator_config)中的rate_limit_config字段。
@@ -414,15 +414,15 @@ Ascend 950PR&950DT系列产品分为PR、DT两类，两者的内存存在差异�
 | 特性 | PR+DT 异构 | 说明 |
 |------|------------|------|
 | ScaleP2D（缩P保D） | 不支持 | 停掉P后释放的是PR节点，D仍只能调度到DT，无法占用这些节点完成恢复。 |
-| MindCluster实例重调度 | 受限 | P只能再调度到空闲PR，D只能再到空闲DT，对应类型没有空闲节点时无法恢复。 |
+| MindCluster实例重调度 | 受限 | P只能再调度到空闲PR，D只能再调度到空闲DT，对应类型没有空闲节点时无法恢复。 |
 | 容器快照 | 不支持 | 支持的硬件型号见[容器快照](../../features/scaling_deployment/container_snapshot.md#约束与限制)。 |
 | 自动弹性扩缩容 | 受限 | 只能按角色在PR/DT上分别增减，不能靠缩P把PR资源转给D扩容。扩P需要空闲PR，扩D需要空闲DT。 |
 | 手动扩缩容 | 受限 | 只能按角色在PR/DT上分别增减，不能靠缩P把PR资源转给D扩容。扩P需要空闲PR，扩D需要空闲DT。 |
 | 异常实例原地重启、引擎重拉 | 支持 | 仍在原Pod/原节点，不换卡类型。 |
 | Controller/Coordinator主备倒换 | 支持 | 管理面不使用PR/DT的`nodeSelector`。 |
 | Coordinator故障场景请求重调度 | 支持 | 将请求转到其他健康实例，不改变P/D的节点类型绑定。 |
-| 故障隔离、虚推健康探测、token 级重推 | 支持 | 不依赖跨PR/DT占节点。 |
-| KV Cache亲和调度、KV池化、服务限流、Tracing | 支持 | 与卡类型调度无关。 |
+| 故障隔离、虚推健康探测、token 级重推 | 支持 | 不依赖跨PR/DT占用节点。 |
+| KV Cache亲和性调度、KV池化、服务限流、Tracing | 支持 | 与卡类型调度无关。 |
 
 建议在PR+DT组网下保持`enable_scale_p2d`为`false`。实例重调度与弹性扩缩容仅在对应类型节点有空闲容量时按原能力工作。
 

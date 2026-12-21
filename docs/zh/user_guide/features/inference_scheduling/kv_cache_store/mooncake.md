@@ -2,7 +2,7 @@
 
 ## 特性介绍
 
-Mooncake 后端通过分布式共享内存池化机制实现跨引擎 KV Cache共享，由 vLLM Ascend 天然集成，**无需额外安装任何组件**。该特性允许 Prefill 引擎将 KV Cache 存入共享池，Decode 引擎从池中读取，实现 P/D 分离场景下的 KV 缓存复用，减少重复计算。
+Mooncake 后端通过分布式共享内存池化机制实现跨引擎 KV Cache 共享，由 vLLM Ascend 天然集成，**无需额外安装任何组件**。该特性允许 Prefill 引擎将 KV Cache 存入共享池，Decode 引擎从池中读取，实现 P/D 分离场景下的 KV Cache 复用，减少重复计算。
 
 ### 工作原理
 
@@ -110,9 +110,9 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
     | 字段 | 默认值 | 必填 | 说明 |
     |------|--------|------|------|
     | enable | false | 是 | 池化总开关，需配置为：true。 |
-    | backend | memcache | 是 | 需配置为： "mooncake"。 |
-    | global_segment_size | 无 | 是 | 引擎进程贡献的池化内存大小，如： "2GB"。 |
-    | eviction_high_watermark_ratio | 无 | 是 | 驱逐水位阈值，建议值为： 0.9；`deploy.py` 强制校验，缺失报错。 |
+    | backend | memcache | 是 | 需配置为："mooncake"。 |
+    | global_segment_size | 无 | 是 | 引擎进程贡献的池化内存大小，如："2GB"。 |
+    | eviction_high_watermark_ratio | 无 | 是 | 驱逐水位阈值，建议值为：0.9；`deploy.py` 强制校验，缺失报错。 |
     | eviction_ratio | 无 | 是 | 单次驱逐比例，建议值为：0.1；`deploy.py` 强制校验，缺失报错。 |
 
     >[!NOTE] 说明
@@ -158,7 +158,7 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
     | 字段 | 默认值 | 必填 | 说明 |
     |------|--------|------|------|
     | enable | false | 是 | 池化总开关，需配置为：true。|
-    | backend | memcache | 是 | 需配置为： "mooncake"。|
+    | backend | memcache | 是 | 需配置为："mooncake"。|
     | store_mode | embedded | 是 | standalone 模式需配置为："standalone"。 |
     | global_segment_size | 无 | 是 | store 进程贡献的池化内存大小，如："200GB"。 |
     | eviction_high_watermark_ratio | 无 | 是 | 驱逐水位阈值，建议 0.9；`deploy.py` 强制校验，缺失报错。 |
@@ -243,12 +243,12 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
 
     | 字段 | 默认值 | 必填 | 说明 |
     |------|--------|------|------|
-    | kv_connector | — | 是 | 需配置为： "MultiConnector" |
+    | kv_connector | — | 是 | 需配置为："MultiConnector" |
     | kv_role | — | 是 | <ul><li>Prefill：配置为 "kv_producer"</li><li>Decode：配置为 "kv_consumer"</li></ul> |
     | engine_id | — | 是 | 池化域标识，需配置且 P/D 保持一致 |
     | kv_port | — | 建议 | 建议显式指定（如 `"30001"`），避免多服务端口冲突 |
-    | connectors[].MooncakeConnectorV1 | — | 是 | P2P 直传（prefill → decode 直接传 KV，不落池）；`prefill`/`decode` 拓扑需与部署一致 |
-    | connectors[].AscendStoreConnector | — | 是 | 存池（prefill 入池 / decode 出池）；`backend` 需配 `"mooncake"` |
+    | connectors[].MooncakeConnectorV1 | — | 是 | P2P 直传（Prefill → Decode 直接传 KV，不落池）；`prefill`/`decode` 拓扑需与部署一致 |
+    | connectors[].AscendStoreConnector | — | 是 | 存池（Prefill 入池 / Decode 出池）；`backend` 需配 `"mooncake"` |
 
 3. 参考[环境准备](#环境准备)章节在 `env.json` 中配置通用环境变量，确保 Prefill 和 Decode 配置一致。
 
@@ -379,7 +379,7 @@ Mooncake 池化有两种部署方式（store_mode 取值），区别在于池化
    | 片段 | 含义 | 示例 |
    |------|------|------|
    | k8s_POD_... | pause 沙箱，无需使用 | k8s_POD_vllm-0-decode-0-0_mindie-motor_... |
-   | k8s_vllm_... | 业务容器（镜像里容器名常为： vllm） |k8s_vllm_vllm-0-decode-0-0_mindie-motor_... |
+   | k8s_vllm_... | 业务容器（镜像里容器名常为：vllm） |k8s_vllm_vllm-0-decode-0-0_mindie-motor_... |
 
    >[!NOTE] 说明
    >`k8s_vllm_...` 即为业务容器，后续取 PID、挂网卡均针对它操作。

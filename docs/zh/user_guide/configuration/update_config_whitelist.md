@@ -10,11 +10,11 @@
 
     logging_config.log_level：Controller 日志等级，可选 `DEBUG`、`INFO`、`WARNING`、`ERROR` 等。
 
-    `observability_config.observability_enable`：是否打开对外查询接口，用来查当前推理实例的指标数据、告警信息等。
+    observability_config.observability_enable：是否打开对外查询接口，用来查当前推理实例的指标数据、告警信息等。
 
     observability_config.metrics_ttl：推理实例的指标数据多久刷新一次，单位为秒。
 
-    `fault_tolerance_config.instance_circuit_breaker_window` 用于设置实例熔断的重启计数窗口，单位为分钟。可设为 5～120 的整数，设为 `0` 时关闭实例熔断并解除已有的实例熔断隔离。
+    fault_tolerance_config.instance_circuit_breaker_window 用于设置实例熔断的重启计数窗口，单位为分钟。可设为 5～120 的整数，设为 `0` 时关闭实例熔断并解除已有的实例熔断隔离。
 
     建议部署时保持默认值 `0`，需要运维兜底时再开启。启用后，同一作业在窗口内两次成功下发整实例启动命令会达到熔断判断门限。期间新部署或扩容实例的首次正常启动也会占一次，若紧接着发生一次重建，便可能触发熔断。
 
@@ -42,7 +42,7 @@
 
     rate_limit_config.error_status_code：触发限流时返回的HTTP状态码，通常为4xx（如：429）。
 
-    `rate_limit_config.max_request_body_size`：请求体最大大小（MB），超过则直接拒绝并返回 413，不消耗限流令牌。`<= 0` 表示不限制，支持小数（如 `0.5` 表示 0.5MB，1MB = 1024\*1024 字节）。
+    rate_limit_config.max_request_body_size：请求体最大大小（MB），超过则直接拒绝并返回 413，不消耗限流令牌。`<= 0` 表示不限制，支持小数（如 `0.5` 表示 0.5MB，1MB = 1024\*1024 字节）。
 
     注意：rate_limit_config.provider、rate_limit_config.scope、rate_limit_config.olc_config_path 仅在服务启动时读取。切换限流提供者（simple/olc）或修改OLC规则路径需要重启服务。rate_limit_config.enable_rate_limit只有在启动时已经创建simple限流器之后，热更新才会修改运行时开关；启动时未开启限流，热更新不能补装中间件。行为说明见 [服务限流](../features/fault_tolerance/rate_limiting.md)。
 

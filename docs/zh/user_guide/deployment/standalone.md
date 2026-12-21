@@ -110,7 +110,7 @@ source /opt/motor-coord/venv/bin/activate
 ./examples/deployer/coordinator-only.sh --config /opt/motor-coord/coordinator.json
 ```
 
-脚本用 `CoordinatorConfig.from_json` 读同一份配置（显式传 `--substitute-env` 时才用环境变量渲染 `${VAR}`），不再为 Render / kv-conductor 另加开关。`render_config.enable` 为布尔值 true 时拉起 Render。开启时须在 `render_config.launch_args` 中显式提供当前环境可访问的 `model` 和 `served_model_name`，配置示例见 [Render 分词能力部署](../features/inference_scheduling/render.md)。Render 或 kv-conductor 因配置错误以退出码 2 结束时，脚本不再重启，并以该退出码退出。`kv_conductor_config.http_server_port` 若是 `tcp://地址:端口`，只取其中的端口；值为 0 时不拉起 kv-conductor，脚本继续启动其余进程。开启 Render 时 `render_config.endpoint` 必须是对象，`endpoint.host` 为 `127.0.0.1`、`localhost` 或 `::1`，进程按该地址监听，`localhost` 视为 `127.0.0.1`。`endpoint.port` 缺省为 8100，显式给出的值必须是 1 到 65535 的整数。Ascend `set_env.sh` 执行失败时脚本继续启动。管理端口或 kv 端口为 null 时按未配置处理，不会写成字符串 `None`。`kv_conductor_config.conductor_service` 经配置重定向后非空，且去掉端口后缀后的地址是本机回环地址时拉起 kv-conductor；空字符串表示不启用。探测用的地址和端口就是进程实际绑定的地址和端口，不另读一份环境变量。脚本中途失败时，会停掉本次已经拉起的进程。日志默认在 `/tmp/motor-coord/`（目录权限 700），可用 `MOTOR_LOG_PATH` 改目录。`-h` 只打印帮助，不创建日志目录。
+脚本用 `CoordinatorConfig.from_json` 读同一份配置（显式传 `--substitute-env` 时才用环境变量渲染 `${VAR}`），不再为 Render / kv-conductor 另加开关。`render_config.enable` 为布尔值 true 时拉起 Render。开启时须在 `render_config.launch_args` 中显式提供当前环境可访问的 `model` 和 `served_model_name`，配置示例见 [Render 分词能力部署](../features/inference_scheduling/render.md)。Render 或 kv-conductor 因配置错误以退出码 2 结束时，脚本不再重启，并以该退出码退出。`kv_conductor_config.http_server_port` 若是 `tcp://地址:端口`，只取其中的端口；值为 0 时不拉起 kv-conductor，脚本继续启动其余进程。开启 Render 时 `render_config.endpoint` 必须是对象，`endpoint.host` 为 `127.0.0.1`、`localhost` 或 `::1`，进程按该地址监听，`localhost` 视为 `127.0.0.1`。`endpoint.port` 缺省为 8100，显式给出的值必须是 1 到 65535 的整数。Ascend `set_env.sh` 执行失败时脚本继续启动。管理端口或 KV 端口为 null 时按未配置处理，不会写成字符串 `None`。`kv_conductor_config.conductor_service` 经配置重定向后非空，且去掉端口后缀后的地址是本机回环地址时拉起 kv-conductor；空字符串表示不启用。探测用的地址和端口就是进程实际绑定的地址和端口，不另读一份环境变量。脚本中途失败时，会停掉本次已经拉起的进程。日志默认在 `/tmp/motor-coord/`（目录权限 700），可用 `MOTOR_LOG_PATH` 改目录。`-h` 只打印帮助，不创建日志目录。
 
 ### 配置模板与环境变量替换
 
@@ -173,7 +173,7 @@ cp examples/deployer/coordinator-only.json.template /opt/motor-coord/coordinator
     --decode  "10.0.0.3:7100-7107"
 ```
 
-上例会把每个 IP 注册为一个实例，节点内的每个端口作为该实例的一个 DP endpoint；使用 `PREFILL_ENDPOINTS` 时整个值需加引号。
+上例会把每个 IP 注册为一个实例，节点内的每个端口作为该实例的一个 DP Endpoint；使用 `PREFILL_ENDPOINTS` 时整个值需加引号。
 
 - 注册命令参数解析失败（退出码 2）时立即停止。其他失败按 `REGISTER_RETRY_INTERVAL`（默认 10s）重试，最多 `REGISTER_MAX_RETRIES`（默认 36000 次），成功即停止。
 - 每次探测 Coordinator liveness 的超时由 `REGISTER_LIVENESS_TIMEOUT`（默认 5s）控制。
@@ -184,7 +184,7 @@ cp examples/deployer/coordinator-only.json.template /opt/motor-coord/coordinator
 
 ## 注册 P/D 实例
 
-已在启动时通过 `--prefill` / `--decode`（或 `PREFILL_ENDPOINTS` / `DECODE_ENDPOINTS`）自动注册时，可跳过本节。手工注册时，各引擎需已 `vllm serve` 且可达。一个 `--prefill` / `--decode` = 一个实例；同一实例的多个 DP endpoint 用逗号连接（单 DP 只写一个 `IP:PORT`）。首次部署用默认 `set` 覆盖全表；之后增删查见 [附录 C](#附录-c实例增删查)。
+已在启动时通过 `--prefill` / `--decode`（或 `PREFILL_ENDPOINTS` / `DECODE_ENDPOINTS`）自动注册时，可跳过本节。手工注册时，各引擎需已 `vllm serve` 且可达。一个 `--prefill` / `--decode` = 一个实例；同一实例的多个 DP Endpoint 用逗号连接（单 DP 只写一个 `IP:PORT`）。首次部署用默认 `set` 覆盖全表；之后增删查见 [附录 C](#附录-c实例增删查)。
 
 ```bash
 python3 -m motor.coordinator.register \
@@ -223,7 +223,7 @@ python3 -m motor.coordinator.register \
 
 **多 DP 限制（当前版本）**：SGLang `--dp-size > 1` 时多个 DP 共用一个业务 HTTP 端口。
 
-独立部署当前不登记实例级 `dp_size`，Conductor 的 KV 事件订阅只覆盖 rank 0；因此多 DP 仅支持基础 PD 转发，不启用 KV 亲和。不要为同一进程的多个 DP 填写多个 HTTP 端口（引擎没有监听）。同组多 endpoint（逗号连接）仅在引擎确实为每个 DP 暴露独立 HTTP 端口时使用。需要多 DP KV 亲和时，请每个 DP 使用独立进程/端口，或等待后续版本支持。
+独立部署当前不登记实例级 `dp_size`，Conductor 的 KV 事件订阅只覆盖 rank 0；因此多 DP 仅支持基础 PD 转发，不启用 KV 亲和。不要为同一进程的多个 DP 填写多个 HTTP 端口（引擎没有监听）。同组多 Endpoint（逗号连接）仅在引擎确实为每个 DP 暴露独立 HTTP 端口时使用。需要多 DP KV 亲和时，请每个 DP 使用独立进程/端口，或等待后续版本支持。
 
 ```bash
 curl http://127.0.0.1:1026/instances   # 列出已登记实例
@@ -340,14 +340,14 @@ curl -X POST http://127.0.0.1:1026/instances/refresh \
 | event | 顶层 | 是 | 事件类型：`set` 全量替换；`add` 增量加入；`del` 增量删除。 |
 | model_name | 顶层 | 否（无法自动确定时需显式指定） | 自动发现和校验规则随 `set`、`add` 和 `del` 事件而异，见上文。若 Coordinator 配置了 `motor_coordinator_config.aigw.id`，须与其一致（大小写不敏感）。 |
 | dispatch_capabilities | 顶层 | 否 | 仅允许 `prefill_handoff_decode`（默认，handoff）与 `concurrent_engine_sync`（trigger/sync）；`decode_colocation` 等其余值会被拒绝。`engine_type=sglang` 时内部统一为 `concurrent_engine_sync`，显式传入其他值会被拒绝。 |
-| engine_type | 顶层 | 否 | 默认 `vllm`；支持 `vllm` 与 `sglang`，所有实例必须同引擎。`sglang` 时 prefill 实例的每个 endpoint 必须携带 `bootstrap_port`。 |
+| engine_type | 顶层 | 否 | 默认 `vllm`；支持 `vllm` 与 `sglang`，所有实例必须同引擎。`sglang` 时 prefill 实例的每个 Endpoint 必须携带 `bootstrap_port`。 |
 | instances | 顶层 | 是 | 本批次涉及的实例列表；`set` 时为完整拓扑，`add`/`del` 时为增量子集。 |
 | instances[].id | 实例 | 是 | 全局唯一实例 ID，整数 ≥ 1；同一请求内不可重复。 |
 | instances[].role | 实例 | 是 | 实例角色：`prefill` 或 `decode`。 |
 | instances[].endpoints | 实例 | 是 | 该实例可达的引擎 HTTP 端点，至少 1 个；当前独立部署按每原生实例一个 HTTP 端点登记，多 DP 的 KV 亲和暂不支持。 |
 | endpoints[].id | 端点 | 是 | 实例内 DP 序号，整数 ≥ 0；同一实例内不可重复。 |
 | endpoints[].address | 端点 | 是 | 引擎 `host:port`；IPv6 使用 `[addr]:port`（如 `"[2001:db8::1]:8200"`）。 |
-| endpoints[].bootstrap_port | 端点 | 否 | SGLang PD bootstrap 会合端口（引擎 `disaggregation-bootstrap-port`），1-65535；`engine_type=sglang` 时 prefill 实例每个 endpoint 必填；`set/add` 时 decode 实例不得携带（携带会被拒绝），`del` 时允许携带以参与身份匹配；非 SGLang 引擎在 `set/add` 时不得携带（`del` 时同样允许携带用于身份匹配）。按端点删除时该端口参与身份匹配：缺失返回 400，与注册值不一致返回 409。 |
+| endpoints[].bootstrap_port | 端点 | 否 | SGLang PD bootstrap 会合端口（引擎 `disaggregation-bootstrap-port`），1-65535；`engine_type=sglang` 时 prefill 实例每个 Endpoint 必填；`set/add` 时 decode 实例不得携带（携带会被拒绝），`del` 时允许携带以参与身份匹配；非 SGLang 引擎在 `set/add` 时不得携带（`del` 时同样允许携带用于身份匹配）。按端点删除时该端口参与身份匹配：缺失返回 400，与注册值不一致返回 409。 |
 
 `set` 全量替换纳管拓扑，`add` 增量加入纳管，`del` 增量踢出纳管。这些事件只改变 Coordinator 的内存实例池，不会启动、停止或销毁 P/D 进程。Coordinator 重启后，External Deployer 必须重放完整 `set`。
 
@@ -410,7 +410,7 @@ curl http://127.0.0.1:1025/v1/completions \
 - `npu_endpoint` 与 P 引擎 `--kv-events-config` 一致；`block_size` 必须对齐主注意力组事件粒度，常规模型等于引擎 `--block-size`（默认 128），DeepSeek V4 / 混合 KV 模型可能不同，见[常见模型的 block_size 参考](../features/inference_scheduling/kvcache_affinity.md#model-block-size)，否则命中率恒为 0。
 - 默认按 `npu_endpoint` 的端口加 DP rank 订阅 KV events。
 - 同一台机器部署多个 Prefill 实例且各实例的 DP rank 都从 0 开始时，可为每个实例显式指定不同的起始端口。
-- 参数顺序与 `--prefill` 组的顺序一致，组内各 DP 使用起始端口加 endpoint id：
+- 参数顺序与 `--prefill` 组的顺序一致，组内各 DP 使用起始端口加 Endpoint id：
 
   ```bash
   python3 -m motor.coordinator.register add \
@@ -445,7 +445,7 @@ curl http://127.0.0.1:1025/v1/completions \
 
 ## 附录 C：实例增删查
 
-`set`（默认）替换整张实例表；`add` / `del` 按同样的 `IP:PORT` 增量；`list` 查询当前登记。实例 `id` 由 `role` + 排序后的完整 endpoint 组派生，endpoint 输入顺序不影响注册结果，增删不必另记数字 id。
+`set`（默认）替换整张实例表；`add` / `del` 按同样的 `IP:PORT` 增量；`list` 查询当前登记。实例 `id` 由 `role` + 排序后的完整 Endpoint 组派生，Endpoint 输入顺序不影响注册结果，增删不必另记数字 id。
 
 如果开启了管理面 API Key，以下所有 `register` 命令都需追加
 `--mgmt-api-key-file /opt/motor-coord/secrets/mgmt-api-key`，见 [附录E：管理面 API Key](#附录e管理面-api-key)。
@@ -471,7 +471,7 @@ python3 -m motor.coordinator.register add --decode  "10.10.0.18:8000,10.10.0.18:
 ### 删
 
 ```bash
-# 与 add 时相同的 endpoint 组（顺序可不同，删除前会查询实际注册 ID）
+# 与 add 时相同的 Endpoint 组（顺序可不同，删除前会查询实际注册 ID）
 python3 -m motor.coordinator.register del --prefill "10.10.0.17:8000,10.10.0.17:8001"
 
 # 或先 list 再按 id

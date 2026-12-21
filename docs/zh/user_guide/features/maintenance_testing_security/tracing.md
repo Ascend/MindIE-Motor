@@ -223,7 +223,7 @@ MindIE Motor开启Tracing能力需修改env.json配置文件和user_config.json�
         -d '{"model":"qwen3-8B","messages":[{"role":"user","content":"hello"}]}'
    ```
 
-2. 等待批量导出后，打开Jaeger 在主机的页面`http://<Jaeger-IP>:16686`，按服务名和请求发生的时间范围查询。Jaeger主机不一定与推理服务主机相同。
+2. 等待批量导出后，打开Jaeger在主机的页面`http://<Jaeger-IP>:16686`，按服务名和请求发生的时间范围查询。Jaeger主机不一定与推理服务主机相同。
 
 3. 在同一个Trace ID下确认Coordinator及该请求实际经过的P/D引擎Span。仅看到三个服务名不表示链路已经串联。先以示例的全量采样配置验收；出现数据缺失时，检查各进程的endpoint、协议、上下文传播和exporter错误日志。
 

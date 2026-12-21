@@ -41,7 +41,7 @@
 
 2. 准备配置文件。
 
-   MindIE Motor已在[常用模型配置链接](../../README.md#常用模型)中提供了常用模型的配置示例（deepseek_v4.1_flash、glm 5.2、glm 5.3等），请选择与模型及硬件匹配的配置示例，修改少量配置后可直接使用。对于未提供典型配置的模型，可参考 [MindIE Motor配置自动生成指导](../../../../../../model_configs/vllm/models/README.md)，自动生成配置文件 `user_config.json` 与 `env.json`。
+   MindIE Motor已在[常用模型配置链接](../../README.md#常用模型)中提供了常用模型的配置示例（deepseek_v4.1_flash、glm_5.2、glm_5.3等），请选择与模型及硬件匹配的配置示例，修改少量配置后可直接使用。对于未提供典型配置的模型，可参考 [MindIE Motor配置自动生成指导](../../../../../../model_configs/vllm/models/README.md)，自动生成配置文件 `user_config.json` 与 `env.json`。
 
    - 开启池化功能（可选）
 
@@ -269,10 +269,11 @@
 在**部署管理服务的服务器上**发送如下推理请求，即可进行推理验证：
 
 ```bash
+# 将 <served_model_name> 替换为 user_config.json 中 served_model_name 字段的值
 curl -X POST http://<coordinator管理服务所在服务器的IP地址>:1025/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<模型名称，必须和user_config.json文件中的配置一致>",
+    "model": "<served_model_name>",
     "messages": [{"role": "user", "content": "who are you?"}],
     "max_tokens": 36,
     "stream": true

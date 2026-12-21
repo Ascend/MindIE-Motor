@@ -6,19 +6,19 @@
 
 动态分桶调度（`dynamic_bucket`）将所选角色的**实例**稳定地划分为多个序列长度桶，同一实例下的全部 Endpoint 跟随该实例所在桶。桶由 `dynamic_bucket_boundaries` 定义，桶数等于边界数加一；默认边界为 `[32768]`，即 `0-32K` 与 `32K+` 两个桶，配置多个边界时可扩展为任意数量的桶，例如 `0-32K`、`32K-64K`、`64K-128K`、`128K+`。
 
-调度时综合请求输入token数与相邻桶的实时负载选择目标桶，最后在桶内选择负载最低的endpoint。该策略适用于长短请求混合、不同序列长度对TPOT影响明显的场景（Attention耗时随序列长度线性增长），目标是在保留长度隔离收益的同时，允许负载差异较大时将请求动态迁移到相邻桶，避免固定分桶造成热点。该算法旨在降低TPOT，提升Decode的输出吞吐。
+调度时综合请求输入 token 数与相邻桶的实时负载选择目标桶，最后在桶内选择负载最低的 Endpoint。该策略适用于长短请求混合、不同序列长度对 TPOT 影响明显的场景（Attention 耗时随序列长度线性增长），目标是在保留长度隔离收益的同时，允许负载差异较大时将请求动态迁移到相邻桶，避免固定分桶造成热点。该算法旨在降低TPOT，提升 Decode 的输出吞吐。
 
-该策略不依赖KV Conductor：
+该策略不依赖 KV Conductor：
 
-- Prefill / Union通过 `prefill_scheduler_type=dynamic_bucket` 启用；Decode通过 `decode_scheduler_type=dynamic_bucket` 独立启用。
-- Encode沿用 `prefill_scheduler_type`，配置为 `dynamic_bucket` 时仍回退到 `load_balance`。
+- Prefill / Union 通过 `prefill_scheduler_type=dynamic_bucket` 启用；Decode 通过 `decode_scheduler_type=dynamic_bucket` 独立启用。
+- Encode 沿用 `prefill_scheduler_type`，配置为 `dynamic_bucket` 时仍回退到 `load_balance`。
 - 请求无法计算有效 token 数时回退到 `load_balance`；负载均衡也无法选择时再回退到轮询。
 
 ### 工作原理
 
 一次动态分桶调度依次执行以下步骤：
 
-1. 获取请求长度。优先复用请求上已有的token ID；否则使用模型 tokenizer 处理 `messages` 或 `prompt`，并将结果缓存到请求中。
+1. 获取请求长度，优先复用请求上已有的token ID；否则使用模型 tokenizer 处理 `messages` 或 `prompt`，并将结果缓存到请求中。
 2. 将 instance 按 `instance_id` 排序，按配置把**整实例**划入一个桶；该实例下全部 endpoint 跟随同一桶，避免同一 MoE/DP 组跨长短桶。
 3. 分别计算每个桶内 endpoint 的平均 `active_tokens`。
 4. 根据桶边界得到初选桶，再通过长度因子和负载因子判断是否切换到相邻桶。

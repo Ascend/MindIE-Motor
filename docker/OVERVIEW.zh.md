@@ -26,14 +26,14 @@
 当前发布镜像 Tag 遵循以下格式：
 
 ```text
-<Motor版本>-vllm_ascend<推理引擎版本>-<芯片系列>-<操作系统>-<python版本>
-<Motor版本>-sglang<推理引擎版本>-<芯片系列>-<操作系统>-<python版本>
+<MindIE Motor版本>-vllm_ascend<推理引擎版本>-<芯片系列>-<操作系统>-<python版本>
+<MindIE Motor版本>-sglang<推理引擎版本>-<芯片系列>-<操作系统>-<python版本>
 ```
 
 | 字段 | 示例值 | 说明 |
 |---|---|---|
-| `Motor版本` | `3.3.0b2`、`3.2.0b6` | MindIE-Motor 版本号 |
-| `引擎版本` | `0.34.0rc1`、`0.5.21` | 配套 SGLang 或 vllm-ascend 版本 |
+|  `MindIE Motor版本` | `3.3.0b1`、`3.2.0b6` | MindIE Motor 版本号 |
+| `推理引擎版本` | `0.32.0rc1`、`0.5.21` | 配套 SGLang 或 vLLM-Ascend 版本 |
 | `芯片系列` | `a3`、`a5`、`a2` | 目标昇腾芯片系列 |
 | `操作系统` | `ubuntu22.04`、`openeuler24.03` | 基础操作系统 |
 | `python版本` | `py3.12` | Python 版本 |
@@ -53,9 +53,9 @@ vllm_ascend_<模型名>-<芯片系列>-<操作系统>-<python版本>
 
 3.0.x 历史 Tag 使用另一套命名，见 [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md)。
 
-### 最新测试版本 MindIE-Motor 3.3.0b2
+### 最新测试版本 MindIE Motor 3.3.0b2
 
-如下所示是 MindIE-Motor 在 AscendHub 发布的最新版本 3.3.0b2 的全部镜像，配套 vLLM-Ascend v0.34.0rc1 发布。历史版本所有的 Tag 请参考 [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md)。
+如下所示是 MindIE Motor 在 AscendHub 发布的最新版本 3.3.0b2 的全部镜像，配套 vLLM-Ascend v0.34.0rc1 发布。历史版本所有的 Tag 请参考 [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md)。
 
 | Tag | Dockerfile | 架构 | 镜像内容 |
 |---|---|---|---|
@@ -66,9 +66,9 @@ vllm_ascend_<模型名>-<芯片系列>-<操作系统>-<python版本>
 | `3.3.0b2-vllm_ascend0.34.0rc1-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.3.0b2 / vllm-ascend 0.34.0rc1 |
 | `3.3.0b2-vllm_ascend0.34.0rc1-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.3.0b2 / vllm-ascend 0.34.0rc1 |
 
-### MindIE-Motor 3.3.0b1
+### MindIE Motor 3.3.0b1
 
-如下所示是 MindIE-Motor 在 AscendHub 发布的 3.3.0b1 版本的全部镜像，配套 vLLM-Ascend v0.32.0rc1 发布。历史版本所有的 Tag 请参考 [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md)。
+如下所示是 MindIE Motor 在 AscendHub 发布的 3.3.0b1 版本的全部镜像，配套 vLLM-Ascend v0.32.0rc1 发布。历史版本所有的 Tag 请参考 [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md)。
 
 | Tag | Dockerfile | 架构 | 镜像内容 |
 |---|---|---|---|
@@ -79,9 +79,9 @@ vllm_ascend_<模型名>-<芯片系列>-<操作系统>-<python版本>
 | `3.3.0b1-vllm_ascend0.32.0rc1-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.3.0b1 / vllm-ascend 0.32.0rc1 |
 | `3.3.0b1-vllm_ascend0.32.0rc1-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.3.0b1 / vllm-ascend 0.32.0rc1 |
 
-### MindIE-Motor 3.2.1
+### MindIE Motor 3.2.1
 
-如下所示是 MindIE-Motor 在 AscendHub 发布的 3.2.1 版本的全部镜像，配套 vLLM-Ascend v0.30.0.post2 发布。历史版本所有的 Tag 请参考 [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md)。
+如下所示是 MindIE Motor 在 AscendHub 发布的 3.2.1 版本的全部镜像，配套 vLLM-Ascend v0.30.0.post2 发布。历史版本所有的 Tag 请参考 [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md)。
 
 | Tag | Dockerfile | 架构 | 镜像内容 |
 |---|---|---|---|
@@ -92,9 +92,9 @@ vllm_ascend_<模型名>-<芯片系列>-<操作系统>-<python版本>
 | `3.2.1-vllm_ascend0.30.0.post2-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.2.1 / vllm-ascend 0.30.0.post2 |
 | `3.2.1-vllm_ascend0.30.0.post2-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 | motor 3.2.1 / vllm-ascend 0.30.0.post2 |
 
-### MindIE-Motor 3.2.0
+### MindIE Motor 3.2.0
 
-如下所示是 MindIE-Motor 在 AscendHub 发布的 3.2.0 版本中 vLLM-Ascend 与 SGLang 的镜像（2026/10/30）。历史版本所有的 Tag 请参考 [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md)。
+如下所示是 MindIE Motor 在 AscendHub 发布的 3.2.0 版本中 vLLM-Ascend 与 SGLang 的镜像（2026/10/30）。历史版本所有的 Tag 请参考 [Supported Tags](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/supported_tags.md)。
 
 #### vLLM-Ascend 镜像
 
@@ -123,11 +123,11 @@ vllm_ascend_<模型名>-<芯片系列>-<操作系统>-<python版本>
 ### 前置要求（可选）
 
 - 宿主机上已经安装好固件与驱动，具体可参考[环境准备](https://www.hiascend.com/document/detail/zh/mindie/latest/mindiemotor/motordev/docs/zh/user_guide/environment_preparation.md)。
-- 宿主机上已经安装好 Docker 和 k8s。
+- 宿主机上已经安装好 Docker 和 K8s。
 
-### 使用 Motor
+### 使用 MindIE Motor
 
-参考[快速入门](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docs/zh/user_guide/quick_start.md)
+参考[快速入门](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docs/zh/user_guide/quick_start.md)。
 
 ### 如何本地构建
 
@@ -151,6 +151,6 @@ docker build --network=host \
 
 ## 许可证
 
-查看这些镜像中包含的 Motor 的[许可证信息](https://gitcode.com/Ascend/MindIE-Motor/blob/master/LICENSE)。
+查看这些镜像中包含的 MindIE Motor 的[许可证信息](https://gitcode.com/Ascend/MindIE-Motor/blob/master/LICENSE)。
 
 与所有容器镜像一样，预装软件包（Python、系统库等）可能受其自身许可证约束。

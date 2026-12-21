@@ -223,7 +223,7 @@
 
 ## 创建容器
 
-   按照容器创建计划，在对应服务器上创建以下容器。容器名与回显中的名称一致。`examples/deployer/lib/constant.py`中的模板可供参考：
+   按照部署计划，在对应服务器上创建以下容器。容器名与回显中的名称一致。`examples/deployer/lib/constant.py`中的模板可供参考：
 
    | 容器类型 | 参考模板 | 配置说明 |
    | --- | --- | --- |
@@ -241,13 +241,13 @@
 
 ## 启动服务
 
-按照部署计划，进入对应容器执行启动命令，并按下表修改参数。每个混部容器仅执行一次。
+按照部署计划，进入对应容器执行启动命令，并按下表修改参数。每个混部推理容器仅执行一次。
 
 默认情况下，一台服务器仅部署一个混部推理容器，如需**一台服务器部署多个混部推理实例（仅用于小模型）**，请参考[同一容器部署多个推理实例](#同一容器部署多个推理实例)。
 
 | 参数 | 说明 |
 | :--- | :--- |
-| --start | 在当前容器内拉起服务。 |
+| --start | 在当前容器内启动服务。 |
 | --container-name | 当前容器名，与创建容器时的名称一致。 |
 | --pod-ip | 当前服务器的IP地址。<br>可执行`ip -4 route get 1.1.1.1`命令查看，`src`字段后面是`--pod-ip`值。 |
 | --nic-name | 当前服务器对应的主网卡名。<br>可执行`ip -4 route get 1.1.1.1`命令查看，`dev`字段后面是`--nic-name`值。 |
@@ -264,10 +264,11 @@
 在部署管理面的服务器上发送如下推理请求，即可进行推理验证：
 
 ```bash
+# 将 <served_model_name> 替换为 user_config.json 中 served_model_name 字段的值
 curl -X POST http://<coordinator管理服务所在服务器的IP地址>:1025/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "<模型名称，必须和user_config.json文件中的配置一致>",
+    "model": "<served_model_name>",
     "messages": [{"role": "user", "content": "who are you?"}],
     "max_tokens": 36,
     "stream": true
@@ -300,7 +301,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
 
 ### 如何调整容器挂载
 
-创建容器的模板仅供参考。调整挂载时，在`docker run`命令中增删`-v`。云化平台创建容器时，在平台的挂载配置中调整。宿主机路径须真实存在。
+创建容器的模板仅供参考。调整挂载时，在`docker run`命令中增删`-v`。云平台创建容器时，在平台的挂载配置中调整。宿主机路径须真实存在。
 
 ### 同一容器部署多个推理实例
 
@@ -330,7 +331,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
 
 3. 执行混部 u0 启动命令。
 
-   额外添加以下四个参数。
+   额外添加以下五个参数：
 
    - --devices：本实例使用的卡号，同一容器里的其他实例不能重叠。
    - --node-manager-port：NodeManager端口，同一容器里错开，例如：4026、4226。

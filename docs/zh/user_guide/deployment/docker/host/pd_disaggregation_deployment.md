@@ -2,7 +2,7 @@
 
 本文档指导用户基于Docker组件部署PD分离服务。用户在**宿主机执行一条指令创建容器并部署服务**，但容器的生命周期需要用户手动管理。
 
-Ascend 950PR&950DT系列产品的 Docker 部署按 `--devices` 映射物理 NPU 和模板列出的公共通信设备。省略 `--devices` 时映射该型号模板中的全部卡。NodeManager 按物理卡上报归属，推理进程使用容器内逻辑卡号。调整权限或卡分配后须重建测试容器，验证 NPU 初始化、所选协议建链和 P/D KV 传输，再切入业务流量。
+对于Ascend 950PR&950DT系列产品，Docker部署按 `--devices` 映射物理 NPU 和模板列出的公共通信设备。省略 `--devices` 时映射该型号模板中的全部卡。NodeManager 按物理卡上报归属，推理进程使用容器内逻辑卡号。调整权限或卡分配后须重建测试容器，验证 NPU 初始化、所选协议建链和 P/D KV 传输，再切入业务流量。
 
 在Ascend 950PR&950DT系列产品容器内通过 `--start --devices` 启动时，卡号列表的顺序决定各引擎端点的卡分配。每个端点内部按卡号升序启动并登记，以符合 CANN 的设备过滤要求。
 
@@ -99,8 +99,8 @@ Ascend 950PR&950DT系列产品的 Docker 部署按 `--devices` 映射物理 NPU 
       | data_parallel_size | int | ≥1 | 数据并行（DP）数。 |
       | tensor_parallel_size | int | ≥1 | 张量并行（TP）数。 |
       | pipeline_parallel_size | int | ≥1 | 流水线并行（PP）数。 |
-      | prefill_context_parallel_size | int | ≥1 | 预填充上下文并行度（PCP） |
-      | decode_context_parallel_size | int | ≥1 | 解码上下文并行度（DCP） |
+      | prefill_context_parallel_size | int | ≥1 | 预填充上下文并行度（PCP）。 |
+      | decode_context_parallel_size | int | ≥1 | 解码上下文并行度（DCP）。 |
 
 4. <a id="step0003"></a>同步启动脚本配置。
 
@@ -242,7 +242,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
       --controller-ip "<本机IP>"
     ```
 
-    开启 KV 亲和时，不必单独启动 `motor-kvc`，部署管理面会同时拉起。
+    开启 KV 亲和时，不必单独启动 `motor-kvc`，部署管理面会同时创建。
 
 3. Prefill 推理容器启动命令。
 
@@ -250,7 +250,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
 
    - --devices：本容器使用的卡号，同一台服务器上不能重叠。
    - --node-manager-port：NodeManager端口，同一台服务器上错开，例如：4026、4126。
-   - --data-parallel-rpc-port：数据并行RPC端口。同一台服务器上错开，例如：9000、9100。
+   - --data-parallel-rpc-port：数据并行RPC端口，同一台服务器上错开，例如：9000、9100。
    - --base-port：引擎端点起始端口，会再占用后续一段端口。同一台服务器上错开，例如：10000、11000。
    - --kv-port：KV传输起始端口，会再占用后续一段端口。同一台服务器上错开，例如：21000、22000。
 
@@ -298,7 +298,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
 
    - --devices：本容器使用的卡号，同一台服务器上不能重叠。
    - --node-manager-port：NodeManager端口，同一台服务器上错开，例如：4226、4326。
-   - --data-parallel-rpc-port：数据并行RPC端口。同一台服务器上错开，例如：9200、9300。
+   - --data-parallel-rpc-port：数据并行RPC端口，同一台服务器上错开，例如：9200、9300。
    - --base-port：引擎端点起始端口，会再占用后续一段端口。同一台服务器上错开，例如：14000、13000。
    - --kv-port：KV传输起始端口，会再占用后续一段端口。同一台服务器上错开，例如：23000、24000。
 

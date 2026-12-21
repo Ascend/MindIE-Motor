@@ -178,7 +178,7 @@ MOTOR_DEPLOY_MODE=rbg bash ../cloud_native_deploy/cleanup.sh "$NAMESPACE"
 
 Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器/Ascend 950PR&950DT系列产品的 `user_config.json` 修改位置、现有典配数值及生成器自动处理的硬件字段，见[硬件配置调整](lib/rbg/README.md#服务器配置调整)。DeepSeek-V4.1-Flash A3 的 P/D `sp-block` 一致（`16/16`），只说明不会触发 Motor 的 P/D 策略不一致校验；仍需核实组级 NPU 识别和硬件注解传递。Atlas 800I A2推理服务器多 Pod 实例还存在 RBG v0.8.0 组成员计数限制；Atlas 800I A3超节点服务器 Prefill 必须先修正[MultiConnector 层级](lib/rbg/README.md#atlas-800i-a3超节点服务器-deepseek-v41-flash-的-multiconnector-检查)，不能仅改部署模式就视为可用。
 
-Ascend 950PR&950DT系列产品 DeepSeek-V4.1-Flash 应使用 `model_configs/vllm/models/deepseek_v4.1_flash/A5/` 的完整典配： `Ascend950`、P/D 各 1 实例、每实例 1 Pod、每 Pod 8 NPU，P/D 的 DP×TP×PP 均为 8×1×1，KV 为 memcache inprocess，P/D 的 `HCCL_OP_EXPANSION_MODE` 均为 `CCU_SCHED`。完整引擎、量化、KV 端口及环境参数见 [Ascend 950PR&950DT系列产品部署参数](lib/rbg/README.md#ascend-950pr950dt系列产品-deepseek-v41-flash-部署参数)，不能只修改Atlas 800I A3超节点服务器示例的 `hardware_type`。资源提交后还需按[部署后验收](lib/rbg/README.md#部署后验收)确认工作负载就绪和实际推理成功。
+Ascend 950PR&950DT系列产品 DeepSeek-V4.1-Flash 应使用 `model_configs/vllm/models/deepseek_v4.1_flash/A5/` 的完整典配：`Ascend950`、P/D 各 1 实例、每实例 1 Pod、每 Pod 8 NPU，P/D 的 DP×TP×PP 均为 8×1×1，KV 为 memcache inprocess，P/D 的 `HCCL_OP_EXPANSION_MODE` 均为 `CCU_SCHED`。完整引擎、量化、KV 端口及环境参数见 [Ascend 950PR&950DT系列产品部署参数](lib/rbg/README.md#ascend-950pr950dt系列产品-deepseek-v41-flash-部署参数)，不能只修改Atlas 800I A3超节点服务器示例的 `hardware_type`。资源提交后还需按[部署后验收](lib/rbg/README.md#部署后验收)确认工作负载就绪和实际推理成功。
 
 ### 安全预检
 
@@ -204,12 +204,12 @@ Ascend 950PR&950DT系列产品 DeepSeek-V4.1-Flash 应使用 `model_configs/vllm
 
 1. `startup/boot.sh` 先加载 `common.sh`，再根据 `ROLE` 加载对应角色脚本。ConfigMap 中的脚本已扁平化，因此容器内加载的是同一目录下的 `controller.sh`、`engine.sh` 等文件，而非源码中的 `roles/engine.sh` 路径。
 2. `common.sh` 设置公共环境，并将 ConfigMap 的 `user_config.json` 同步到可写的 `CONFIG_PATH`（模板默认 `/usr/local/Ascend/pyMotor/conf`），并设置 `USER_CONFIG_PATH`。之后默认每 10 秒同步一次；配置文件同步不代表所有字段都支持热更新。
-3. 角色脚本设置组件环境并启动服务：`controller.sh` 启动 `motor.controller.main`，`coordinator.sh` 启动 `motor.coordinator.main`；`engine.sh` 为 Encode/Prefill/Decode/Union 准备环境后启动 `motor.node_manager.main`，由 NodeManager 管理实际引擎进程。因此 Engine Pod 进入 Running 不代表 vLLM/SGLang 已加载权重并可以提供服务。
+3. 角色脚本设置组件环境并启动服务：`controller.sh` 启动 `motor.controller.main`，`coordinator.sh` 启动 `motor.coordinator.main`；`engine.sh` 为 Encode/Prefill/Decode/Union 准备环境后启动 `motor.node_manager.main`，由 Node Manager 管理实际引擎进程。因此 Engine Pod 进入 Running 不代表 vLLM/SGLang 已加载权重并可以提供服务。
 4. `single_container` 由 `all_combine_in_single_container.sh` 在同一容器内启动并监督多个组件子进程；任一受监督的主要子进程退出时，脚本会清理其余子进程，因此各组件的生命周期相互绑定，不能按独立 Pod 理解。
 
 Controller/Coordinator 模板声明了 startup、readiness、liveness 探针，调用 `probe/probe.sh` 与 `probe/probe.py` 检查对应健康接口。单容器模板的三类探针检查 Controller 和 Coordinator。当前 Engine 模板未声明这三类探针，因此不能仅凭 Engine Pod 处于 Running判断引擎可用。
 
-Engine 和单容器模板还配置了 preStop hook，执行 `prestop/prestop.sh`：先通过 `prestop.py` 请求 NodeManager 暂停服务，并尽量等待引擎中的请求处理完毕，再发送终止信号；整个过程受 Pod 的 `terminationGracePeriodSeconds` 限制，不保证所有在途请求都能完成。
+Engine 和单容器模板还配置了 preStop hook，执行 `prestop/prestop.sh`：先通过 `prestop.py` 请求 Node Manager 暂停服务，并尽量等待引擎中的请求处理完毕，再发送终止信号；整个过程受 Pod 的 `terminationGracePeriodSeconds` 限制，不保证所有在途请求都能完成。
 
 ### 生成预览、实际部署与检查
 
@@ -234,7 +234,7 @@ kubectl describe pod "$POD_NAME" -n "$NAMESPACE"
 kubectl logs "$POD_NAME" -n "$NAMESPACE" --all-containers=true --tail=100
 ```
 
-Pending 时先查看调度事件、节点标签、NPU 资源与 PVC；容器未启动时检查镜像和挂载；Running 但服务不可用时检查组件日志、探针和 NodeManager/引擎状态。使用 `--nostep` 可关闭部署后的进度监控，不影响资源创建；`single_container` 模式本身不显示该进度监控。
+Pending 时先查看调度事件、节点标签、NPU 资源与 PVC；容器未启动时检查镜像和挂载；Running 但服务不可用时检查组件日志、探针和 Node Manager/引擎状态。使用 `--nostep` 可关闭部署后的进度监控，不影响资源创建；`single_container` 模式本身不显示该进度监控。
 
 如需阅读实现，可从以下文件入手：[deploy.py](deploy.py)、[配置路径解析](lib/config_validator.py)、[模板与环境脚本处理](lib/utils.py)、[ConfigMap 与 kubectl 调用](lib/generator/k8s_utils.py)、[ConfigMap 资产清单](lib/prepare_utils.py)、[Pod 启动入口](startup/boot.sh)。
 

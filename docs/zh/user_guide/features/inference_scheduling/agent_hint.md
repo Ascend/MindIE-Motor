@@ -371,7 +371,7 @@ Motor 侧只提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/a
 | 多轮会话复用优先 | MOTOR_SESSION_AFFINITY + MOTOR_SESSION_AFFINITY_SHARED | 均开启 | 共享表保证多 worker/重启后粘性，否则单 worker 内才能命中。 |
 | 并发新会话多、避免落点倾斜 | MOTOR_SESSION_AFFINITY_PLACEMENT | balanced | 按钉扎会话数 + 在途负载摊匀；已在用 `policy` 时切换后观察 `aff=fresh` 分布。 |
 | 过载保护关键链路 | priority_reserve_ratio + priority_admission_level | 预留 0.1–0.3 | 预留越大，普通请求可用额度越小，需结合总容量评估。 |
-| 调度侧避让过载实例 | priority_load_threshold | 结合实例容量设置（如 8192） | 过小会频繁过滤导致回落原列表，过大则门槛失效。 |
+| 调度侧避让过载实例 | priority_load_threshold | 结合实例容量设置（如 8192） | 过小会频繁过滤导致回退原列表，过大则门槛失效。 |
 | 长会话缓存保活 | cache_control.ttl_s + MOTOR_CACHE_CONTROL_SWEEP_INTERVAL_S | TTL 按会话活跃间隔，sweep 5s | TTL 越大 pin 保留越久，占用亲和表容量。 |
 | 会话密集、状态记录多 | agent_status_config.max_sessions + session_ttl_s | 按会话并发量与时长设置 | 有界 LRU，超限淘汰最旧记录。 |
 

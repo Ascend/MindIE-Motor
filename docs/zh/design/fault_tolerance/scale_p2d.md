@@ -205,11 +205,11 @@ classDiagram
 
 ## 接口描述
 
-### 1. 策略工厂（`strategy.py`）
+### 1. 策略工厂（strategy.py）
 
 ScaleP2D 不由业务方直接 `new`，由故障级别映射函数返回 **策略类**（非实例）。
 
-#### `level4_strategy(fault_code, instance_id, config) -> type[StrategyBase] | None`
+#### level4_strategy(fault_code, instance_id, config) -> type[StrategyBase] | None
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
@@ -224,11 +224,11 @@ ScaleP2D 不由业务方直接 `new`，由故障级别映射函数返回 **策�
 
 `level5_strategy` / `level6_strategy` 当前 **委托** `level4_strategy`，行为一致。
 
-### 2. `ScaleP2DStrategy` 公共接口
+### 2. ScaleP2DStrategy 公共接口
 
 继承 `StrategyBase`，由 `FaultManager` 在线程池中调用。
 
-#### `execute(instance_id: int) -> None`
+#### execute(instance_id: int) -> None
 
 | 项 | 说明 |
 |----|------|
@@ -239,7 +239,7 @@ ScaleP2D 不由业务方直接 `new`，由故障级别映射函数返回 **策�
 | **成功判定** | `_execute_recovery_flow()` 四步均返回 `True` → `RecoveryState.SUCCESS` |
 | **失败判定** | 任一步返回 `False` 或顶层异常 → `RecoveryState.FAILED`，`last_error` 记录原因 |
 
-#### `stop() -> None`
+#### stop() -> None
 
 | 项 | 说明 |
 |----|------|
@@ -247,14 +247,14 @@ ScaleP2D 不由业务方直接 `new`，由故障级别映射函数返回 **策�
 | **调用方** | `FaultManager` 在策略升级/实例移除时停止旧策略 |
 | **影响** | 正在执行的 `_check_d_instance_status()` 轮询会检测 `event` 并返回 `False` |
 
-#### `is_finished() -> bool`（继承）
+#### is_finished() -> bool（继承）
 
 | 项 | 说明 |
 |----|------|
 | **作用** | 供 `FaultManager` 判断可否清空 `strategy` 并重置实例故障级别 |
 | **线程安全** | 使用 `_lock` 读取 |
 
-### 3. `RecoveryContext` 数据契约
+### 3. RecoveryContext 数据契约
 
 单次 `execute()` 内有效，字段由流水线各步骤填充。
 
@@ -287,14 +287,14 @@ ScaleP2D 不由业务方直接 `new`，由故障级别映射函数返回 **策�
 
 ### 5. 外部依赖接口
 
-#### `InstanceManager`（单例）
+#### InstanceManager（单例）
 
 | 方法 | ScaleP2D 用途 |
 |------|----------------|
 | `get_instance(ins_id: int) -> Instance \| None` | 加载 D 实例、状态轮询 |
 | `get_instances_by_role(role: PDRole \| str) -> list[Instance]` | 获取全部 P 实例（`ROLE_P` / `"prefill"`） |
 
-**使用的 `Instance` 能力：**
+**使用的 Instance 能力：**
 
 | 成员 / 方法 | 说明 |
 |-------------|------|
@@ -303,7 +303,7 @@ ScaleP2D 不由业务方直接 `new`，由故障级别映射函数返回 **策�
 | `role` | 工厂函数中判定 decode（`level4_strategy`） |
 | `get_node_managers() -> list[NodeManagerInfo]` | 枚举实例下 NodeManager 端点 |
 
-#### `FaultManager`（单例，局部导入）
+#### FaultManager（单例，局部导入）
 
 | 数据 / 方法 | ScaleP2D 用途 |
 |-------------|----------------|
@@ -311,13 +311,13 @@ ScaleP2D 不由业务方直接 `new`，由故障级别映射函数返回 **策�
 | `k8s_client.get_node_hostname_by_pod_ip(pod_ip)` | 元数据二次查找 |
 | `lock` | 遍历 `nodes` 时加锁 |
 
-#### `NodeManagerApiClient`
+#### NodeManagerApiClient
 
 | 方法 | 说明 |
 |------|------|
 | `stop(node_mgr: NodeManagerInfo) -> bool` | `POST {pod_ip:port}/node-manager/stop`，body `{}`；成功返回 `True` |
 
-#### `InsStatus` / `PDRole`（`motor.common.resources`）
+#### InsStatus / PDRole（motor.common.resources）
 
 ```python
 class InsStatus(str, Enum):

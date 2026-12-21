@@ -23,9 +23,9 @@ MindIE Motor 原生对外暴露 OpenAI 兼容接口（`/v1/chat/completions`、`
 
 此时可在 Motor 前部署 LiteLLM 作为协议适配网关，工作流程如下：
 
-1. 上游客户端以 Anthropic Messages 协议（`POST /v1/messages`）向 LiteLLM 发起请求；
-2. LiteLLM 解析 Anthropic 请求格式，将其转换为 OpenAI Chat Completions 格式；
-3. LiteLLM 将转换后的请求转发至 Motor 的 `/v1/chat/completions` 接口；
+1. 上游客户端以 Anthropic Messages 协议（`POST /v1/messages`）向 LiteLLM 发起请求。
+2. LiteLLM 解析 Anthropic 请求格式，将其转换为 OpenAI Chat Completions 格式。
+3. LiteLLM 将转换后的请求转发至 Motor 的 `/v1/chat/completions` 接口。
 4. Motor 返回 OpenAI 格式响应，LiteLLM 再将其逆向转换为 Anthropic Messages 响应格式（含 SSE 流式事件）返回给客户端。
 
 因此，Anthropic 协议客户端无需修改请求格式，即可通过 LiteLLM 访问仅提供 OpenAI 兼容接口的 Motor 服务。实际兼容性还取决于 LiteLLM 版本和后端推理引擎能力，停止词和工具调用需分别按[停止词验证](#停止词验证)、[工具调用验证](#工具调用验证)确认；其他专有字段的处理见[常见问题](#后端推理引擎不支持某些参数导致报错)。
@@ -316,7 +316,7 @@ print(msg.content)
 
 ## 常见问题
 
-### 调用 `/v1/messages` 返回 404 或 401
+### 调用 /v1/messages 返回 404 或 401
 
 - 返回 404：确认安装的是 `litellm[proxy]`（带 `[proxy]` extra），而非仅 `litellm`；Proxy 路由由该 extra 提供。
 - 返回 401：LiteLLM 在配置了 master key（`general_settings.master_key` 或 `LITELLM_MASTER_KEY`）时启用鉴权，请求需携带该 Key（传递方式见[配置说明](#配置说明)）。测试环境如需免鉴权，启动前执行 `unset LITELLM_MASTER_KEY` 并移除配置中的 `master_key`。

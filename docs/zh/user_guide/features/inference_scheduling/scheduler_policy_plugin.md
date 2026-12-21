@@ -10,7 +10,7 @@
 
 插件只对已确定角色的候选池排序，不能切换混部或 PD 分离拓扑。显式指定实例和有效的会话亲和 pin 优先，不调用插件。
 
-轮询、负载均衡、KV 缓存亲和和动态分桶以进程内插件随 Motor 交付，继续通过原有的 P/D 调度类型配置选择。以下步骤适用于独立打包的客户插件。
+轮询、负载均衡、KV 缓存亲和和动态分桶以进程内插件形式随 Motor 交付，继续通过原有的 P/D 调度类型配置选择。以下步骤适用于独立打包的客户插件。
 
 ## 使用步骤
 
@@ -53,10 +53,10 @@
     ```
 
     上述示例分数越小优先级越高，并通过 ID 稳定打破同分情况。
-    - `selection.candidates` ：包含本次角色可用的候选快照。
-    - `active_tokens` ：是 Endpoint 负载。
-    - `instance_active_tokens` ：是实例负载。
-    - `options`： 来自后面的配置。
+    - `selection.candidates`：包含本次角色可用的候选快照。
+    - `active_tokens`：是 Endpoint 负载。
+    - `instance_active_tokens`：是实例负载。
+    - `options`：来自后面的配置。
 
     接口要求：
 
@@ -139,7 +139,7 @@
     RUN <motor-python> -m pip install --no-deps /tmp/my_motor_policy.whl
     ```
 
-    确认构建阶段有权限向该 Python 环境安装包，并为所有运行 Inference Worker 的 Coordinator 副本使用包含插件的镜像。不要只在本机或单个临时容器安装：容器替换后包可能丢失。镜像更新与重启按现有部署方式执行。
+    确认构建阶段有权限向该 Python 环境安装包，并让所有运行 Inference Worker 的 Coordinator 副本使用包含插件的镜像。不要只在本机或单个临时容器安装：容器替换后包可能丢失。镜像更新与重启按现有部署方式执行。
 
 4. 配置并启用插件。
 
@@ -183,7 +183,7 @@
     | `startup_timeout_ms` | 插件启动握手等待预算，默认 5000 毫秒 |
     | `cooldown_seconds` | 该角色插件故障后后台恢复前的冷却时间，默认 30 秒 |
 
-    上例 P/D 使用不同入口名、参数和预算。若使用同名插件且配置相同，可合并：
+    上例 P/D 使用不同插件名、参数和预算。若使用同名插件且配置相同，可合并：
 
     ```json
     {

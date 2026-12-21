@@ -18,7 +18,7 @@
 
 **重复部署**
 
-- 在容器已存在的前提下，用户可直接执行部署命令；
+- 在容器已存在的前提下，用户可直接执行部署命令。
 - 系统再次等待服务部署完毕，完成新一轮部署。
 
 ## 镜像准备
@@ -114,13 +114,13 @@
    }
    ```
 
-   **注意**：deploy_mode必须为single_container。
-
-   **说明**：如果需要开启Render、kv亲和、池化等功能，直接参照对应文档修改配置文件即可，部署单容器服务时功能将自动生效。
-
-   - render：[Render 分词能力部署](../../features/inference_scheduling/render.md)
-   - kv亲和：[KV Cache 亲和性调度](../../features/inference_scheduling/kvcache_affinity.md)
-   - 池化：[KV池化能力](../../features/inference_scheduling/kv_cache_store/README.md)
+   >[!NOTE] 说明
+   >
+   >- deploy_mode必须为single_container。
+   >- 如果需要开启Render、KV Cache亲和性调度、KV池化等功能，直接参照对应文档修改配置文件即可，部署单容器服务时功能将自动生效。
+   >    - Render：[Render 分词能力部署](../../features/inference_scheduling/render.md)
+   >    - kv亲和：[KV Cache 亲和性调度](../../features/inference_scheduling/kvcache_affinity.md)
+   >    - 池化：[KV池化能力](../../features/inference_scheduling/kv_cache_store/README.md)
 
 3. 同步部署脚本配置。
 

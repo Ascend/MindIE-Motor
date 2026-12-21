@@ -8,7 +8,7 @@
 
 PD混部将Prefill与Decode实例部署在同一类原生引擎实例中。部署时不再分别拉起prefill、decode两类角色，而是由union角色承载完整推理能力；Coordinator以single_node调度模式将请求分发到可用的union实例。
 
-与[PD服务分离部署](../README.md#k8s-pd-disaggregation)相比，PD混部减少了P/D角色拆分和KV跨角色传输配置，适用于快速验证、中小规模服务、资源规模较小或暂不需要独立规划P/D实例比例的场景。若业务需要针对Prefill、Decode两阶段分别规划资源、独立扩缩容或使用PD分离相关能力，建议使用PD分离服务部署。
+与[PD分离服务部署](../README.md#k8s-pd-disaggregation)相比，PD混部减少了P/D角色拆分和KV跨角色传输配置，适用于快速验证、中小规模服务、资源规模较小或暂不需要独立规划P/D实例比例的场景。若业务需要针对Prefill、Decode两阶段分别规划资源、独立扩缩容或使用PD分离相关能力，建议使用PD分离服务部署。
 
 ### 部署入口与流程
 
@@ -86,7 +86,7 @@ PD混部部署支持的硬件环境如下所示。
 
 - 从容器镜像获取：若无完整代码仓，但已拉取MindIE Motor推理镜像，可使用镜像内预置的示例目录，路径为：/tmp/motor/examples（目录结构与仓库中的examples一致）。
 
-  在已拉取镜像的机器上执行以下命令（将`IMAGE`替换为实际镜像名或镜像ID，可与user_config.json配置文件中motor_deploy_config.image_name字段值保持一致。）：
+  在已拉取镜像的机器上执行以下命令（将`IMAGE`替换为实际镜像名或镜像ID，可与user_config.json配置文件中motor_deploy_config.image_name字段值保持一致）：
 
   ```bash
   # 自定义一个存镜像名或镜像ID的变量IMAGE
@@ -408,7 +408,7 @@ PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/qwen3_8b/A3/env.jso
   kubectl get pods -n <job_id>
   ```
 
-  在CRD默认方式下，InferServiceSet会拉起controller、coordinator和union角色对应的Pod。Pod状态为Running仅表示已成功调度并启动，是否业务就绪仍需结合日志进一步确认。
+  在CRD默认方式下，InferServiceSet会拉起Controller、Coordinator和Union角色对应的Pod。Pod状态为Running仅表示已成功调度并启动，是否业务就绪仍需结合日志进一步确认。
 
   RBG方式下还应检查RoleBasedGroup、RoleInstance、Service和协调策略：
 

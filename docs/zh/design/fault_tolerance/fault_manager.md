@@ -145,7 +145,7 @@ PreSeparateNPU 故障感知
 - **ConfigMap 更新时** (`_handle_fault_info_update`)：首次接收故障即判定
 - **故障等级刷新时** (`_refresh_instance_fault_level`)：重新评估，覆盖"实例离开节点后无 ConfigMap 变更"的场景
 
-软件故障等级映射: `DEAD(1) → L2 (ENGINE_DEAD)`, `UNHEALTHY(2) → L2 (ENGINE_UNHEALTHY)`。软件故障更新实例 fault_level，并由统一H恢复规划器根据 DP 状态和功能开关选择快恢、缩容、relaunch 或重配置。
+软件故障等级映射: `DEAD(1) → L2 (ENGINE_DEAD)`, `UNHEALTHY(2) → L2 (ENGINE_UNHEALTHY)`。软件故障更新实例 fault_level，并由统一恢复规划器根据 DP 状态和功能开关选择快恢、缩容、重拉或重配置。
 
 ### NodeMetadata
 
@@ -367,9 +367,9 @@ d1_3: job_name="" (旧节点无 job_name) → 跳过外来源检测 (node_job �
 - 成功时只确认本次绑定的硬件故障身份，清理软件故障，再重新评估路由；迟到硬件仍保留，执行下发和收尾会复核其是否与当前分支兼容。
 - L4–L6 严重硬件故障、DEAD 和缩容继续走原有处理。
 
-L4/L5 → decode → ScaleP2DStrategy
+L4/L5 → Decode → ScaleP2DStrategy
 
-L6 → A2 隔离码集合的 Prefill / Decode / 多 Pod union → NmSuicideStrategy；其它 Decode L6 → ScaleP2DStrategy
+L6 → A2 隔离码集合的 Prefill / Decode / 多 Pod union → NmSuicideStrategy；其他 Decode L6 → ScaleP2DStrategy。
 
 > **注意**: 非 A2 的 PreSeparateNPU 在仍有活跃业务时会被动态降到 L2。A2 隔离码集合（`A2_PD_ISOLATION_FAULT_CODES`，当前仅 `0x81078603`）保持 L6，按实例占用的 NPU 归属隔离（无 `device_id` 的实例 fail-closed，不隔离），再走 NmSuicide。单 Pod union 仍降 L2。非隔离码 / 非 A2 的 Prefill L6 策略层仍为空操作。
 

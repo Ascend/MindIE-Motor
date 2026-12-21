@@ -14,7 +14,7 @@ Coordinator 不再读取 `motor_coordinator_config.scheduler_config.deploy_mode`
 | 存在兼容且未熔断的 `prefill` / `decode` pair | `UnifiedPDRouter` |
 | 存在 `union` | `PDHybridRouter` |
 | 仅存在 `prefill` | `PDHybridRouter`，用于 PD 降级 |
-| 仅存在受支持的 vLLM `decode` | `PDHybridRouter`，以裸请求在 Decode 本地完成 prefill+decode |
+| 仅存在受支持的 vLLM `decode` | `PDHybridRouter`，以裸请求在 Decode 本地完成 Prefill+Decode |
 | 其他组合 | 返回 503 |
 
 `motor_deploy_config.deploy_mode` 仍然保留，只用于选择 `infer_service_set`、`multi_deployment` 或 `single_container` 等部署形态，不参与推理行为选择。
@@ -37,7 +37,7 @@ P/D 实例的协同行为由引擎 Connector 推导出的 `dispatch_capabilities
 
 NodeManager 会从 vLLM 的 `kv_transfer_config.kv_connector` 或显式 `dispatch_profile` 推导 capability；SGLang 自动上报 `concurrent_engine_sync`。Coordinator 根据实例 `engine_type` 选择原生协议 Adapter，并使用 P/D 两端的兼容元数据进行保护性校验。
 
-### vLLM Connector 识别白名单
+### vLLM Connector 识别允许列表
 
 vLLM 引擎按 `kv_connector` 名称（大小写不敏感）及传输连接器的相关配置推导 capability：
 
@@ -52,9 +52,9 @@ vLLM 引擎按 `kv_connector` 名称（大小写不敏感）及传输连接器�
 
 > `MooncakeConnectorV1`、`MooncakeConnectorV2` 均仅适用于标准 attention 模型；混合 attention 模型（V4 系列）须用 `MooncakeHybridConnector`。详见 [KV 池化 Connector 选型](../user_guide/features/inference_scheduling/kv_cache_store/README.md#table_Connector)。
 
-- **多连接器包装只看 `connectors[0]`（传输层）**。KV 池/存储类连接器（如 `AscendStoreConnector`、`MooncakeConnectorStoreV1`、`UCMConnector`、`LMCacheAscendConnector`）一般作为 `connectors[1]` 的后端使用，不参与 capability 判定，因此**无需**出现在白名单中。
+- **多连接器包装只看 `connectors[0]`（传输层）**。KV 池/存储类连接器（如 `AscendStoreConnector`、`MooncakeConnectorStoreV1`、`UCMConnector`、`LMCacheAscendConnector`）一般作为 `connectors[1]` 的后端使用，不参与 capability 判定，因此**无需**出现在允许列表中。
 - 不在上表内、且 `connectors[0]` 也无法识别的连接器会被判为 `unknown`，**不产生任何 capability**。
-- 上表中已识别的 vLLM connector 还会生成 `decode_colocation`。显式填写 `dispatch_profile` 只能声明 P/D 协调方式，不会授予 Decode 共部署能力。
+- 上表中已识别的 vLLM Connector 还会生成 `decode_colocation`。显式填写 `dispatch_profile` 只能声明 P/D 协调方式，不会授予 Decode 共部署能力。
 
 > ⚠️ **fail-closed**：原生 vLLM P/D 启动只接受 `handoff` 或 `trigger` 语义；未知或不兼容 Connector 会在 NodeManager 构造启动命令时失败，避免把错误推迟到 KV 传输阶段。
 
@@ -69,7 +69,7 @@ vLLM 引擎按 `kv_connector` 名称（大小写不敏感）及传输连接器�
 
 **Layerwise / trigger：** `motor_coordinator_config.inference_workers_config.worker_metaserver_base_port` 默认 `12000`。每个 Inference Worker 在独立端口 `base+worker_index` 上监听 `POST /v1/metaserver`（不与推理口 `SO_REUSEPORT` 共用）。设为 `0` 可关闭。Decode 引擎回调该地址时不携带 API Key，也不走推理面 TLS。metaserver 监听地址与 callback 广告地址一致：优先 `POD_IP`，否则用 `coordinator_api_host`（不绑 loopback，以便跨节点 Decode 回调）。`0.0.0.0`/`::` 可作为推理口监听地址启动，走 Trigger 时若没有可达广告地址则该请求返回 503。metaserver 端口冲突或启动失败只禁用该 Worker 的 Trigger（请求 503），不拖垮推理口。集群检测读 Worker 本地实例缓存（含 `dispatch_capabilities`），不在每个请求上走 `GET_AVAILABLE_INSTANCES`。若判定为 Trigger 但当前 attempt 没有 Decode 实例，返回 503。
 
-**配置示例**（自定义 connector 不在白名单内时）：
+**配置示例**（自定义 connector 不在允许列表内时）：
 
 ```json
 "motor_engine_prefill_config": {

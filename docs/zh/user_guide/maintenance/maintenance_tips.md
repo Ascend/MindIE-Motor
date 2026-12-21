@@ -2,11 +2,11 @@
 
 ## 同一套集群部署多个Motor服务
 
-如果同一套k8s集群部署了多套PD实例，对应地会有多套Coordinator和Controller实例，那么需要为不同的Coordinator实例配置不同的端口，以避免端口冲突。
+如果同一套K8s集群部署了多套PD实例，对应地会有多套Coordinator和Controller实例，那么需要为不同的Coordinator实例配置不同的端口，以避免端口冲突。
 
 Coordinator实例的默认端口为31015，如现场部署了两套PD实例，那对应两套Coordinator实例的端口分别以31015和31016为例，修改端口的步骤如下：
 
-  1. 进入yaml指定文件夹并打开对应文件。
+  1. 进入YAML指定文件夹并打开对应文件。
 
       ```bash
       cd examples/deployer/yaml_template/
@@ -77,12 +77,12 @@ Coordinator实例的默认端口为31015，如现场部署了两套PD实例，�
       ```
 
       >[!NOTE] 说明
-      > 若`user_config.json`中配置了`"deploy_mode": "multi_deployment"`，则使用传统多YAML方式部署，需修改的内容上文相同，但需要修改的文件不同：
+      > 若`user_config.json`中配置了`"deploy_mode": "multi_deployment"`，则使用传统多YAML方式部署，需修改的内容与上文相同，但需要修改的文件不同：
       >
       > - Coordinator端口：修改`coordinator_template.yaml`中的`nodePort`字段。
       > - Controller端口：修改`controller_template.yaml`中的`nodePort`字段。
       >
-      > 示例命令如下
+      > 示例命令如下：
       >
       > ```bash
       > cd examples/deployer/yaml_template/
@@ -90,7 +90,7 @@ Coordinator实例的默认端口为31015，如现场部署了两套PD实例，�
       > vim controller_template.yaml
       > ```
 
-## 将coordinator/controller/推理Pod部署在固定的服务器
+## 将Coordinator/Controller/推理Pod部署在固定的服务器
 
 默认情况下，Coordinator、Controller 和推理 Pod 会在 K8s 集群的服务器之间随机调度。如需将各 Pod 固定到指定服务器，直接在 `user_config.json` 的 `motor_deploy_config` 中配置 `nodeSelector` 即可，无需修改部署 YAML。
 
@@ -104,7 +104,7 @@ Coordinator实例的默认端口为31015，如现场部署了两套PD实例，�
 
 字段值为 JSON 对象，key 为节点标签名，value 为标签值，可填写节点上的任意标签，多个键值对需同时满足（AND 关系）。`kubernetes.io/hostname` 是 K8s 内置的节点名标签，可直接使用；使用自定义标签时，先执行 `kubectl label node <节点名> <key>=<value>` 为节点打标签。
 
-以下示例将 P 实例部署在 `work-19`，将 D 实例、Controller 和 Coordinator 部署在 `work-11`（仅列出与本功能相关的字段，其余字段保持原配置不变）：
+以下示例将  Prefill 实例部署在 `work-19`，将 Decode 实例、Controller 和 Coordinator 部署在 `work-11`（仅列出与本功能相关的字段，其余字段保持原配置不变）：
 
 ```json
 {

@@ -3,7 +3,7 @@
 本文档面向**自行拉起推理引擎**的客户：引擎的创建、组装、启停由客户编排器负责，Motor 的 Controller 不参与拉起，只提供 RAS（Reliability / Availability / Serviceability）能力。每个推理节点运行一个节点级监控进程（下称 **agent**，例如 patio），由 agent 向 Controller 发送纳管注册和心跳。
 
 > 适用版本：Controller 提供 `POST /controller/adopt_instance` 的版本。
-> Coordinator 的路由拓扑既可以由 Controller 的 `EventPusher` 自动同步，也可以由用户通过。
+> Coordinator 的路由拓扑既可以由 Controller 的 `EventPusher` 自动同步，也可以由用户通过配置文件手动指定。
 > External Deployer 协议（`/instances/refresh`）单独维护；两者实例 ID / endpoint ID 必须一致。
 
 ## 能力边界
@@ -146,7 +146,7 @@ curl -X POST http://<controller-host>:1026/controller/adopt_instance \
 - 请求里给了 `id`：Controller 直接采用，并校验同一实例内唯一。
 - 省略 `id`：Controller 按 `job_name` 内空闲编号顺序分配（从 0 开始），在响应 `endpoints[].id` 返回，agent 必须用它发送心跳。
 - 启用 `engine_ft` 或 `enable_multi_endpoints=false` 时，**必须显式提供 `id`**：
-  - FT/DP scale-down 需要 endpoint id 与引擎真实 DP rank 一致；
+  - FT/DP scale-down 需要 endpoint id 与引擎真实 DP rank 一致。
   - 单 endpoint 模式只把 `id=0` 视为入口，因此请求必须**恰好包含一个** endpoint 且其 `id=0`；其他 id 会被 Controller 拒绝。
 
 #### device_infos 自动构造
