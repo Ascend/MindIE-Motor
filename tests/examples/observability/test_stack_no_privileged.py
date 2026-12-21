@@ -8,13 +8,15 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-"""Regression tests ensuring observability stack defines no privileged containers."""
+"""Regression tests for observability stack configuration and startup."""
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -53,3 +55,15 @@ def test_stack_scripts_and_configs_have_no_privileged_exporter_references() -> N
         assert "cadvisor" not in content, f"unexpected cadvisor reference in {rel}"
         assert "npu-exporter" not in content, f"unexpected npu-exporter reference in {rel}"
         assert "npu_exporter" not in content, f"unexpected npu_exporter reference in {rel}"
+
+
+@pytest.mark.parametrize("machine,arch", [("x86_64", "amd64"), ("aarch64", "arm64")])
+def test_native_download_architecture(tmp_path, machine, arch):
+    shutil.copytree(STACK_DIR / "scripts", tmp_path / "scripts")
+    script = """
+        uname() { echo "$CPU"; }
+        curl() { echo "${!#}"; exit 0; }
+        source scripts/start-native.sh
+    """
+    output = subprocess.check_output(["bash", "-c", script], cwd=tmp_path, env={"CPU": machine}, text=True, timeout=10)
+    assert output.strip().endswith(f".linux-{arch}.tar.gz")

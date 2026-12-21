@@ -308,11 +308,11 @@ MOTOR_NAMESPACE=<namespace> ./launch.sh --minimal --node-ip <node-ip>
 MOTOR_NAMESPACE=<namespace> ./launch.sh --native
 ```
 
-> **native 架构限制**：`start-native.sh` 当前按 `linux-amd64` 下载 Prometheus / Grafana / Tempo / OTel Collector。
-> arm64 环境推荐使用 Docker；无 Docker 时，可先在各组件官方 release 下载 arm64 包，将可执行文件预置为
+> **native 安装**：`start-native.sh` 根据 `uname -m` 的结果下载适用于 Linux amd64 或 arm64 的组件。
+> 离线安装时，可从各组件的官方发布页下载对应架构的安装包，将可执行文件预置为
 > `.native-runtime/bin/{prometheus,tempo,otelcol-contrib}`，并将 Grafana 解压到
 > `.native-runtime/grafana-v<GRAFANA_VERSION>/`（默认 `grafana-v11.3.0`），再执行相同的 `./launch.sh --native`。
-> 安装器检测到预置文件后不会重复下载。
+> 安装器会复用已有的可执行文件。若此前安装了错误架构的组件，请先停止服务，移走上述对应文件或 Grafana 目录，再重新启动。
 
 ### 3.2 命令行参数说明
 

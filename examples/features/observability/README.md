@@ -18,7 +18,7 @@
 |----|------|
 | 观测机 | Linux，可执行 `launch.sh` 与 `curl` |
 | Kubernetes | Motor 已部署；`kubectl` 可用且能访问集群（发现阶段不要挂 HTTP 代理） |
-| 容器运行时 | Docker + Docker Compose；无 Docker 时可用 `./launch.sh --native` 走原生二进制（仅 Prometheus / Grafana / Tempo / OTel Collector，不含 Loki 与 infra exporters）。native 自动下载目前仅支持 `linux-amd64`；arm64 推荐使用 Docker，或按 `SERVICE_GUIDE.md` 预置 arm64 官方二进制 |
+| 容器运行时 | Docker + Docker Compose；无 Docker 时可用 `./launch.sh --native` 走原生二进制（仅 Prometheus / Grafana / Tempo / OTel Collector，不含 Loki 与 infra exporters）。native 模式按主机架构自动下载 Linux amd64 或 arm64 安装包 |
 | Python | 3.10+（CCAE Reporter 与 deployer 工具） |
 | 网络 | 观测机可访问 Coordinator 指标端口与 Engine 业务 `/metrics` 端口（`launch.sh` 默认 `10000`），或使用 NodePort；静态 Prometheus 模板另使用管理 metrics 端口 `10001` |
 
