@@ -14,14 +14,22 @@ from abc import ABC, abstractmethod
 from ccae_reporter.backends.log_collect.log_collector import Collector
 from ccae_reporter.backends.log_collect.data_class import LogRequestMessage
 from ccae_reporter.common.logging import Log
-from ccae_reporter.common.util import get_local_ip
+from ccae_reporter.common.util import LOG_UPLOAD_ENV, get_local_ip, log_upload_enabled
 
 
 class BaseBackend(ABC):
     def __init__(self, identity):
         self.identity = identity
-        self.log_collector = Collector(identity=identity)
         self.logger = Log(__name__).getlog()
+        # Reading Motor logs requires sharing the log volume with Controller /
+        # Coordinator. A standalone Reporter cannot do that, so the collector
+        # (watchdog observers + Kafka rotation state) is skipped when the
+        # pipeline is disabled; the code below stays for the follow-up work.
+        if log_upload_enabled():
+            self.log_collector = Collector(identity=identity)
+        else:
+            self.log_collector = None
+            self.logger.info("Local log collection disabled by %s, skip log collector", LOG_UPLOAD_ENV)
 
     @abstractmethod
     def fetch_alarm_info(self) -> list:
@@ -36,10 +44,13 @@ class BaseBackend(ABC):
         pass
 
     def fetch_log_messages(self):
+        if self.log_collector is None:
+            self.logger.debug("Local log collection is disabled, no log data to read")
+            return None
         log_data = self.log_collector.collect_handler.log_processor.get_log_data(self.identity)
         if log_data is None:
-            self.logger.debug(f"No log data read from backend!")
+            self.logger.debug("No log data read from backend!")
             return None
         log_request_message = json.dumps(LogRequestMessage(log_data_list=[log_data], server_ip=get_local_ip()).format())
-        self.logger.debug(f"Log data read from backend is: {log_request_message}")
+        self.logger.debug("Log data read from backend is: %s", log_request_message)
         return log_request_message

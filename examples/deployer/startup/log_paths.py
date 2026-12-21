@@ -23,7 +23,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 DEFAULT_ROOT = "/root/ascend/log"
-CONTROL_ROLES = ("controller", "coordinator")
+CONTROL_ROLES = ("controller", "coordinator", "ccae_reporter")
 ENGINE_ROLES = ("encode", "prefill", "decode", "union")
 
 

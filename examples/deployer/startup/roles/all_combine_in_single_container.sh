@@ -85,10 +85,6 @@ apply_patches || exit 1
 
 set_coordinator_env
 
-# not necessary if no ccae
-python3 -m ccae_reporter.run Coordinator &
-motor_track_helper $!
-
 (
     export ROLE=coordinator
     setup_log_paths --role "$ROLE" || exit 1
@@ -97,10 +93,6 @@ motor_track_helper $!
 motor_track_child $!
 
 set_controller_env
-
-# not necessary if no ccae
-python3 -m ccae_reporter.run Controller &
-motor_track_helper $!
 
 (
     export ROLE=controller
