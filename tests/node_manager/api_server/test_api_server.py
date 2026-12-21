@@ -740,3 +740,30 @@ def test_prestop_ends_early_only_for_verified_non_submission(monkeypatch, status
     monkeypatch.setenv("POD_UID", "uid-4")
     assert wait("http://nm", True, 30) is False
     assert clock.sleep.call_count == int(waits)
+
+
+def test_node_manager_drain_and_switch_role_routes(client):
+    from motor.node_manager.core.daemon import RoleSwitchInProgressError, RoleSwitchInvalidStateError
+
+    with patch("motor.node_manager.api_server.node_manager_api.Daemon") as mock_daemon:
+        mock_daemon.return_value.drain_engines.return_value = {"drained": True, "remaining_requests": 0}
+        drain_default = client.post("/node-manager/drain")
+        drain_custom = client.post("/node-manager/drain", json={"timeout_sec": 5.0})
+
+        assert drain_default.status_code == 200
+        assert drain_custom.status_code == 200
+        assert mock_daemon.return_value.drain_engines.call_args_list[0].args == (15.0,)
+        assert mock_daemon.return_value.drain_engines.call_args_list[1].args == (5.0,)
+
+        mock_daemon.return_value.switch_role.return_value = {"status": "ok", "role": "decode"}
+        ok_resp = client.post("/node-manager/switch-role", json={"target_role": "decode"})
+        assert ok_resp.status_code == 200
+        assert ok_resp.json() == {"status": "ok", "role": "decode"}
+
+        mock_daemon.return_value.switch_role.side_effect = RoleSwitchInvalidStateError("bad env")
+        assert client.post("/node-manager/switch-role", json={"target_role": "decode"}).status_code == 400
+
+        mock_daemon.return_value.switch_role.side_effect = RoleSwitchInProgressError("busy")
+        assert client.post("/node-manager/switch-role", json={"target_role": "decode"}).status_code == 409
+
+        assert client.post("/node-manager/switch-role", json={"target_role": "union"}).status_code == 400

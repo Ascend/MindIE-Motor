@@ -595,3 +595,60 @@ class ExternalInsEventMsg(BaseModel):
             )
 
         return InsEventMsg(event=self.event, instances=internal_instances)
+
+
+class SwitchRoleMsg(BaseModel):
+    """Switch a Docker-only NodeManager to a new PD role in place."""
+
+    target_role: PDRole = Field(..., description="Target PD role ('prefill' or 'decode')")
+    target_job_name: str | None = Field(
+        default=None,
+        description="Optional new job_name when regrouping pods across asymmetric P/D pod counts",
+    )
+    target_dp_rpc_port: int | None = Field(
+        default=None,
+        ge=1,
+        le=65535,
+        description="Optional DP RPC port aligned across all pods in the target instance group",
+    )
+
+    @field_validator("target_role")
+    @classmethod
+    def validate_pd_role(cls, value: PDRole) -> PDRole:
+        if value not in (PDRole.ROLE_P, PDRole.ROLE_D):
+            raise ValueError("target_role must be 'prefill' or 'decode'")
+        return value
+
+    @field_validator("target_job_name")
+    @classmethod
+    def validate_target_job_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("target_job_name must not be empty")
+        return cleaned
+
+
+class DrainEnginesMsg(BaseModel):
+    """Wait for active requests on local engines to drain before teardown."""
+
+    timeout_sec: float = Field(
+        default=15.0,
+        ge=0.0,
+        le=300.0,
+        description="Maximum seconds to wait for waiting+running requests to drop to zero",
+    )
+
+
+class PDSwitchMsg(BaseModel):
+    """Manual PD ratio switch request for Docker-only multi-container deployments."""
+
+    p_instances_num: int = Field(..., ge=1, description="Target number of prefill instances")
+    d_instances_num: int = Field(..., ge=1, description="Target number of decode instances")
+    drain_timeout_sec: float = Field(
+        default=15.0,
+        ge=0.0,
+        le=300.0,
+        description="Maximum seconds to wait for paused engines to drain before stopping them",
+    )

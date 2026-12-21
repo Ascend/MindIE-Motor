@@ -638,6 +638,47 @@ def test_update_config():
     assert api_instance.enable_observability_api is True
 
 
+def test_pd_switch_route_status_codes(client):
+    from motor.controller.core.pd_switch_manager import PDSwitchBadRequestError, PDSwitchConflictError
+
+    with patch("motor.controller.api_server.controller_api.PDSwitchManager") as mock_mgr_cls:
+        mock_mgr = mock_mgr_cls.return_value
+        mock_mgr.switch_pd_instances.return_value = {
+            "status": "succeeded",
+            "message": "PD switch succeeded: 1/1 instance(s) switched",
+            "instances": [{"job_name": "p-1", "success": True}],
+        }
+        ok = client.post("/controller/pd_switch", json={"p_instances_num": 1, "d_instances_num": 3})
+        assert ok.status_code == 200
+        assert ok.json()["data"]["status"] == "succeeded"
+
+        bad_payload = client.post("/controller/pd_switch", json={"p_instances_num": 0, "d_instances_num": 3})
+        assert bad_payload.status_code == 400
+
+        mock_mgr.switch_pd_instances.side_effect = PDSwitchBadRequestError("not docker-only")
+        assert (
+            client.post("/controller/pd_switch", json={"p_instances_num": 1, "d_instances_num": 3}).status_code == 400
+        )
+
+        mock_mgr.switch_pd_instances.side_effect = PDSwitchConflictError("busy")
+        assert (
+            client.post("/controller/pd_switch", json={"p_instances_num": 1, "d_instances_num": 3}).status_code == 409
+        )
+
+        mock_mgr.switch_pd_instances.side_effect = None
+        mock_mgr.switch_pd_instances.return_value = {
+            "status": "partial_failed",
+            "message": "PD switch partial_failed: 1/2 instance(s) switched",
+            "instances": [
+                {"job_name": "p-1", "success": True, "error": None},
+                {"job_name": "p-0", "success": False, "error": "boom"},
+            ],
+        }
+        partial = client.post("/controller/pd_switch", json={"p_instances_num": 1, "d_instances_num": 3})
+        assert partial.status_code == 500
+        assert partial.json()["data"]["status"] == "partial_failed"
+
+
 @patch("motor.controller.api_server.controller_api.AdoptInstanceMsg")
 @patch("motor.controller.api_server.controller_api.InstanceAssembler")
 def test_adopt_instance_success(mock_assembler, mock_adopt_msg, client) -> None:

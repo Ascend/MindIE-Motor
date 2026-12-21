@@ -8,6 +8,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
+import copy
 import os
 import json
 import ipaddress
@@ -613,6 +614,51 @@ class NodeManagerConfig:
         self.validate_config()
 
     @classmethod
+    def from_dict(cls, raw: Any, config_path: str | None = None) -> "NodeManagerConfig":
+        """Build a NodeManagerConfig from an in-memory user_config dict without re-reading disk."""
+        config = cls()
+        config.config_path = config_path
+
+        config_data = {}
+        raw_copy = copy.deepcopy(raw) if raw is not None else None
+        if raw_copy is not None:
+            config.single_container_config = SingleContainerNodemanagerConfig.from_json(raw_copy)
+            if isinstance(raw_copy, dict):
+                config.user_config = raw_copy
+                instance_index = int(Env.index) if Env.index is not None else None
+                config.kv_events_port, config.kv_replay_port = published_kv_event_ports(
+                    raw_copy,
+                    Env.role,
+                    instance_index=instance_index,
+                    single_container=config.single_container_config.single_container_flag,
+                )
+
+            if isinstance(raw_copy, dict):
+                cls._discard_user_dispatch_capabilities(raw_copy)
+                config_data = cls._load_node_manager_config_data(raw_copy)
+            else:
+                config_data = raw_copy
+
+            cls._update_from_config_data(config, config_data)
+            # KV-only Pods can have no engine role. Read the shared gate independently of role resolution.
+            if isinstance(raw_copy, dict) and MOTOR_CONTROLLER_CONFIG_KEY in raw_copy:
+                controller_ft = _controller_fault_tolerance(raw_copy)
+                config.fault_tolerance_config.enable_kv_migration = controller_ft.get("enable_kv_migration", False)
+            cls._set_native_bootstrap_port(config, raw_copy)
+
+        cls._set_device_count_from_config(config, raw_copy)
+        cls._parse_kv_cache_store_config(config, raw_copy)
+
+        config.validate_config()
+
+        config_path_obj = Path(config_path) if config_path else None
+        if config_path_obj is not None and config_path_obj.exists():
+            config.last_modified = config_path_obj.stat().st_mtime
+
+        logger.info("Configuration loading completed")
+        return config
+
+    @classmethod
     def from_json(cls, config_path: str | None = None) -> "NodeManagerConfig":
         """Load configuration from user_config.json"""
         if config_path is None:
@@ -621,55 +667,18 @@ class NodeManagerConfig:
         config_path_obj = Path(config_path) if config_path else None
         logger.info("Loading configuration files: config=%s", config_path_obj)
 
-        config = cls()
-        config.config_path = config_path
-
-        config_data = {}
         raw = None
         if config_path_obj is not None and os.path.exists(str(config_path_obj)):
             with safe_open(str(config_path_obj), "r") as f:
                 raw = json.load(f)
             logger.info("Successfully loaded config file: %s", config_path_obj)
-
-            config.single_container_config = SingleContainerNodemanagerConfig.from_json(raw)
-            if isinstance(raw, dict):
-                config.user_config = raw
-                instance_index = int(Env.index) if Env.index is not None else None
-                config.kv_events_port, config.kv_replay_port = published_kv_event_ports(
-                    raw,
-                    Env.role,
-                    instance_index=instance_index,
-                    single_container=config.single_container_config.single_container_flag,
-                )
-
-            if isinstance(raw, dict):
-                cls._discard_user_dispatch_capabilities(raw)
-                config_data = cls._load_node_manager_config_data(raw)
-            else:
-                config_data = raw
-
-            cls._update_from_config_data(config, config_data)
-            # KV-only Pods can have no engine role. Read the shared gate independently of role resolution.
-            if isinstance(raw, dict) and MOTOR_CONTROLLER_CONFIG_KEY in raw:
-                controller_ft = _controller_fault_tolerance(raw)
-                config.fault_tolerance_config.enable_kv_migration = controller_ft.get("enable_kv_migration", False)
-            cls._set_native_bootstrap_port(config, raw)
         else:
             logger.warning(
                 "Config file does not exist, using default configuration: %s",
                 config_path_obj,
             )
 
-        cls._set_device_count_from_config(config, raw)
-        cls._parse_kv_cache_store_config(config, raw)
-
-        config.validate_config()
-
-        if config_path_obj is not None and config_path_obj.exists():
-            config.last_modified = config_path_obj.stat().st_mtime
-
-        logger.info("Configuration loading completed")
-        return config
+        return cls.from_dict(raw, config_path=config_path)
 
     @classmethod
     def _discard_user_dispatch_capabilities(cls, user_cfg: dict[str, Any]) -> None:

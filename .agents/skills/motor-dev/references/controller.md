@@ -331,7 +331,8 @@ their existing cancellation rules. Cancellation reports its cause separately fro
 | File | Role |
 |------|------|
 | `motor/controller/core/instance_manager.py` | Instance lifecycle, state machine, heartbeat management, ETCD persistence |
-| `motor/controller/core/instance_assembler.py` | Registration, adoption, instance assembly and ETCD persistence for the assembler |
+| `motor/controller/core/instance_assembler.py` | Registration, adoption, instance / deployment spec assembly and ETCD persistence for the assembler（切换后的实例复用原生注册流水线，由 assembler 分配新的递增 `instance_id`） |
+| `motor/controller/core/pd_switch_manager.py` | Synchronous Docker-only in-place PD ratio switch orchestrator (`POST /controller/pd_switch`, parallel per-instance execution, fail-fast without rollback) |
 | `motor/controller/core/observer.py` | `Observer` ABC + `ObserverEvent` enum |
 | `motor/controller/core/event_pusher.py` | Pushes instance events to Coordinator via HTTP; Coordinator heartbeat detection + periodic SET sync. `INSTANCE_REMOVED` of a superseded (smaller) instance id does not send DEL when a newer READY instance already occupies the same `job_name`. |
 | `motor/controller/core/recovery_service.py` | Instance recovery orchestration |

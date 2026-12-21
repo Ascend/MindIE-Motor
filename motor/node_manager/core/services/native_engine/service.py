@@ -18,7 +18,7 @@ from motor.common.resources.instance import PDRole
 from motor.common.logger import get_logger
 from motor.common.utils.net import format_address
 from motor.common.utils.snapshot_utils import MOTOR_SNAPSHOT_METADATA_PATH
-from motor.config.node_manager import KVCacheStoreConfig, VLLMStartupAccelerationConfig
+from motor.config.node_manager import KVCacheStoreConfig, NodeManagerConfig, VLLMStartupAccelerationConfig
 from motor.node_manager.core.services.native_engine.ascend_device_ids import (
     A5_DOCKER_PHYSICAL_IDS_ENV,
     a5_docker_runtime_device_ids,
@@ -132,6 +132,40 @@ class NativeEngineService:
         # Number of engine relaunches performed in this container's lifetime;
         # used to label the log separators between successive engine launches.
         self._restart_count = 0
+
+    def reconfigure(
+        self,
+        config: NodeManagerConfig,
+        *,
+        kv_port: int | None = None,
+        dp_rpc_port: int | None = None,
+    ) -> None:
+        """Refresh engine launch settings in place after a role switch."""
+        with self._pull_lock:
+            self.engine_type = str(config.basic_config.engine_type or "").strip().lower()
+            self.config_path = config.config_path
+            self.device_num = config.basic_config.device_num
+            self.parallel_config = config.basic_config.parallel_config
+            self.enable_multi_endpoints = config.basic_config.enable_multi_endpoints
+            self.single_container_flag = config.single_container_config.single_container_flag
+            self.device_offset = config.single_container_config.device_offset
+            self.kv_port = kv_port if kv_port is not None else config.single_container_config.kv_port
+            self.lookup_rpc_port = config.single_container_config.lookup_rpc_port
+            self.dp_rpc_port = dp_rpc_port if dp_rpc_port is not None else config.single_container_config.dp_rpc_port
+            self.kv_events_port = config.kv_events_port
+            self.kv_replay_port = config.kv_replay_port
+            self.snapshot_metadata = (
+                config.snapshot_config.snapshot_metadata_path or MOTOR_SNAPSHOT_METADATA_PATH
+                if config.snapshot_config.enable_snapshot
+                else None
+            )
+            self.startup_acceleration_config = config.vllm_startup_acceleration_config
+            self.enable_dp_scale_up = config.fault_tolerance_config.enable_dp_scale_up
+            self.kv_cache_store_config = (
+                config.kv_cache_store_config if config.fault_tolerance_config.enable_kv_migration else None
+            )
+            self.backend = get_backend(self.engine_type)
+            self._virtual_specs = {}
 
     def pull(
         self,
@@ -276,9 +310,9 @@ class NativeEngineService:
                     business_port=int(endpoint.business_port),
                     config_path=self.config_path,
                     master_dp_ip=master_dp_ip,
-                    kv_port=self.kv_port if self.single_container_flag else None,
-                    lookup_rpc_port=self.lookup_rpc_port if self.single_container_flag else None,
-                    dp_rpc_port=self.dp_rpc_port if self.single_container_flag else None,
+                    kv_port=self.kv_port,
+                    lookup_rpc_port=self.lookup_rpc_port,
+                    dp_rpc_port=self.dp_rpc_port,
                     d2d_peer_ips=peer_ips,
                     environment=env,
                     headless=endpoint.headless,

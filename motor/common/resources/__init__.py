@@ -26,6 +26,9 @@ __all__ = [
     "TerminateInstanceMsg",
     "InsEventMsg",
     "EventType",
+    "SwitchRoleMsg",
+    "DrainEnginesMsg",
+    "PDSwitchMsg",
     # From instance
     "Instance",
     "PDRole",
@@ -58,6 +61,9 @@ from .http_msg_spec import (
     TerminateInstanceMsg,
     InsEventMsg,
     EventType,
+    SwitchRoleMsg,
+    DrainEnginesMsg,
+    PDSwitchMsg,
 )
 
 # Import from instance

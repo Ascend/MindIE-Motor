@@ -671,3 +671,25 @@ def test_pull_a5_docker_fails_before_launch_when_role_exceeds_mounted_cards(monk
         service.pull(PDRole.ROLE_U, [_make_endpoint(0)], instance_id=1, master_dp_ip="127.0.0.1")
 
     service.supervisor.start.assert_not_called()
+
+
+def test_reconfigure_updates_ports_and_forwards_in_non_single_container_pull():
+    from motor.config.node_manager import NodeManagerConfig
+
+    service = _native_engine_service(engine_type="vllm")
+    service.single_container_flag = False
+    new_cfg = NodeManagerConfig()
+    new_cfg.basic_config.engine_type = "vllm"
+    new_cfg.basic_config.device_num = 2
+    new_cfg.basic_config.parallel_config.local_world_size = 2
+
+    with patch.object(service_module, "get_backend", return_value=service.backend):
+        service.reconfigure(new_cfg, kv_port=20001, dp_rpc_port=9001)
+
+    service.backend.prepare.return_value = _make_launch_spec(_fake_deploy_config(enable_virtual_inference=False))
+    service.supervisor.start.return_value = True
+    service.pull(PDRole.ROLE_D, [_make_endpoint(0)], instance_id=2, master_dp_ip="127.0.0.1")
+
+    ctx = service.backend.prepare.call_args.args[0]
+    assert ctx.kv_port == 20001
+    assert ctx.dp_rpc_port == 9001

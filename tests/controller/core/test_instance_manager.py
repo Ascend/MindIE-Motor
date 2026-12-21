@@ -1706,3 +1706,23 @@ def test_forced_separation_of_already_inactive_recovery_still_notifies_del():
     assert not instance.recovery_paused
     notify.assert_called_once()
     assert notify.call_args.args[1] == ObserverEvent.INSTANCE_SEPARATED
+
+
+def test_pause_instance_and_remove_instance_notify_observers():
+    manager = create_instance_manager_with_config()
+    instance = create_test_instance(995, "pd-switch-target", ["10.0.0.1"])
+    instance.status = InsStatus.ACTIVE
+    manager.add_instance(instance)
+
+    with patch.object(manager, "notify") as notify:
+        assert manager.pause_instance(instance.id) is True
+        assert instance.status == InsStatus.PAUSED
+        assert notify.call_args.args[1] == ObserverEvent.INSTANCE_PAUSED
+
+        assert manager.remove_instance(instance.id) is True
+        assert instance.status == InsStatus.DELETED
+        assert manager.get_instance(instance.id) is None
+        assert notify.call_args.args[1] == ObserverEvent.INSTANCE_REMOVED
+
+    assert manager.pause_instance(99999) is False
+    assert manager.remove_instance(99999) is False

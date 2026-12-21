@@ -81,6 +81,20 @@ class RegisterManager(ThreadSafeSingleton):
             self._config = config
         logger.info("RegisterManager configuration updated.")
 
+    def apply_role_switch_config(self, config: NodeManagerConfig, target_role: str) -> None:
+        """Reset per-instance launch state and bind reloaded role configuration."""
+        with self.config_lock:
+            self._config = config
+            self._enable_kv_migration = config.fault_tolerance_config.enable_kv_migration
+            self.instance_id = 0
+            self.endpoints = []
+            self.d2d_peer_ips = None
+            self.node_rank = 0
+            self.master_dp_ip = ""
+            self.role = target_role
+            self.extra_env = {}
+        logger.info("RegisterManager configuration reset for role switch to %s", target_role)
+
     def get_snapshot_metadata_path(self) -> str:
         # if snapshot_metadata_path is set, return it, otherwise using configmap mounted snapshot_metadata.json and return default MOTOR_SNAPSHOT_METADATA_PATH
         if self._config.snapshot_config.snapshot_metadata_path != "":

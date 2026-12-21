@@ -18,8 +18,8 @@ from typing import Any
 from functools import wraps
 
 import uvicorn
-from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import PlainTextResponse
+from fastapi import FastAPI, Request, HTTPException, status
+from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.types import ASGIApp
 
 from motor.common.resources import (
@@ -31,6 +31,7 @@ from motor.common.resources import (
     ReadOnlyInstance,
     ReregisterMsg,
     TerminateInstanceMsg,
+    PDSwitchMsg,
 )
 from motor.common.standby.standby_manager import StandbyManager, StandbyRole
 from motor.common.http.cert_util import CertUtil
@@ -50,6 +51,11 @@ from motor.config.controller import ControllerConfig
 from motor.controller.observability.observability import Observability
 from motor.controller.core.instance_assembler import AdoptRejected, InstanceAssembler
 from motor.controller.core.instance_manager import InstanceManager
+from motor.controller.core.pd_switch_manager import (
+    PDSwitchBadRequestError,
+    PDSwitchConflictError,
+    PDSwitchManager,
+)
 from motor.controller.fault_tolerance.engine_recovery.serving import ServingOverlay
 from motor.controller.fault_tolerance.fault_manager import FaultManager
 from motor.controller.fault_tolerance.engine_recovery.runtime import FtPhase, FtRuntime, get_ft_runtime_store
@@ -288,6 +294,7 @@ class ControllerAPI:
             "/controller/reregister": logging.INFO,
             "/controller/adopt_instance": logging.INFO,
             "/controller/terminate_instance": logging.INFO,
+            "/controller/pd_switch": logging.INFO,
             "/controller/report_software_fault": logging.ERROR,
             "/controller/fault_tolerance/recover": logging.INFO,
             "/observability/add_alarm": logging.INFO,
@@ -338,6 +345,11 @@ class ControllerAPI:
         app.add_api_route(
             "/controller/fault_tolerance/recover",
             self._recover_dp_scale_down,
+            methods=post_methods,
+        )
+        app.add_api_route(
+            "/controller/pd_switch",
+            self._pd_switch,
             methods=post_methods,
         )
 
@@ -458,6 +470,48 @@ class ControllerAPI:
         else:
             message = "scale-up accepted via /scale_elastic_ep after empty-shell recycle"
         return format_success_response(data={"instances": results}, message=message)
+
+    async def _pd_switch(self, request: Request):
+        """Synchronously switch PD roles in place for Docker-only multi-container deployments."""
+        if self.enable_master_standby and StandbyManager.is_initialized() and not StandbyManager().is_master():
+            raise_http_exception(
+                "This controller is not master",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("Body must be a JSON object")
+            switch_msg = PDSwitchMsg(**body)
+        except Exception as e:
+            logger.error("Failed to parse PDSwitchMsg: %s", e)
+            return raise_bad_request(f"Invalid PDSwitchMsg format: {e}")
+
+        try:
+            result = await asyncio.to_thread(PDSwitchManager().switch_pd_instances, switch_msg)
+        except PDSwitchBadRequestError as e:
+            logger.warning("Rejected PD switch request: %s", e)
+            return raise_bad_request(str(e))
+        except PDSwitchConflictError as e:
+            logger.warning("Conflicting PD switch request: %s", e)
+            return raise_http_exception(str(e), status_code=status.HTTP_409_CONFLICT)
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error("Unexpected error during PD switch: %s", e)
+            return raise_internal_error(f"Internal server error: {str(e)}")
+
+        if result.get("status") != "succeeded":
+            return JSONResponse(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                content={
+                    "code": status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    "message": result.get("message", "PD switch failed"),
+                    "data": result,
+                },
+            )
+        return format_success_response(data=result, message=result.get("message", "Success"))
 
     async def _heartbeat(self, request: Request):
         body = await request.json()

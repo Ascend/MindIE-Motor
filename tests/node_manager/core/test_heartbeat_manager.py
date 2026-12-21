@@ -970,3 +970,54 @@ class TestHeartBeatManager:
 
         mock_daemon.assert_not_called()
         assert heart_beat_manager._endpoints == []
+
+    @patch('motor.node_manager.core.heartbeat_manager.ControllerApiClient.report_heartbeat')
+    @patch('motor.node_manager.core.daemon.Daemon')
+    def test_freeze_heartbeat_skips_probe_and_report_until_unfrozen(
+        self, mock_daemon, mock_report_hb, heart_beat_manager
+    ):
+        endpoint = Endpoint(id=0, ip="192.168.1.1", business_port="8080", status=EndpointStatus.NORMAL)
+        with heart_beat_manager._endpoint_lock:
+            heart_beat_manager._endpoints = [endpoint]
+
+        heart_beat_manager.freeze_heartbeat()
+        assert heart_beat_manager.is_heartbeat_frozen() is True
+        heart_beat_manager._refresh_native_engine_status()
+        mock_daemon.assert_not_called()
+
+        def _stop_after_one_tick(_timeout):
+            heart_beat_manager.stop_event.set()
+            return True
+
+        with patch.object(heart_beat_manager.stop_event, "wait", side_effect=_stop_after_one_tick):
+            heart_beat_manager._report_heartbeat_loop()
+        mock_report_hb.assert_not_called()
+
+        new_cfg = NodeManagerConfig()
+        new_cfg.basic_config.heartbeat_interval_seconds = 5
+        heart_beat_manager.apply_role_switch_config(new_cfg, "decode")
+        assert heart_beat_manager._role == "decode"
+        assert heart_beat_manager._endpoints == []
+        assert heart_beat_manager.heartbeat_interval_seconds == 5
+
+        heart_beat_manager.unfreeze_heartbeat()
+        assert heart_beat_manager.is_heartbeat_frozen() is False
+
+    @patch('motor.node_manager.core.heartbeat_manager.time.sleep')
+    @patch('motor.node_manager.core.heartbeat_manager.ControllerApiClient.report_heartbeat')
+    def test_heartbeat_503_does_not_reregister_when_paused(self, mock_report_hb, mock_sleep, heart_beat_manager):
+        mock_report_hb.side_effect = RuntimeError("HTTP 503 Service Unavailable")
+        mock_sleep.side_effect = lambda _s: heart_beat_manager.stop_event.set()
+        heart_beat_manager._job_name = "p-0"
+        heart_beat_manager._instance_id = 1
+        heart_beat_manager.stop_event.clear()
+        with heart_beat_manager._endpoint_lock:
+            heart_beat_manager._endpoints = [
+                Endpoint(id=0, ip="192.168.1.1", business_port="8080", status=EndpointStatus.PAUSED)
+            ]
+
+        with patch.object(heart_beat_manager, "_reregister") as mock_reregister:
+            heart_beat_manager._report_heartbeat_loop()
+
+        mock_report_hb.assert_called_once()
+        mock_reregister.assert_not_called()

@@ -15,7 +15,7 @@ import requests
 
 from motor.common.http.http_client import SafeHTTPSClient
 from motor.common.logger import get_logger
-from motor.common.resources import NodeManagerInfo, StartCmdMsg
+from motor.common.resources import NodeManagerInfo, PDRole, StartCmdMsg
 from motor.common.utils.net import format_address
 from motor.config.controller import ControllerConfig
 
@@ -82,6 +82,37 @@ class NodeManagerApiClient:
                 client.close()
 
         return is_succeed
+
+    @classmethod
+    def pause(cls, node_mgr: NodeManagerInfo, timeout: float = 10.0) -> dict[str, Any]:
+        """POST ``/node-manager/pause`` to mark endpoints PAUSED."""
+        with SafeHTTPSClient(**cls._generate_client_args(node_mgr), timeout=timeout) as client:
+            return client.post("/node-manager/pause", data={})
+
+    @classmethod
+    def drain(cls, node_mgr: NodeManagerInfo, timeout_sec: float) -> dict[str, Any]:
+        """POST ``/node-manager/drain`` to wait for active requests to finish."""
+        http_timeout = max(10.0, timeout_sec + 10.0)
+        with SafeHTTPSClient(**cls._generate_client_args(node_mgr), timeout=http_timeout) as client:
+            return client.post("/node-manager/drain", data={"timeout_sec": timeout_sec})
+
+    @classmethod
+    def switch_role(
+        cls,
+        node_mgr: NodeManagerInfo,
+        target_role: PDRole,
+        target_job_name: str | None = None,
+        target_dp_rpc_port: int | None = None,
+        timeout: float = 60.0,
+    ) -> dict[str, Any]:
+        """POST ``/node-manager/switch-role`` to switch role and trigger native re-registration."""
+        payload: dict[str, Any] = {"target_role": target_role.value}
+        if target_job_name is not None:
+            payload["target_job_name"] = target_job_name
+        if target_dp_rpc_port is not None:
+            payload["target_dp_rpc_port"] = target_dp_rpc_port
+        with SafeHTTPSClient(**cls._generate_client_args(node_mgr), timeout=timeout) as client:
+            return client.post("/node-manager/switch-role", data=payload)
 
     @staticmethod
     def stop(node_mgr: NodeManagerInfo) -> bool:

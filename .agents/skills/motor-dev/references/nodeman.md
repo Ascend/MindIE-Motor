@@ -33,6 +33,8 @@ NodeManager (Application)
 │                                   its errors to 400/409/500;
 │                                   abort   = resume heartbeat arbitration)
 │     POST /node-manager/pause   — pause endpoints (upgrade flow)
+│     POST /node-manager/drain   — poll local engine /metrics until waiting+running == 0 or timeout
+│     POST /node-manager/switch-role — freeze heartbeat, stop engines, switch ROLE/env & config in place with reused ports, re-register with Controller
 │     POST /node-manager/resume  — resume endpoints
 │     GET  /node-manager/status  — strict readiness (relaxed=true permits model loading)
 │     GET  /readiness            — k8s readiness probe
@@ -500,8 +502,8 @@ barriers heartbeat until the container checkpoint is done. During container snap
 |------|------|
 | `motor/node_manager/main.py` | Thin process entrypoint: config, port allocation and `NodeManager.run()` |
 | `motor/node_manager/node_manager.py` | Application lifecycle, module initialization, shutdown |
-| `motor/node_manager/api_server/node_manager_api.py` | FastAPI start/stop/pause/resume/status/readiness APIs |
-| `motor/node_manager/core/daemon.py` | Service discovery, preparable-service ordering and process monitor |
+| `motor/node_manager/api_server/node_manager_api.py` | FastAPI start/stop/drain/switch-role/pause/resume/status/readiness APIs |
+| `motor/node_manager/core/daemon.py` | Service discovery, preparable-service ordering, process monitor, `drain_engines` and `switch_role` |
 | `motor/node_manager/core/services/native_engine/service.py` | LaunchContext creation, device pinning, native launch and recovery request |
 | `motor/node_manager/core/services/native_engine/startup_acceleration.py` | Feature-gated vLLM StartPlan/graph-reuse environment, engine overrides and cache preflight |
 | `motor/node_manager/core/services/native_engine/backends/base.py` | Shared launch-spec construction, final engine path validation and default log CLI hook |

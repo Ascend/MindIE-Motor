@@ -95,6 +95,7 @@ nav:
       - 概述: design/README.md
       - Agent Hint 会话亲和与调度: design/agent_hint.md
       - PD 分离: design/pd_disaggregation.md
+      - 原地 PD 角色切换: design/pd_role_switch.md
       - 可靠性:
           - 能力总览: design/fault_tolerance/overview.md
           - ScaleP2D 故障恢复: design/fault_tolerance/scale_p2d.md

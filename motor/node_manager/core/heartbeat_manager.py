@@ -66,6 +66,7 @@ class HeartbeatManager(ThreadSafeSingleton):
         self._is_started_after_restore = False
         self._started_after_restore_lock = threading.Lock()
         self._endpoints_generation = 0
+        self._heartbeat_frozen = threading.Event()
 
         self._initialized = True
         logger.info("HeartBeatManager module start.")
@@ -98,6 +99,35 @@ class HeartbeatManager(ThreadSafeSingleton):
             # Update config fields
             self.heartbeat_interval_seconds = config.basic_config.heartbeat_interval_seconds
             logger.info("HeartbeatManager configuration updated")
+
+    def freeze_heartbeat(self) -> None:
+        """Pause engine status probing and heartbeat reporting during role switch."""
+        self._heartbeat_frozen.set()
+        logger.info("Heartbeat reporting frozen")
+
+    def unfreeze_heartbeat(self) -> None:
+        """Resume engine status probing and heartbeat reporting."""
+        self._heartbeat_frozen.clear()
+        logger.info("Heartbeat reporting unfrozen")
+
+    def is_heartbeat_frozen(self) -> bool:
+        """Return True while heartbeat probing and reporting are frozen."""
+        return self._heartbeat_frozen.is_set()
+
+    def apply_role_switch_config(self, config: NodeManagerConfig, target_role: str) -> None:
+        """Apply reloaded config and clear old endpoints for the new role."""
+        with self.config_lock:
+            self._config = config
+            self.heartbeat_interval_seconds = config.basic_config.heartbeat_interval_seconds
+        with self._endpoint_lock:
+            self._job_name = config.basic_config.job_name
+            self._role = target_role
+            self._instance_id = -1
+            self._endpoints.clear()
+            self._retired_endpoint_ids.clear()
+            self._endpoints_generation += 1
+            self._is_within_grace_period = True
+        logger.info("HeartbeatManager configuration updated for role switch to %s", target_role)
 
     def update_endpoint(self, node_manager_info: StartCmdMsg) -> None:
         with self._endpoint_lock:
@@ -327,6 +357,8 @@ class HeartbeatManager(ThreadSafeSingleton):
             self.stop_event.wait(1)
 
     def _refresh_native_engine_status(self) -> None:
+        if self._heartbeat_frozen.is_set():
+            return
         with self._endpoint_lock:
             endpoints_snapshot = list(self._endpoints)
             generation_at_start = self._endpoints_generation
@@ -427,7 +459,13 @@ class HeartbeatManager(ThreadSafeSingleton):
 
     def _report_heartbeat_loop(self) -> None:
         while not self.stop_event.is_set():
+            if self._heartbeat_frozen.is_set():
+                with self.config_lock:
+                    sleep_interval = min(float(self.heartbeat_interval_seconds), 0.5)
+                self.stop_event.wait(sleep_interval)
+                continue
             is_normal = True
+            is_all_paused = False
             sent_after_restore_start = False
             try:
                 # A stale heartbeat with stale ins_id will block next instance snapshot restore
@@ -439,6 +477,9 @@ class HeartbeatManager(ThreadSafeSingleton):
                 with self._endpoint_lock:
                     active_endpoints = [item for item in self._endpoints if item.id not in self._retired_endpoint_ids]
                     is_normal = all(item.status == EndpointStatus.NORMAL for item in active_endpoints)
+                    is_all_paused = bool(active_endpoints) and all(
+                        item.status == EndpointStatus.PAUSED for item in active_endpoints
+                    )
 
                     endpoint_status_list = {item.id: item.status for item in active_endpoints}
 
@@ -480,6 +521,8 @@ class HeartbeatManager(ThreadSafeSingleton):
                 elif "503" in str(e):
                     if is_restored_from_host_side_snapshot() and not sent_after_restore_start:
                         logger.info("[snapshot] Ignoring heartbeat 503 sent before restore start completed")
+                    elif self._heartbeat_frozen.is_set() or is_all_paused:
+                        logger.info("Ignoring heartbeat 503 while endpoints are paused or heartbeat is frozen")
                     else:
                         logger.warning("Received 503, maybe controller has been restarted, reregistering...")
                         self._reregister()

@@ -8,17 +8,23 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
+import json
+import os
+import re
 import threading
 import time
 from contextlib import ExitStack, contextmanager
 from typing import Any
+from urllib.parse import urlsplit
 
 from motor.common.http.engine_ft_client import apply_engine_ft_instruction, query_engine_ft_status
+from motor.common.http.http_client import SafeHTTPSClient
 from motor.common.resources.instance import PDRole
 from motor.common.resources.endpoint import Endpoint
 from motor.node_manager.core.services.native_engine.models import RuntimeState
 from motor.common.utils.singleton import ThreadSafeSingleton
 from motor.common.logger import get_logger
+from motor.config.endpoint import DeployConfig
 from motor.config.node_manager import NodeManagerConfig
 from motor.node_manager.api_client.controller_api_client import ControllerApiClient
 from motor.node_manager.core.engine_ft_manager import EngineFtManager
@@ -54,6 +60,55 @@ class EngineRestartParamError(RuntimeError):
     start command) and "instance id mismatch" (the NodeManager now serves a
     different instance) — the route maps this to 400.
     """
+
+
+class RoleSwitchInProgressError(RuntimeError):
+    """Raised when a role switch conflicts with an active role switch or engine restart."""
+
+
+class RoleSwitchInvalidStateError(ValueError):
+    """Raised when the NodeManager environment/arguments cannot perform in-place role switch."""
+
+
+_DRAIN_POLL_INTERVAL_SEC = 1.0
+_ENGINE_DRAIN_METRIC_NAMES = {
+    "vllm": ("vllm:num_requests_waiting", "vllm:num_requests_running"),
+    "sglang": ("sglang:num_waiting_reqs", "sglang:num_running_reqs"),
+}
+_ROLE_ENV_KEY_MAP = {
+    "prefill": "motor_engine_prefill_env",
+    "decode": "motor_engine_decode_env",
+}
+_METRICS_VALUE_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*$")
+
+
+def _parse_prometheus_drain_metrics(text: str, engine_type: str) -> tuple[int, int] | None:
+    """Parse Prometheus /metrics text into (waiting, running) request counts."""
+    metric_names = _ENGINE_DRAIN_METRIC_NAMES.get(engine_type.strip().lower())
+    if metric_names is None:
+        return None
+    waiting_name, running_name = metric_names
+    waiting = 0
+    running = 0
+    found_waiting = False
+    found_running = False
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        match = _METRICS_VALUE_RE.search(line)
+        if not match:
+            continue
+        val = int(float(match.group(1)))
+        metric_name = line.split("{", 1)[0].split(None, 1)[0]
+        if metric_name == waiting_name:
+            waiting += val
+            found_waiting = True
+        elif metric_name == running_name:
+            running += val
+            found_running = True
+    if not found_waiting or not found_running:
+        return None
+    return waiting, running
 
 
 class Daemon(ThreadSafeSingleton):
@@ -580,7 +635,235 @@ class Daemon(ThreadSafeSingleton):
                 logger.exception("Failed to wait for engines ready")
         self._engine_ready.set()
         if ready and not self._monitor_stop.is_set():
+            with self._arbitration_lock:
+                self._arbitration_freeze_until = 0.0
+                self.abnormal_rounds.clear()
+                self._reported_abnormal_endpoint_ids.clear()
+            self._engine_ft_manager.resume()
             self._engine_ft_manager.start(endpoints_info, instance_id=instance_id)
+
+    def drain_engines(self, timeout_sec: float) -> dict[str, Any]:
+        """Poll local non-headless engine /metrics until active requests drain or timeout expires."""
+        if timeout_sec <= 0:
+            return {"drained": True, "remaining_requests": None}
+
+        engine = self._services.get(SERVICE_ENGINE)
+        if engine is None:
+            return {"drained": True, "remaining_requests": 0}
+
+        endpoints = self._active_ft_endpoints()
+        targets: list[tuple[str, Any]] = []
+        for endpoint in endpoints:
+            target = engine.metrics_target(endpoint)  # type: ignore[attr-defined]
+            if not target:
+                continue
+            probe = engine.supervisor.probe_spec(endpoint.id)  # type: ignore[attr-defined]
+            tls_config = probe.tls_config if probe is not None else None
+            targets.append((target, tls_config))
+
+        if not targets:
+            return {"drained": True, "remaining_requests": 0}
+
+        with self.config_lock:
+            engine_type = str(self._config.basic_config.engine_type or "vllm").strip().lower()
+        if engine_type not in _ENGINE_DRAIN_METRIC_NAMES:
+            logger.warning("Drain skipped for unsupported engine_type=%s", engine_type)
+            return {"drained": False, "remaining_requests": None}
+
+        deadline = time.monotonic() + timeout_sec
+        last_total: int | None = None
+        while True:
+            total_active = 0
+            all_available = True
+            for target_url, tls_config in targets:
+                counts = self._query_engine_active_requests(target_url, tls_config, engine_type)
+                if counts is None:
+                    all_available = False
+                    break
+                total_active += counts[0] + counts[1]
+
+            if all_available:
+                last_total = total_active
+                if total_active == 0:
+                    logger.info("All local engine requests drained")
+                    return {"drained": True, "remaining_requests": 0}
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning("Engine drain timed out after %.1fs (remaining_requests=%s)", timeout_sec, last_total)
+                return {"drained": last_total == 0, "remaining_requests": last_total}
+            time.sleep(min(_DRAIN_POLL_INTERVAL_SEC, remaining))
+
+    @staticmethod
+    def _query_engine_active_requests(target_url: str, tls_config: Any, engine_type: str) -> tuple[int, int] | None:
+        parsed = urlsplit(target_url)
+        if not parsed.scheme or not parsed.netloc:
+            return None
+        path = parsed.path or "/metrics"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        try:
+            with SafeHTTPSClient(
+                address=parsed.netloc,
+                protocol=f"{parsed.scheme}://",
+                tls_config=tls_config,
+                timeout=3.0,
+            ) as client:
+                resp = client.do_get(path)
+            if resp is None or resp.status_code != 200:
+                return None
+            return _parse_prometheus_drain_metrics(resp.text, engine_type)
+        except Exception as err:  # noqa: BLE001
+            logger.debug("Failed to poll engine metrics at %s: %s", target_url, err)
+            return None
+
+    @staticmethod
+    def _resolve_role_ports(config: NodeManagerConfig, engine: Any, role: str) -> tuple[int | None, int | None]:
+        kv_port = getattr(engine, "kv_port", None)
+        dp_rpc_port = getattr(engine, "dp_rpc_port", None)
+        if kv_port is not None and dp_rpc_port is not None:
+            return kv_port, dp_rpc_port
+        if not config.config_path or not os.path.exists(config.config_path) or role not in ("prefill", "decode"):
+            return kv_port, dp_rpc_port
+
+        try:
+            deploy_cfg = DeployConfig.load(config.config_path, role=role)
+        except Exception as err:  # noqa: BLE001
+            logger.warning("Failed to inspect current role ports from %s: %s", config.config_path, err)
+            return kv_port, dp_rpc_port
+
+        if kv_port is None:
+            kv_cfg = deploy_cfg.engine_config.get("kv_transfer_config", {})
+            if isinstance(kv_cfg, dict):
+                raw_kv_port = None
+                if kv_cfg.get("kv_connector") == "MultiConnector":
+                    connectors = (kv_cfg.get("kv_connector_extra_config") or {}).get("connectors")
+                    if isinstance(connectors, list) and connectors and isinstance(connectors[0], dict):
+                        raw_kv_port = connectors[0].get("kv_port")
+                else:
+                    raw_kv_port = kv_cfg.get("kv_port")
+                if raw_kv_port is not None:
+                    kv_port = int(raw_kv_port)
+
+        if dp_rpc_port is None:
+            parallel_cfg = (
+                deploy_cfg.model_config.prefill_parallel_config
+                if role == "prefill"
+                else deploy_cfg.model_config.decode_parallel_config
+            )
+            dp_rpc_port = getattr(parallel_cfg, "dp_rpc_port", None)
+
+        return kv_port, dp_rpc_port
+
+    @staticmethod
+    def _swap_role_env_in_memory(old_role: str, target_role: str, config_path: str | None) -> None:
+        configmap_dir = os.getenv("CONFIGMAP_PATH") or (os.path.dirname(config_path) if config_path else None)
+        env_path = os.path.join(configmap_dir, "env.json") if configmap_dir else None
+        if env_path and os.path.exists(env_path):
+            try:
+                with open(env_path, "r", encoding="utf-8") as f:
+                    env_data = json.load(f)
+                if isinstance(env_data, dict):
+                    old_key = _ROLE_ENV_KEY_MAP.get(old_role)
+                    if old_key and isinstance(env_data.get(old_key), dict):
+                        for key in env_data[old_key]:
+                            os.environ.pop(str(key), None)
+                    new_key = _ROLE_ENV_KEY_MAP.get(target_role)
+                    if new_key and isinstance(env_data.get(new_key), dict):
+                        for key, val in env_data[new_key].items():
+                            os.environ[str(key)] = str(val)
+            except Exception as err:  # noqa: BLE001
+                logger.warning("Failed to read env.json at %s during role switch: %s", env_path, err)
+        os.environ["ROLE"] = target_role
+
+    def switch_role(
+        self,
+        target_role: PDRole,
+        target_job_name: str | None = None,
+        target_dp_rpc_port: int | None = None,
+    ) -> dict[str, Any]:
+        """Stop old engines, freeze heartbeats, reload config with reused ports, and re-register."""
+        if target_role not in (PDRole.ROLE_P, PDRole.ROLE_D):
+            raise RoleSwitchInvalidStateError(f"unsupported target role for switch: {target_role.value}")
+
+        with self.config_lock:
+            current_config = self._config
+        if self.is_engine_restart_in_progress():
+            raise RoleSwitchInProgressError("engine restart is in progress")
+
+        HeartbeatManager().freeze_heartbeat()
+        self._engine_ft_manager.pause()
+
+        engine = self._services.get(SERVICE_ENGINE)
+        old_role = current_config.basic_config.role.value
+        old_pod_ip = current_config.api_config.pod_ip
+        old_nm_port = current_config.api_config.node_manager_port
+        old_base_port = current_config.endpoint_config.base_port
+        old_kv_port, old_dp_rpc_port = self._resolve_role_ports(current_config, engine, old_role)
+        effective_dp_rpc_port = target_dp_rpc_port if target_dp_rpc_port is not None else old_dp_rpc_port
+
+        if engine is not None:
+            engine.stop()  # type: ignore[attr-defined]
+
+        self._reported_dead_pids.clear()
+        with self._arbitration_lock:
+            self._seen_normal_endpoint_ids.clear()
+            self._reported_abnormal_endpoint_ids.clear()
+            self.abnormal_rounds.clear()
+            self._arbitration_freeze_until = 0.0
+        with self._retired_endpoint_lock:
+            self._retired_endpoint_ids.clear()
+        with self._engine_ft_transaction_lock:
+            self._engine_ft_transaction_id = None
+        self._endpoints_info = []
+        self._instance_id = None
+        self._engine_ready.clear()
+
+        self._swap_role_env_in_memory(old_role, target_role.value, current_config.config_path)
+        if target_job_name:
+            os.environ["JOB_NAME"] = target_job_name
+        new_config = NodeManagerConfig.from_dict(current_config.user_config, config_path=current_config.config_path)
+
+        new_config.basic_config.role = target_role
+        if target_job_name:
+            new_config.basic_config.job_name = target_job_name
+        new_config.api_config.pod_ip = old_pod_ip
+        new_config.api_config.node_manager_port = old_nm_port
+        new_config.endpoint_config.base_port = old_base_port
+        new_config.endpoint_config.service_ports = [
+            str(old_base_port + i * 2) for i in range(new_config.endpoint_config.endpoint_num)
+        ]
+
+        with self.config_lock:
+            self._config = new_config
+        if engine is not None:
+            engine.reconfigure(new_config, kv_port=old_kv_port, dp_rpc_port=effective_dp_rpc_port)  # type: ignore[attr-defined]
+        self._engine_ft_manager.reset_for_role_switch(new_config)
+
+        register_manager = self._get_register_manager()
+        register_manager.apply_role_switch_config(new_config, target_role.value)
+        HeartbeatManager().apply_role_switch_config(new_config, target_role.value)
+        ControllerApiClient.nodemanager_config = new_config
+
+        if not register_manager.post_register_msg():
+            raise RuntimeError("failed to register switched role with Controller")
+
+        logger.info(
+            "Switched NodeManager role %s -> %s and registered with Controller "
+            "(nm_port=%s, base_port=%s, kv_port=%s, dp_rpc_port=%s)",
+            old_role,
+            target_role.value,
+            old_nm_port,
+            old_base_port,
+            old_kv_port,
+            effective_dp_rpc_port,
+        )
+        return {
+            "status": "ok",
+            "role": target_role.value,
+            "job_name": new_config.basic_config.job_name,
+            "dp_rpc_port": effective_dp_rpc_port,
+        }
 
     def is_engine_restart_in_progress(self) -> bool:
         with self._engine_restart_lock:

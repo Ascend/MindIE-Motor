@@ -489,6 +489,90 @@ curl -X POST "http://{IP}:{Port}/controller/fault_tolerance/recover"
 | 404 | 无可恢复实例。没有处于缩容后状态的实例时返回 `no recoverable instance (need scaled-down state)`；找不到故障实例时返回 `no faulted instance to recover`。 |
 | 409 | 已有恢复进行中，返回 `recovery already in progress`。 |
 
+## 原地 PD 角色切换接口
+
+**接口功能**
+
+在 Docker-only 多容器部署模式下，保持**总 Pod 数不变**（允许 P/D 单实例 Pod 数不等，满足 `ΔP × single_p_instance_pod_num + ΔD × single_d_instance_pod_num = 0`）、不重启 `NodeManager`、不重建或启停容器的前提下，将部分富余角色的实例原地切换为另一角色（例如 `2P2D` 调整为 `1P3D`）。接口同步执行至停旧引擎、重载角色并触发原生注册后返回各实例结果；后续实例组装、启动与就绪由原生注册链路异步完成（可通过 `GET /instances` 观察）。原理说明参见[原地 PD 角色切换设计文档](../../design/pd_role_switch.md)。
+
+使用前提约束：
+
+- 面向 Docker-only 多容器部署：入口校验 `deploy_mode` 不为 `single_container`、`motor_deploy_config.container_restart_managed` 不为 `true`；不依据 Kubernetes 环境变量拦截。
+- `user_config.json` 中同时配置 `motor_engine_prefill_config` 与 `motor_engine_decode_config`。
+- 单 Pod NPU 数一致且大于 0（`p_pod_npu_num == d_pod_npu_num`）；允许 `single_p_instance_pod_num != single_d_instance_pod_num`，但必须满足总 Pod 数守恒，且目标 P/D 实例数均 $\ge 1$。
+- 配比以当前 **`ACTIVE`** 的 P/D 实例为基数：非 `ACTIVE` 实例（`INITIAL`/`INACTIVE`/`PAUSED`）不参与统计、也不会被本接口触碰；这些实例恢复为 `ACTIVE` 后集群实际配比可能偏离本次请求值，需要重新下发。
+- 目标 `NodeManager` 不可达时，对应实例执行失败并在 `data.instances[]` 返回具体错误。
+
+**接口格式**
+
+请求类型：**POST**
+> URL：`http(s)://{IP}:{Port}/controller/pd_switch`
+
+IP 为 Controller 服务地址，端口为 [user_config.json配置文件全量参数说明](../configuration/config_reference.md#motor_controller_config) 中 `controller_api_port`，默认 `1026`。启用 `mgmt_tls_config.enable_tls=true` 时需使用 `https`。
+
+**请求参数**
+
+| 参数名 | 类型 | 必填 | 默认值 | 说明 |
+|---|---|---|---|---|
+| p_instances_num | integer | 是 | - | 目标 Prefill 实例数量，须 $\ge 1$。 |
+| d_instances_num | integer | 是 | - | 目标 Decode 实例数量，须 $\ge 1$，且需与 `p_instances_num` 一起满足总 Pod 数守恒。 |
+| drain_timeout_sec | float | 否 | `15.0` | 停止旧引擎进程前等待在途请求排空的最大超时时间（秒），范围 `[0.0, 300.0]`；传 `0` 跳过排空直接停旧进程。 |
+
+**使用样例**
+
+```bash
+curl -X POST "http://{IP}:{Port}/controller/pd_switch" \
+  -H "Content-Type: application/json" \
+  -d '{"p_instances_num": 1, "d_instances_num": 3, "drain_timeout_sec": 15.0}'
+```
+
+**响应示例**
+
+```json
+{
+  "code": 200,
+  "message": "PD switch succeeded: 1/1 instance(s) switched",
+  "data": {
+    "status": "succeeded",
+    "message": "PD switch succeeded: 1/1 instance(s) switched",
+    "instances": [
+      {
+        "job_name": "decode-sw-a1b2c3d4",
+        "old_instance_ids": [2],
+        "from_role": "prefill",
+        "to_role": "decode",
+        "success": true,
+        "error": null
+      }
+    ]
+  }
+}
+```
+
+**输出说明**
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| code | int | 业务状态码，`200` 表示全部切换目标成功，部分或全部失败返回 `500`。 |
+| message | string | 总体执行摘要信息。 |
+| data.status | string | 切换总结果：`succeeded` / `partial_failed` / `failed`。 |
+| data.instances | array | 本次切换产生的新实例明细列表；若当前集群已满足目标配比则返回空列表 `[]`。 |
+| data.instances[].job_name | string | 切换后重新分配的实例作业名，格式 `<role>-sw-<8 位随机十六进制>`；旧名不再保留。无法凑成完整实例的多余 Pod 以空串返回。 |
+| data.instances[].old_instance_ids | array | 该条目消费的旧实例 ID 列表；对称场景长度为 1，多合场景可能包含多个旧实例。 |
+| data.instances[].from_role | string | 原角色（`prefill` / `decode`）。 |
+| data.instances[].to_role | string | 目标角色（`prefill` / `decode`）。 |
+| data.instances[].success | bool | 该实例是否成功停旧引擎、重载角色并触发重新注册。 |
+| data.instances[].error | string \| null | 失败时的具体错误原因；成功时为 `null`。 |
+
+**常见错误**
+
+| HTTP 状态码 | 说明 |
+|---|---|
+| 400 | 请求参数格式或取值非法（如目标数为 0），或违背非 `single_container`、`container_restart_managed` 不为 `true`、双角色配置完整、单 Pod NPU 数一致或总 Pod 数守恒约束。 |
+| 409 | 已有 PD 切换正在执行（`PD switch is already in progress`），或目标实例无已注册 `NodeManager`。 |
+| 500 | 切换执行阶段部分或全部实例失败（不做自动回滚），响应体 `data.status` 为 `partial_failed` 或 `failed`，`data.instances[]` 返回各实例具体 `error`。 |
+| 503 | 开启 Controller 主备模式且当前节点处于 standby 状态（`This controller is not master`）。 |
+
 ## 根路径服务信息接口
 
 **接口功能**

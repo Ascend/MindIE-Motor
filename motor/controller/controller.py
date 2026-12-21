@@ -19,7 +19,7 @@ from motor.common.standby.standby_manager import (
 from motor.config.controller import ControllerConfig
 from motor.controller.api_client.coordinator_api_client import CoordinatorApiClient
 from motor.controller.api_server import ControllerAPI
-from motor.controller.core import EventPusher, InstanceAssembler, InstanceManager
+from motor.controller.core import EventPusher, InstanceAssembler, InstanceManager, PDSwitchManager
 
 logger = get_logger(__name__)
 
@@ -63,6 +63,7 @@ class Controller(Application):
             self.add_module("FaultManager", FaultManager(self.config))
 
         self.add_module("InstanceManager", InstanceManager(self.config))
+        self.add_module("PDSwitchManager", PDSwitchManager(self.config))
 
         if self.config.observability_config.observability_enable:
             from motor.controller.observability.observability import Observability

@@ -368,6 +368,24 @@ class EngineFtManager:
         self._clear_unsupported_endpoints()
         logger.info("EngineFtManager resumed after engine relaunch")
 
+    def reset_for_role_switch(self, config: NodeManagerConfig) -> None:
+        """Stop polling and bind new role config before a new instance starts."""
+        self.pause()
+        self.stop()
+        with self._config_lock:
+            self._config = config
+            self._enabled = self._compute_enabled(config)
+            self._endpoints = []
+            self._retired_endpoint_ids.clear()
+        self._instance_id = None
+        self._known_statuses.clear()
+        self._recovery_deadlines.clear()
+        self._consecutive_failures.clear()
+        self._scaling_since.clear()
+        self._rejected_statuses.clear()
+        self._clear_unsupported_endpoints()
+        logger.info("EngineFtManager reset for role switch (enabled=%s)", self._enabled)
+
     def _clear_unsupported_endpoints(self) -> None:
         """Drop all FT-API-unsupported classifications and their probe state."""
         self._unsupported_endpoint_ids.clear()

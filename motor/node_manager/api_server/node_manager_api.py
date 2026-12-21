@@ -28,13 +28,15 @@ from motor.common.utils.net import detect_family, format_address
 from motor.config.node_manager import NodeManagerConfig
 from motor.node_manager.core.heartbeat_manager import HeartbeatManager
 from motor.common.logger import ApiAccessFilter, get_logger
-from motor.common.resources.http_msg_spec import StartCmdMsg
+from motor.common.resources.http_msg_spec import DrainEnginesMsg, StartCmdMsg, SwitchRoleMsg
 from motor.node_manager.core.register_manager import RegisterManager
 from motor.node_manager.core.daemon import (
     Daemon,
     EngineRestartInProgressError,
     EngineRestartParamError,
     KVStoreStartError,
+    RoleSwitchInProgressError,
+    RoleSwitchInvalidStateError,
 )
 from motor.node_manager.core.api_ready_event import clear_api_ready, mark_api_ready, wait_until_api_ready
 from motor.common.resources.instance import PDRole
@@ -311,6 +313,7 @@ async def start_instance(request: Request):
             # cold start; rekey supervisor runtimes before HB probes with new ids.
             await asyncio.to_thread(Daemon().rebind_engine_endpoints_after_restore, start_msg.endpoints)
             HeartbeatManager().update_endpoint(start_msg)
+            HeartbeatManager().unfreeze_heartbeat()
             HeartbeatManager().set_started_after_restore(True)
             return {}
 
@@ -341,6 +344,7 @@ async def start_instance(request: Request):
             ) from pull_err
 
         HeartbeatManager().update_endpoint(start_msg)
+        HeartbeatManager().unfreeze_heartbeat()
         # Gate the engine-status probing on the Daemon's engine-ready handoff
         # (mgmt ports up) — the HeartbeatManager has no readiness logic.
         HeartbeatManager().start(engine_ready_event=daemon.engine_ready_event)
@@ -504,6 +508,62 @@ async def pause_instance(request: Request):
         logger.error("Failed to set endpoints to PAUSED: %s", err)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to set endpoints to PAUSED"
+        ) from err
+
+
+@routes.post("/node-manager/drain")
+async def drain_engines(request: Request):
+    """Wait briefly for active requests on local engines to finish before tearing down processes."""
+    try:
+        raw_body = await request.body()
+        payload = json.loads(raw_body) if raw_body else {}
+        if not isinstance(payload, dict):
+            raise ValueError("Body must be a JSON object")
+        drain_msg = DrainEnginesMsg(**payload)
+    except Exception as err:
+        logger.warning("Invalid drain request payload: %s", err)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err)) from err
+
+    try:
+        return await asyncio.to_thread(Daemon().drain_engines, drain_msg.timeout_sec)
+    except Exception as err:
+        logger.error("Failed to drain local engines: %s", err)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to drain engines: {err}",
+        ) from err
+
+
+@routes.post("/node-manager/switch-role")
+async def switch_role(request: Request):
+    """Freeze heartbeat, stop old engines, switch role config with reused ports, and register with Controller."""
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise ValueError("Body must be a JSON object")
+        switch_msg = SwitchRoleMsg(**payload)
+    except Exception as err:
+        logger.warning("Invalid switch-role payload: %s", err)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err)) from err
+
+    try:
+        return await asyncio.to_thread(
+            Daemon().switch_role,
+            switch_msg.target_role,
+            switch_msg.target_job_name,
+            switch_msg.target_dp_rpc_port,
+        )
+    except RoleSwitchInvalidStateError as err:
+        logger.warning("Rejected role switch: %s", err)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err)) from err
+    except RoleSwitchInProgressError as err:
+        logger.warning("Conflicting role switch: %s", err)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(err)) from err
+    except Exception as err:
+        logger.error("Failed to switch role: %s", err)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Role switch failed: {err}",
         ) from err
 
 

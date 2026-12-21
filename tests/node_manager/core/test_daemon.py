@@ -1038,6 +1038,140 @@ def test_restart_restores_retired_endpoints_and_invalidates_old_guard(daemon, pr
         daemon._engine_ft_manager.reset_retired_endpoints.assert_not_called()
 
 
+def test_switch_role_reuses_ports_updates_env_in_memory_only(tmp_path):
+    from motor.node_manager.core.daemon import RoleSwitchInvalidStateError
+
+    if hasattr(Daemon, "_instances") and Daemon in Daemon._instances:
+        del Daemon._instances[Daemon]
+
+    user_cfg = {
+        "motor_deploy_config": {"hardware_type": "800I-A3", "p_pod_npu_num": 2, "d_pod_npu_num": 2},
+        "motor_engine_prefill_config": {
+            "engine_type": "vllm",
+            "engine_config": {
+                "tensor_parallel_size": 2,
+                "data_parallel_size": 1,
+                "data_parallel_rpc_port": 9001,
+                "kv-transfer-config": {"kv_connector": "AscendStoreConnector", "kv_port": "20001"},
+            },
+            "motor_nodemanger_config": {
+                "api_config": {"pod_ip": "10.0.0.10", "node_manager_port": 1026},
+                "endpoint_config": {"base_port": 10000},
+                "basic_config": {
+                    "job_name": "p-0",
+                    "model_name": "qwen",
+                    "parallel_config": {"tp_size": 2, "dp_size": 1},
+                },
+            },
+        },
+        "motor_engine_decode_config": {
+            "engine_type": "vllm",
+            "engine_config": {
+                "tensor_parallel_size": 2,
+                "data_parallel_size": 1,
+                "data_parallel_rpc_port": 9050,
+                "kv-transfer-config": {"kv_connector": "AscendStoreConnector", "kv_port": "20050"},
+            },
+            "motor_nodemanger_config": {
+                "api_config": {"pod_ip": "10.0.0.10", "node_manager_port": 1099},
+                "endpoint_config": {"base_port": 11000},
+                "basic_config": {
+                    "job_name": "d-default",
+                    "model_name": "qwen",
+                    "parallel_config": {"tp_size": 2, "dp_size": 1},
+                },
+            },
+        },
+    }
+    cfg_path = tmp_path / "user_config.json"
+    cfg_path.write_text(json.dumps(user_cfg), encoding="utf-8")
+    env_payload = {
+        "motor_engine_prefill_env": {"OLD_PREFILL_ONLY": "1"},
+        "motor_engine_decode_env": {"NEW_DECODE_ONLY": "2"},
+    }
+    env_path = tmp_path / "env.json"
+    env_raw = json.dumps(env_payload)
+    env_path.write_text(env_raw, encoding="utf-8")
+
+    env_overrides = {
+        "JOB_NAME": "p-0",
+        "ROLE": "prefill",
+        "POD_IP": "10.0.0.10",
+        "USER_CONFIG_PATH": str(cfg_path),
+        "CONFIGMAP_PATH": str(tmp_path),
+        "OLD_PREFILL_ONLY": "1",
+    }
+    with patch.dict("os.environ", env_overrides, clear=False):
+        os.environ.pop("KUBERNETES_SERVICE_HOST", None)
+        os.environ.pop("POD_NAMESPACE", None)
+        cfg = NodeManagerConfig.from_json(str(cfg_path))
+        with patch(
+            "motor.node_manager.core.services.native_engine.service.get_backend", return_value=_recording_backend()
+        ):
+            daemon_inst = Daemon(cfg)
+
+        daemon_inst._services[SERVICE_ENGINE].stop = MagicMock()
+        daemon_inst._services[SERVICE_ENGINE].reconfigure = MagicMock()
+        daemon_inst._engine_ft_manager = MagicMock()
+
+        with (
+            patch("motor.node_manager.core.daemon.HeartbeatManager") as mock_hb_cls,
+            patch.object(daemon_inst, "_get_register_manager") as mock_rm_getter,
+            patch("motor.node_manager.core.daemon.NodeManagerConfig.from_json") as mock_from_json,
+        ):
+            mock_rm = MagicMock()
+            mock_rm.post_register_msg.return_value = True
+            mock_rm_getter.return_value = mock_rm
+
+            result = daemon_inst.switch_role(PDRole.ROLE_D, target_job_name="decode-sw-1", target_dp_rpc_port=9005)
+            mock_from_json.assert_not_called()
+
+        mock_hb_cls.return_value.freeze_heartbeat.assert_called_once()
+        daemon_inst._services[SERVICE_ENGINE].stop.assert_called_once()
+        mock_rm.apply_role_switch_config.assert_called_once()
+        mock_rm.post_register_msg.assert_called_once()
+        reconfigure_kwargs = daemon_inst._services[SERVICE_ENGINE].reconfigure.call_args.kwargs
+        assert reconfigure_kwargs["kv_port"] == 20001
+        assert reconfigure_kwargs["dp_rpc_port"] == 9005
+        assert daemon_inst.config.basic_config.role == PDRole.ROLE_D
+        assert daemon_inst.config.basic_config.job_name == "decode-sw-1"
+        assert daemon_inst.config.api_config.node_manager_port == 1026
+        assert daemon_inst.config.endpoint_config.base_port == 10000
+        assert daemon_inst.config.endpoint_config.service_ports == ["10000"]
+        assert result == {"status": "ok", "role": "decode", "job_name": "decode-sw-1", "dp_rpc_port": 9005}
+        assert os.environ["ROLE"] == "decode"
+        assert os.environ["JOB_NAME"] == "decode-sw-1"
+        assert "OLD_PREFILL_ONLY" not in os.environ
+        assert os.environ["NEW_DECODE_ONLY"] == "2"
+        assert env_path.read_text(encoding="utf-8") == env_raw
+
+        with pytest.raises(RoleSwitchInvalidStateError, match="unsupported target role"):
+            daemon_inst.switch_role(PDRole.ROLE_U)
+
+
+def test_drain_engines_waits_for_zero_active_or_times_out(daemon, endpoints):
+    daemon._endpoints_info = [endpoints[0]]
+    engine = daemon._services[SERVICE_ENGINE]
+    engine.metrics_target = MagicMock(return_value="http://127.0.0.1:8000/metrics")
+    engine.supervisor = MagicMock()
+    engine.supervisor.probe_spec.return_value = None
+
+    with (
+        patch.object(Daemon, "_query_engine_active_requests", side_effect=[(1, 2), (0, 0)]),
+        patch("motor.node_manager.core.daemon.time.sleep"),
+    ):
+        drained = daemon.drain_engines(10.0)
+    assert drained == {"drained": True, "remaining_requests": 0}
+
+    with (
+        patch.object(Daemon, "_query_engine_active_requests", return_value=(2, 1)),
+        patch("motor.node_manager.core.daemon.time.monotonic", side_effect=[0.0, 0.0, 2.0]),
+        patch("motor.node_manager.core.daemon.time.sleep"),
+    ):
+        timed_out = daemon.drain_engines(1.0)
+    assert timed_out == {"drained": False, "remaining_requests": 3}
+
+
 def test_abnormal_rounds_are_independent_per_endpoint(daemon):
     daemon.config.basic_config.heartbeat_fault_report_threshold = 2
     daemon._last_endpoints_generation = 0

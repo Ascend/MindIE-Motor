@@ -29,7 +29,7 @@ from motor.common.etcd.persistent_state import PersistentState
 from motor.common.utils.singleton import ThreadSafeSingleton
 from motor.config.controller import ControllerConfig
 from motor.controller.api_client.node_manager_api_client import NodeManagerApiClient
-from motor.controller.core import Observer, ObserverEvent
+from motor.controller.core.observer import Observer, ObserverEvent
 from motor.controller.fault_tolerance.engine_recovery.runtime import (
     committed_dp_ranks,
     partial_loss_policy,
@@ -467,6 +467,46 @@ class InstanceManager(ThreadSafeSingleton):
                 )
             else:
                 logger.error("Instance %d not found.", ins_id)
+
+    def pause_instance(self, instance_id: int) -> bool:
+        """Pause an instance immediately and push PAUSE to observers."""
+        with self.ins_lock:
+            instance = self.instances.get(instance_id)
+            if instance is None:
+                logger.warning("No instance found to pause for instance ID %d", instance_id)
+                return False
+            if instance.status == InsStatus.PAUSED:
+                return True
+            if instance.status not in (InsStatus.ACTIVE, InsStatus.INACTIVE, InsStatus.INITIAL):
+                logger.warning(
+                    "Cannot pause instance %d from status %s",
+                    instance_id,
+                    instance.status,
+                )
+                return False
+            instance.update_instance_status(InsStatus.PAUSED)
+        self.notify(instance, ObserverEvent.INSTANCE_PAUSED)
+        self._report_inst_alarm(instance)
+        logger.info("Paused instance %s(id:%d)", instance.job_name, instance.id)
+        return True
+
+    def remove_instance(self, instance_id: int) -> bool:
+        """Remove an instance immediately and notify observers (Coordinator DEL / FT cleanup)."""
+        with self.ins_lock:
+            instance = self.instances.pop(instance_id, None)
+            if instance is None:
+                logger.warning("No instance found to remove for instance ID %d", instance_id)
+                return False
+            self.forced_separated_instances.discard(instance_id)
+            self._partial_loss_shutdown_sent.discard(instance_id)
+            instance.update_instance_status(InsStatus.DELETED)
+        self.notify(instance, ObserverEvent.INSTANCE_REMOVED)
+        with self.config_lock:
+            enable_persistence = self.etcd_config.enable_etcd_persistence
+        if enable_persistence and not self.persist_data():
+            logger.error("Failed to persist instance removal for instance %d", instance_id)
+        logger.info("Removed instance %s(id:%d) role:%s", instance.job_name, instance.id, instance.role)
+        return True
 
     def find_instance(self, ins_id: int) -> Instance | None:
         """Return an instance by id without logging a miss (lookup/probe path)."""
