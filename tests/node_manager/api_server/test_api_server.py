@@ -23,6 +23,7 @@ os.environ["USER_CONFIG_PATH"] = "tests/jsons/useruser_config.json"
 os.environ["ROLE"] = "both"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from motor.node_manager.api_server import node_manager_api
 from motor.node_manager.api_server.node_manager_api import (
     FaultToleranceStatusAccessFilter,
     app,
@@ -247,6 +248,49 @@ def test_cold_start_starts_heartbeat_only_after_provider_launch(client, route_mo
     else:
         assert result.status_code == 200
         heartbeat.return_value.start.assert_called_once()
+
+
+START_PAYLOAD = {"job_name": "job", "role": "prefill", "instance_id": 42, "endpoints": [], "master_dp_ip": "127.0.0.1"}
+
+
+@pytest.mark.parametrize("parse_result,status_code", [(ValueError("bad"), 400), (False, 422)])
+def test_start_rejects_invalid_command(client, route_mocks, monkeypatch, parse_result, status_code):
+    reg = MagicMock()
+    reg.parse_start_cmd.side_effect = [parse_result]
+    monkeypatch.setattr(node_manager_api, "RegisterManager", lambda: reg)
+    assert client.post("/node-manager/start", json=START_PAYLOAD).status_code == status_code
+    route_mocks[1].return_value.pull_engine.assert_not_called()
+
+
+def test_start_restores_snapshot_without_pulling_engine(client, route_mocks, monkeypatch):
+    hb_cls, daemon_cls = route_mocks
+    monkeypatch.setattr(node_manager_api, "RegisterManager", MagicMock)
+    monkeypatch.setattr(node_manager_api, "is_restored_from_host_side_snapshot", lambda: True)
+    assert client.post("/node-manager/start", json=START_PAYLOAD).status_code == 200
+    daemon_cls.return_value.rebind_engine_endpoints_after_restore.assert_called_once_with([])
+    hb_cls.return_value.set_started_after_restore.assert_called_once_with(True)
+    daemon_cls.return_value.pull_engine.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "query,restored,normal,started,recovering,expected",
+    [
+        ("", False, True, False, False, True),
+        ("", False, False, True, True, False),
+        ("", True, True, True, False, True),
+        ("", True, True, False, True, False),
+        ("?relaxed=true", True, False, False, True, True),
+    ],
+)
+def test_status_contract(client, route_mocks, monkeypatch, query, restored, normal, started, recovering, expected):
+    hb = route_mocks[0].return_value
+    monkeypatch.setattr(node_manager_api, "is_restored_from_host_side_snapshot", lambda: restored)
+    hb.check_all_endpoints_normal.return_value = normal
+    hb.is_started_after_restore.return_value = started
+    hb.check_all_endpoints_recovering.return_value = recovering
+    resp = client.get(f"/node-manager/status{query}")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": expected}
 
 
 @pytest.mark.parametrize(
@@ -596,7 +640,7 @@ def test_kubelet_hook_uses_local_pause_for_provider_exit(
     """Run the deployed hook against the API before and after engine shutdown."""
     import runpy
     from pathlib import Path
-    from motor.node_manager.api_server import migration_api, node_manager_api
+    from motor.node_manager.api_server import migration_api
 
     source = Path(__file__).resolve().parents[3] / "examples/deployer/prestop/prestop.py"
     main = runpy.run_path(str(source))["main"]
