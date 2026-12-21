@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -118,4 +119,102 @@ def test_motor_backend_uses_explicit_controller_port(ccae_mods, monkeypatch: pyt
     backend_mod.MotorBackend("Controller")
 
     assert "10.0.0.1:2026" in addresses
+    assert "10.0.0.1:1026" not in addresses
+
+
+def test_motor_backend_uses_probe_selected_controller(ccae_mods, monkeypatch: pytest.MonkeyPatch) -> None:
+    config_mod, backend_mod, base_mod = ccae_mods
+    config_mod.ConfigUtil.config = {
+        "motor_deploy_config": {
+            "service_discovery_config": {"probe_ips": {"controller": ["192.0.2.11"]}},
+        },
+        "motor_controller_config": {
+            "api_config": {
+                "controller_api_port": 1026,
+                "observability_api_port": 1027,
+            }
+        },
+    }
+    addresses: list[str] = []
+
+    class FakeClient:
+        def __init__(self, address: str | None = None, **_kwargs) -> None:
+            addresses.append(address)
+
+        def do_get(self, _url):
+            return SimpleNamespace(status_code=200)
+
+    class FakeMonitor:
+        def __init__(self, service, _config, *_args, **_kwargs) -> None:
+            self.service = service
+            self.members = [SimpleNamespace(ports={"api": 1026})]
+
+        def start(self) -> None:
+            return None
+
+        def select(self, _kind):
+            return SimpleNamespace(host="192.0.2.11")
+
+    monkeypatch.setattr(base_mod, "Collector", MagicMock)
+    monkeypatch.setattr(backend_mod, "SafeHTTPSClient", FakeClient)
+    monkeypatch.setattr(backend_mod, "EndpointMonitor", FakeMonitor)
+    monkeypatch.setattr(base_mod, "Log", MagicMock())
+    monkeypatch.setattr(backend_mod, "Log", MagicMock())
+    monkeypatch.setenv("POD_IP", "10.0.0.1")
+    monkeypatch.setenv("CONTROLLER_SERVICE_HOST", "10.0.0.9")
+
+    backend = backend_mod.MotorBackend("Controller")
+
+    assert backend.is_alive() is True
+    assert "192.0.2.11:1026" in addresses
+    assert "10.0.0.9:1026" not in addresses
+    assert "10.0.0.1:1026" not in addresses
+
+
+def test_motor_backend_uses_probe_selected_controller(ccae_mods, monkeypatch: pytest.MonkeyPatch) -> None:
+    config_mod, backend_mod, base_mod = ccae_mods
+    config_mod.ConfigUtil.config = {
+        "motor_deploy_config": {
+            "service_discovery_config": {"probe_ips": {"controller": ["192.0.2.11"]}},
+        },
+        "motor_controller_config": {
+            "api_config": {
+                "controller_api_port": 1026,
+                "observability_api_port": 1027,
+            }
+        },
+    }
+    addresses: list[str] = []
+
+    class FakeClient:
+        def __init__(self, address: str | None = None, **_kwargs) -> None:
+            addresses.append(address)
+
+        def do_get(self, _url):
+            return SimpleNamespace(status_code=200)
+
+    class FakeMonitor:
+        def __init__(self, service, _config, *_args, **_kwargs) -> None:
+            self.service = service
+            self.members = [SimpleNamespace(ports={"api": 1026})]
+
+        def start(self) -> None:
+            return None
+
+        def select(self, _kind):
+            return SimpleNamespace(host="192.0.2.11")
+
+    monkeypatch.setattr(base_mod, "Collector", MagicMock)
+    monkeypatch.setattr(backend_mod, "SafeHTTPSClient", FakeClient)
+    monkeypatch.setattr(backend_mod, "EndpointMonitor", FakeMonitor)
+    monkeypatch.setattr(base_mod, "Log", MagicMock())
+    monkeypatch.setattr(backend_mod, "Log", MagicMock())
+    monkeypatch.setenv("POD_IP", "10.0.0.1")
+    monkeypatch.setenv("CONTROLLER_SERVICE_HOST", "10.0.0.9")
+
+    backend = backend_mod.MotorBackend("Controller")
+
+    assert backend.is_alive() is True
+    assert "192.0.2.11:1026" in addresses
+    assert "10.0.0.9:1026" not in addresses
     assert "10.0.0.1:1026" not in addresses

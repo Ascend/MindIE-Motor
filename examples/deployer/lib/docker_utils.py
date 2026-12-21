@@ -1018,12 +1018,18 @@ def resolve_runtime_identity(
             _canon_ipv4(pod_ip_text, "--pod-ip")
             if pod_ip_text.startswith("127."):
                 raise ValueError(f"--pod-ip {pod_ip_text!r} is loopback.")
+        resolved_coord = (coordinator_ip or "").strip()
+        resolved_ctrl = (controller_ip or "").strip()
+        if "coordinator" not in probe_ips:
+            resolved_coord = _require_ip(resolved_coord, "--coordinator-ip")
+        if "controller" not in probe_ips:
+            resolved_ctrl = _require_ip(resolved_ctrl, "--controller-ip")
         return DockerRuntimeIdentity(
             role=role,
             job_name="",
             pod_ip=pod_ip_text,
-            coordinator_ip=_require_ip(coordinator_ip, "--coordinator-ip"),
-            controller_ip=_require_ip(controller_ip, "--controller-ip"),
+            coordinator_ip=resolved_coord,
+            controller_ip=resolved_ctrl,
             kv_store_ip="",
             host_network=True,
             attach_npu=False,
@@ -1738,12 +1744,20 @@ def render_start_motor_sh(
         # Reporter is a pure client: no HCCL / NIC / NPU setup, only the
         # Controller and Coordinator endpoints from the runtime contract.
         if identity is not None:
+            # Probe mode leaves the host unset so the Reporter process can follow
+            # service_discovery_config.probe_ips, matching the other Docker roles.
+            if "controller" not in params.probe_ips:
+                lines.append(f'export {C.ENV_CONTROLLER_SERVICE_HOST}="{identity.controller_ip}"')
             lines.extend(
                 [
-                    f'export {C.ENV_CONTROLLER_SERVICE_HOST}="{identity.controller_ip}"',
                     f'export {C.ENV_CONTROLLER_API_PORT}="{params.controller_api_port}"',
                     f'export {C.ENV_CONTROLLER_OBS_PORT}="{params.controller_obs_port}"',
-                    f'export {C.ENV_COORDINATOR_SERVICE_HOST}="{identity.coordinator_ip}"',
+                ]
+            )
+            if "coordinator" not in params.probe_ips:
+                lines.append(f'export {C.ENV_COORDINATOR_SERVICE_HOST}="{identity.coordinator_ip}"')
+            lines.extend(
+                [
                     f'export {C.ENV_COORDINATOR_OBS_PORT}="{params.obs_container_port}"',
                     f'export {C.ENV_CCAE_REPORTER_LOG_UPLOAD}="{C.CCAE_REPORTER_LOG_UPLOAD_DISABLED}"',
                 ]

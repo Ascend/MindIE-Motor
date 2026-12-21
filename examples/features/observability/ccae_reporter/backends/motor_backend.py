@@ -27,6 +27,8 @@ service (no shared Pod with Motor):
 | COORDINATOR_OBS_PORT       | motor_coordinator_config.api_config.coordinator_obs_port |
 
 Unset variables keep the previous behaviour (POD_IP + user_config.json ports).
+When ``service_discovery_config.probe_ips`` lists a target, the Reporter follows
+the same probe path as the other Docker callers and ignores a fixed host.
 """
 
 import os
@@ -35,8 +37,10 @@ import base64
 from ccae_reporter.common.logging import Log
 from ccae_reporter.common.util import format_address
 from ccae_reporter.config import ConfigUtil
+from motor.common.discovery.monitor import EndpointMonitor
 from motor.common.http.http_client import SafeHTTPSClient
 from motor.common.utils.env import Env
+from motor.config.service_discovery import ServiceDiscoveryConfig
 from .base_backend import BaseBackend
 
 # Align with motor.config.controller.ApiConfig / coordinator.ApiConfig defaults.
@@ -92,10 +96,32 @@ def _format_http_address(host: str | None, port: int | None, config_key: str) ->
     return format_address(host, port)
 
 
+def _user_config() -> dict:
+    if not ConfigUtil.config:
+        ConfigUtil.get_config("motor_deploy_config", {})
+    config = ConfigUtil.config
+    return config if isinstance(config, dict) else {}
+
+
+def _discovery_config() -> ServiceDiscoveryConfig:
+    """Load the same probe settings other Docker callers use."""
+    return ServiceDiscoveryConfig.from_user_config(_user_config())
+
+
 class MotorBackend(BaseBackend):
     def __init__(self, identity: str):
         super().__init__(identity)
         self.logger = Log(__name__).getlog()
+        discovery = _discovery_config()
+        self._controller_monitor = None
+        self._coordinator_monitor = None
+        if discovery.uses_probe("controller"):
+            self._controller_monitor = EndpointMonitor("controller", discovery)
+            self._controller_monitor.start()
+        if discovery.uses_probe("coordinator"):
+            self._coordinator_monitor = EndpointMonitor("coordinator", discovery)
+            self._coordinator_monitor.start()
+
         pod_ip = os.getenv("POD_IP")
         controller_host = _env_value(CONTROLLER_SERVICE_HOST_ENV) or pod_ip
         coordinator_host = (
@@ -103,28 +129,61 @@ class MotorBackend(BaseBackend):
         )
 
         # Controller observability APIs (alarms, inventory)
-        obs_port, obs_source = _resolve_port(
+        self._obs_port, self._obs_source = _resolve_port(
             CONTROLLER_OBS_PORT_ENV,
             "motor_controller_config.api_config.observability_api_port",
             _DEFAULT_OBSERVABILITY_API_PORT,
         )
-        self.obs_client = SafeHTTPSClient(address=_format_http_address(controller_host, obs_port, obs_source))
+        self.obs_client = None
+        if self._controller_monitor is None:
+            self.obs_client = SafeHTTPSClient(
+                address=_format_http_address(controller_host, self._obs_port, self._obs_source)
+            )
 
         # Controller probe API (readiness)
-        probe_port, probe_source = _resolve_port(
+        self._probe_port, self._probe_source = _resolve_port(
             CONTROLLER_API_PORT_ENV,
             "motor_controller_config.api_config.controller_api_port",
             _DEFAULT_CONTROLLER_API_PORT,
         )
-        self.probe_client = SafeHTTPSClient(address=_format_http_address(controller_host, probe_port, probe_source))
+        self.probe_client = None
+        if self._controller_monitor is None:
+            self.probe_client = SafeHTTPSClient(
+                address=_format_http_address(controller_host, self._probe_port, self._probe_source)
+            )
 
         # Coordinator observability API (metrics now served by Coordinator's obs server)
-        coord_port, coord_source = _resolve_port(
+        self._coord_port, self._coord_source = _resolve_port(
             COORDINATOR_OBS_PORT_ENV,
             "motor_coordinator_config.api_config.coordinator_obs_port",
             _DEFAULT_COORDINATOR_OBS_PORT,
         )
-        self.coord_client = SafeHTTPSClient(address=_format_http_address(coordinator_host, coord_port, coord_source))
+        self.coord_client = None
+        if self._coordinator_monitor is None:
+            self.coord_client = SafeHTTPSClient(
+                address=_format_http_address(coordinator_host, self._coord_port, self._coord_source)
+            )
+
+    def _controller_obs_client(self):
+        if self._controller_monitor is None:
+            return self.obs_client
+        host = self._controller_monitor.select("api").host
+        return SafeHTTPSClient(address=_format_http_address(host, self._obs_port, self._obs_source))
+
+    def _controller_api_client(self):
+        if self._controller_monitor is None:
+            return self.probe_client
+        host = self._controller_monitor.select("api").host
+        return SafeHTTPSClient(address=_format_http_address(host, self._probe_port, self._probe_source))
+
+    def _coordinator_obs_client(self):
+        if self._coordinator_monitor is None:
+            return self.coord_client
+        snapshot = self._coordinator_monitor.select(
+            "observability" if "observability" in self._coordinator_monitor.members[0].ports else "management"
+        )
+        host = snapshot.host
+        return SafeHTTPSClient(address=_format_http_address(host, self._coord_port, self._coord_source))
 
     def fetch_alarm_info(self) -> list:
         if not self.is_alive():
@@ -132,7 +191,9 @@ class MotorBackend(BaseBackend):
             return []
         url = "/observability/alarms"
         try:
-            response = self.obs_client.do_get("%s?source_id=%s" % (url, os.getenv('NORTH_PLATFORM', 'ccae_reporter')))
+            response = self._controller_obs_client().do_get(
+                "%s?source_id=%s" % (url, os.getenv('NORTH_PLATFORM', 'ccae_reporter'))
+            )
             if response.status_code != 200:
                 self.logger.error("Failed to fetch alarms info from %s", url)
                 return []
@@ -146,7 +207,7 @@ class MotorBackend(BaseBackend):
     def fetch_inventory_info(self, model_id: str) -> dict:
         inventory_url = "/observability/inventory"
         try:
-            response = self.obs_client.do_get(inventory_url)
+            response = self._controller_obs_client().do_get(inventory_url)
             if response.status_code != 200:
                 self.logger.error("Failed to fetch inventory info from %s", inventory_url)
                 return {}
@@ -170,7 +231,7 @@ class MotorBackend(BaseBackend):
     def is_alive(self) -> bool:
         url = "/readiness"
         try:
-            response = self.probe_client.do_get(url)
+            response = self._controller_api_client().do_get(url)
             if response.status_code != 200:
                 return False
             return True
@@ -195,7 +256,7 @@ class MotorBackend(BaseBackend):
                 payload["p_instance_id"] = p_instance_id
             if precision_alarm_clear:
                 payload["precision_alarm_clear"] = True
-            response = self.probe_client.do_post(
+            response = self._controller_api_client().do_post(
                 "/controller/terminate_instance",
                 payload,
             )
@@ -231,7 +292,7 @@ class MotorBackend(BaseBackend):
             self.logger.warning("Controller not ready (readiness), skip check_instance_exists")
             return None
         try:
-            response = self.probe_client.do_post(
+            response = self._controller_api_client().do_post(
                 "/controller/check_instance",
                 {"instance_id": instance_id},
             )
@@ -255,7 +316,7 @@ class MotorBackend(BaseBackend):
         """Fetch metrics from Coordinator (all metrics are now served by Coordinator)."""
         metrics_url = "/metrics"
         try:
-            response = self.coord_client.do_get(metrics_url)
+            response = self._coordinator_obs_client().do_get(metrics_url)
             if response.status_code != 200:
                 self.logger.error("Failed to fetch metrics info from %s", metrics_url)
                 return ""

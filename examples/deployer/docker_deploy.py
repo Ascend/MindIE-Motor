@@ -703,8 +703,13 @@ def _print_in_place_banner(
         return
     print(f"角色：{identity.role}", flush=True)
     if identity.role == D.ROLE_CCAE_REPORTER:
-        print(f"Controller：{identity.controller_ip}:{params.controller_api_port}", flush=True)
-        print(f"Coordinator：{identity.coordinator_ip}:{params.obs_container_port}", flush=True)
+        for service, address, port in (
+            ("controller", identity.controller_ip, params.controller_api_port),
+            ("coordinator", identity.coordinator_ip, params.obs_container_port),
+        ):
+            targets = params.probe_ips.get(service)
+            target_text = "后台探测候选 " + ", ".join(targets) if targets else f"{address}:{port}"
+            print(f"{service.capitalize()}：{target_text}", flush=True)
         print("正在本环境拉起 CCAE Reporter", flush=True)
         return
     print(f"本机 IP：{identity.pod_ip}", flush=True)
@@ -1685,21 +1690,21 @@ def parse_arguments() -> argparse.Namespace:
         "--coordinator-ip",
         type=str,
         default=None,
-        help="Direct-mode Coordinator access target IPv4, not its listen address. Required for "
-        "prefill/decode/union/kv_store/kv_conductor and --role controller/ccae_reporter; defaults to "
-        "--pod-ip for --role coordinator / coordinator_controller. With probe discovery, calls use "
-        "service_discovery_config.probe_ips.coordinator or --coordinator-probe-ips instead; "
-        "these inputs are mutually exclusive.",
+        help=        "Direct-mode Coordinator access target IPv4, not its listen address. Required for "
+        "prefill/decode/union/kv_store/kv_conductor and --role controller/ccae_reporter unless "
+        "probe discovery is enabled; defaults to --pod-ip for --role coordinator / coordinator_controller. "
+        "With probe discovery, calls use service_discovery_config.probe_ips.coordinator or "
+        "--coordinator-probe-ips instead; these inputs are mutually exclusive.",
     )
     controller_targets.add_argument(
         "--controller-ip",
         type=str,
         default=None,
-        help="Direct-mode Controller access target IPv4, not its listen address. Required for "
-        "prefill/decode/union/kv_store/kv_conductor and --role coordinator/ccae_reporter; defaults to "
-        "--pod-ip for --role controller / coordinator_controller. With probe discovery, calls use "
-        "service_discovery_config.probe_ips.controller or --controller-probe-ips instead; "
-        "these inputs are mutually exclusive.",
+        help=        "Direct-mode Controller access target IPv4, not its listen address. Required for "
+        "prefill/decode/union/kv_store/kv_conductor and --role coordinator/ccae_reporter unless "
+        "probe discovery is enabled; defaults to --pod-ip for --role controller / coordinator_controller. "
+        "With probe discovery, calls use service_discovery_config.probe_ips.controller or "
+        "--controller-probe-ips instead; these inputs are mutually exclusive.",
     )
     controller_targets.add_argument(
         "--controller-probe-ips",

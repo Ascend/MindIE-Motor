@@ -1264,3 +1264,151 @@ def test_docker_preparation_sets_compute_identity_and_preserves_input(tmp_path, 
     assert prepared["motor_engine_decode_env"] == environment["motor_engine_decode_env"]
     assert prepared["motor_common_env"]["COMPUTE_UNIT_LOG_SUBPATH"] == (container_name or "existing-container")
     assert (user_file.read_bytes(), env_file.read_bytes()) == before
+
+
+def _reporter_config(*, probe=False):
+    config = _probe_config("controller", "coordinator") if probe else _pd_config()
+    config["north_config"] = {"name": "ccae_reporter"}
+    config["motor_deploy_config"]["deploy_mode"] = "infer_service_set"
+    return config
+
+
+def test_ccae_reporter_identity_requires_direct_ips_without_probe():
+    with pytest.raises(ValueError, match="--controller-ip"):
+        D.resolve_runtime_identity(
+            {},
+            role="ccae_reporter",
+            job_name=None,
+            pod_ip=None,
+            coordinator_ip="192.0.2.21",
+            controller_ip=None,
+            kv_store_ip=None,
+            kv_store_enabled=False,
+            user_config=_reporter_config(),
+        )
+
+
+def test_ccae_reporter_identity_accepts_probe_without_direct_ips():
+    identity = D.resolve_runtime_identity(
+        {"controller": ["192.0.2.11"], "coordinator": ["192.0.2.21"]},
+        role="ccae_reporter",
+        job_name=None,
+        pod_ip=None,
+        coordinator_ip=None,
+        controller_ip=None,
+        kv_store_ip=None,
+        kv_store_enabled=False,
+        user_config=_reporter_config(probe=True),
+    )
+    assert identity.role == "ccae_reporter"
+    assert identity.controller_ip == ""
+    assert identity.coordinator_ip == ""
+
+
+def test_show_commands_ccae_reporter_follows_probe_contract(tmp_path, capsys):
+    config = _reporter_config(probe=True)
+    path = tmp_path / "user_config.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with patch.object(sys, "argv", ["docker_deploy.py", "--show-commands", "--config_dir", str(tmp_path)]):
+        with pytest.raises(SystemExit) as exc:
+            docker_deploy.main()
+    assert exc.value.code == 0
+    output = capsys.readouterr().out
+    reporter_line = next(line for line in output.splitlines() if "--role ccae_reporter" in line)
+    assert "--controller-ip" not in reporter_line
+    assert "--coordinator-ip" not in reporter_line
+
+
+def test_ccae_reporter_start_script_omits_hosts_when_probe_enabled():
+    config = _reporter_config(probe=True)
+    probe_ips = D.configured_probe_ips(config)
+    params = D.derive_params(config, probe_ips=probe_ips)
+    identity = D.resolve_runtime_identity(
+        probe_ips,
+        role="ccae_reporter",
+        job_name=None,
+        pod_ip=None,
+        coordinator_ip=None,
+        controller_ip=None,
+        kv_store_ip=None,
+        kv_store_enabled=False,
+        user_config=config,
+    )
+    script = D.render_start_motor_sh(params, "/tmp/configmap", identity=identity)
+    assert "CONTROLLER_SERVICE_HOST" not in script
+    assert "COORDINATOR_SERVICE_HOST" not in script
+    assert "CONTROLLER_API_PORT" in script
+
+
+def _reporter_config(*, probe=False):
+    config = _probe_config("controller", "coordinator") if probe else _pd_config()
+    config["north_config"] = {"name": "ccae_reporter"}
+    config["motor_deploy_config"]["deploy_mode"] = "infer_service_set"
+    return config
+
+
+def test_ccae_reporter_identity_requires_direct_ips_without_probe():
+    with pytest.raises(ValueError, match="--controller-ip"):
+        D.resolve_runtime_identity(
+            {},
+            role="ccae_reporter",
+            job_name=None,
+            pod_ip=None,
+            coordinator_ip="192.0.2.21",
+            controller_ip=None,
+            kv_store_ip=None,
+            kv_store_enabled=False,
+            user_config=_reporter_config(),
+        )
+
+
+def test_ccae_reporter_identity_accepts_probe_without_direct_ips():
+    identity = D.resolve_runtime_identity(
+        {"controller": ["192.0.2.11"], "coordinator": ["192.0.2.21"]},
+        role="ccae_reporter",
+        job_name=None,
+        pod_ip=None,
+        coordinator_ip=None,
+        controller_ip=None,
+        kv_store_ip=None,
+        kv_store_enabled=False,
+        user_config=_reporter_config(probe=True),
+    )
+    assert identity.role == "ccae_reporter"
+    assert identity.controller_ip == ""
+    assert identity.coordinator_ip == ""
+
+
+def test_show_commands_ccae_reporter_follows_probe_contract(tmp_path, capsys):
+    config = _reporter_config(probe=True)
+    path = tmp_path / "user_config.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with patch.object(sys, "argv", ["docker_deploy.py", "--show-commands", "--config_dir", str(tmp_path)]):
+        with pytest.raises(SystemExit) as exc:
+            docker_deploy.main()
+    assert exc.value.code == 0
+    output = capsys.readouterr().out
+    reporter_line = next(line for line in output.splitlines() if "--role ccae_reporter" in line)
+    assert "--controller-ip" not in reporter_line
+    assert "--coordinator-ip" not in reporter_line
+
+
+def test_ccae_reporter_start_script_omits_hosts_when_probe_enabled():
+    config = _reporter_config(probe=True)
+    probe_ips = D.configured_probe_ips(config)
+    params = D.derive_params(config, probe_ips=probe_ips)
+    identity = D.resolve_runtime_identity(
+        probe_ips,
+        role="ccae_reporter",
+        job_name=None,
+        pod_ip=None,
+        coordinator_ip=None,
+        controller_ip=None,
+        kv_store_ip=None,
+        kv_store_enabled=False,
+        user_config=config,
+    )
+    script = D.render_start_motor_sh(params, "/tmp/configmap", identity=identity)
+    assert "CONTROLLER_SERVICE_HOST" not in script
+    assert "COORDINATOR_SERVICE_HOST" not in script
+    assert "CONTROLLER_API_PORT" in script
