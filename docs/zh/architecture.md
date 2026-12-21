@@ -40,7 +40,8 @@ MindIE Motor核心组件定义如下：
 作为集群的**状态管控器和决策大脑**，负责全局业务状态管控及RAS能力决策。
 
 - **FaultManager**：故障管理模块，负责接收故障上报并执行隔离、重启、自愈恢复等操作。
-- **InsManager**：实例管理器，负责PD实例身份（Prefill 或 Decode）的分配与动态调整。
+- **InstanceManager**：维护实例注册信息与健康状态，管理实例在初始化、不可用、可用、暂停和删除状态之间的转换，执行故障隔离与恢复流程，并同步 ETCD 持久化状态。
+- **InstanceAssembler**：负责实例注册与组装、等待Pod就绪、下发启动命令以及重注册恢复。
 - **CCAEReporter**：运维管理信息上报，将实例状态及Metrics信息同步至[CCAE](https://www.hiascend.com/software/ccae)等运维管理平台。
 - **EventPusher**：事件推送器，同步实例状态信息给Coordinator。
 

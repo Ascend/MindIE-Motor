@@ -40,7 +40,8 @@ As the **unified entry point** for user inference requests, it receives high-con
 As the **status controller and decision-making brain** of the cluster, it is responsible for global service status management and RAS capability decision-making.
 
 - **FaultManager**: fault management module, responsible for receiving fault reports and performing operations such as isolation, restart, and self-healing recovery.
-- **InsManager**: instance manager, responsible for allocating and dynamically adjusting PD instance identities (Prefill or Decode).
+- **InstanceManager**: maintains instance registration information and health status, manages transitions among the instance lifecycle states (initial, inactive, active, paused, and deleted), handles fault isolation and recovery workflows, and synchronizes persistent state with ETCD.
+- **InstanceAssembler**: handles instance registration and assembly, waits for Pods to become ready, dispatches startup commands, and performs recovery after re-registration.
 - **CCAEReporter**: O&M management information reporting, which synchronizes instance status and Metrics information to O&M management platforms such as [CCAE](https://www.hiascend.com/software/ccae).
 - **EventPusher**: event pusher, which synchronizes instance status information to the Coordinator.
 
