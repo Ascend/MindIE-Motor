@@ -1,6 +1,6 @@
 # MindIE Motor 3.3.0 Release Notes
 
-[中文](release_note_motor.md)
+[中文](../zh/release_note_motor.md)
 
 ## Product information
 

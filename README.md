@@ -240,7 +240,7 @@ MindIE Motor 是面向大语言模型分布式推理的请求调度框架，提�
 
 ## 🔀 版本说明
 
-3.3.0 版本说明书见 [中文](./docs/zh/release_note_motor.md) 和 [English](./docs/zh/release_note_motor.en.md)。
+3.3.0 版本说明书见 [中文](./docs/zh/release_note_motor.md) 和 [English](./docs/en/release_note_motor_en.md)。
 
 ## 🛠️ 贡献指南
 

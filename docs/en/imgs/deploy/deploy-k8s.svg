@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="528" height="841" viewBox="0 0 528 841" role="img" aria-label="K8s cluster deployment. Recommended when a K8s environment is available and advanced reliability is strongly required. Requires a K8s cluster and MindCluster components. Run one command on the master node: python3 deploy.py --config_dir. Reliability: MindCluster fault detection and self-healing; self-healable failure MTTR is about 30 seconds, with card-level scale-in, container snapshot, P scale-in (keep D), fault detection, instance rescheduling, and active/standby switchover. Summary: depends on a K8s cluster and requires extra installation; simple maintenance with one-click cluster start/stop; high reliability — service is not interrupted as long as server hardware is healthy.">
+  <title>K8s cluster deployment. Recommended when a K8s environment is available and advanced reliability is strongly required. Requires a K8s cluster and MindCluster components. Run one command on the master node: python3 deploy.py --config_dir. Reliability: MindCluster fault detection and self-healing; self-healable failure MTTR is about 30 seconds, with card-level scale-in, container snapshot, P scale-in (keep D), fault detection, instance rescheduling, and active/standby switchover. Summary: depends on a K8s cluster and requires extra installation; simple maintenance with one-click cluster start/stop; high reliability — service is not interrupted as long as server hardware is healthy.</title>
+<rect width="528" height="841" fill="#FFFFFF"/>
+<rect width="528" height="79" fill="#7565F0"/>
+<rect y="172" width="528" height="151" fill="#F8F7FE"/>
+<rect y="719" width="528" height="122" fill="#FFF8F4"/>
+<line x1="0" y1="0.5" x2="528" y2="0.5" stroke="#7565F0"/>
+<line x1="0" y1="78.5" x2="528" y2="78.5" stroke="#E9E6F5"/>
+<line x1="0" y1="171.5" x2="528" y2="171.5" stroke="#E9E6F5"/>
+<line x1="0" y1="322.5" x2="528" y2="322.5" stroke="#E9E6F5"/>
+<line x1="0" y1="415.5" x2="528" y2="415.5" stroke="#E9E6F5"/>
+<line x1="0" y1="537.5" x2="528" y2="537.5" stroke="#E9E6F5"/>
+<line x1="0" y1="718.5" x2="528" y2="718.5" stroke="#E9E6F5"/>
+<line x1="527.5" y1="0" x2="527.5" y2="79" stroke="#9C90F5"/>
+<line x1="527.5" y1="79" x2="527.5" y2="172" stroke="#E9E6F5"/>
+<line x1="527.5" y1="323" x2="527.5" y2="841" stroke="#E9E6F5"/>
+<text x="138.9" y="46.3">
+<tspan font-size="20.64" font-weight="700" fill="#FFFFFF" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">K8s Cluster Deployment</tspan>
+</text>
+<text x="138.3" y="119.3">
+<tspan font-size="18.92" font-weight="700" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">K8s environment available</tspan>
+</text>
+<text x="95.9" y="144.5">
+<tspan font-size="18.06" font-weight="400" fill="#6C657C" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Strong demand for advanced reliability</tspan>
+</text>
+<text x="68.8" y="214.6">
+<tspan font-size="18.92" font-weight="700" fill="#7565F0" font-family="'Segoe UI Symbol','Segoe UI',sans-serif">✓ </tspan>
+<tspan x="88.2" font-size="18.92" font-weight="700" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">KV pooling — improves </tspan>
+<tspan x="319.5" font-size="18.92" font-weight="400" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">KV Cache reuse</tspan>
+</text>
+<text x="20.0" y="240.7">
+<tspan font-size="18.58" font-weight="700" fill="#7565F0" font-family="'Segoe UI Symbol','Segoe UI',sans-serif">✓ </tspan>
+<tspan x="39.0" font-size="18.58" font-weight="700" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">KV-affinity scheduling — </tspan>
+<tspan x="278.5" font-size="18.58" font-weight="400" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">higher local cache hit rate</tspan>
+</text>
+<text x="20.1" y="266.8">
+<tspan font-size="13.57" font-weight="700" fill="#7565F0" font-family="'Segoe UI Symbol','Segoe UI',sans-serif">✓ </tspan>
+<tspan x="34.0" font-size="13.57" font-weight="700" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Multi-process scheduling — </tspan>
+<tspan x="229.1" font-size="13.57" font-weight="400" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">higher throughput under high concurrency</tspan>
+</text>
+<text x="20.1" y="292.9">
+<tspan font-size="14.47" font-weight="400" fill="#6C657C" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Equal performance across all three options; measured E2E gains </tspan>
+<tspan x="465.7" font-size="14.47" font-weight="700" fill="#FE742C" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">50+%</tspan>
+</text>
+<text x="79.1" y="375.8">
+<tspan font-size="18.92" font-weight="700" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">K8s cluster + MindCluster components</tspan>
+</text>
+<text x="105.8" y="470.8">
+<tspan font-size="17.2" font-weight="700" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Run 1 command on the master node</tspan>
+</text>
+<text x="80.5" y="494.6">
+<tspan font-size="17.2" font-weight="400" fill="#4833EB" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">python3 deploy.py --config_dir &lt;config_dir&gt;</tspan>
+</text>
+<rect x="187.4" y="574.4" width="44.3" height="7.2" rx="3.6" fill="#FE742C"/>
+<rect x="241.8" y="574.4" width="44.3" height="7.2" rx="3.6" fill="#FE742C"/>
+<rect x="296.3" y="574.4" width="44.3" height="7.2" rx="3.6" fill="#FE742C"/>
+<text x="64.3" y="614.0">
+<tspan font-size="18.92" font-weight="700" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">MindCluster fault detection + self-healing</tspan>
+</text>
+<text x="115.9" y="639.2">
+<tspan font-size="18.06" font-weight="700" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Self-healable failure MTTR ≈ </tspan>
+<tspan x="380.9" font-size="18.06" font-weight="700" fill="#FE742C" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">30s</tspan>
+</text>
+<text x="49.8" y="664.2">
+<tspan font-size="18.06" font-weight="400" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Card-level scale-in · snapshot · P scale-in (keep D)</tspan>
+</text>
+<text x="97.4" y="689.1">
+<tspan font-size="18.06" font-weight="400" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Fault detection · rescheduling · failover</tspan>
+</text>
+<text x="94.1" y="761.1">
+<tspan font-size="18.06" font-weight="700" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Requires K8s cluster</tspan>
+<tspan x="276.9" font-size="18.06" font-weight="400" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">, extra installation;</tspan>
+</text>
+<text x="49.5" y="786.0">
+<tspan font-size="18.06" font-weight="700" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Simple maintenance</tspan>
+<tspan x="233.5" font-size="18.06" font-weight="400" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">, one-click cluster start/stop;</tspan>
+</text>
+<text x="55.8" y="810.9">
+<tspan font-size="18.06" font-weight="700" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">High reliability</tspan>
+<tspan x="190.1" font-size="18.06" font-weight="400" fill="#1F1B2E" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">, no interruption unless HW fails.</tspan>
+</text>
+</svg>

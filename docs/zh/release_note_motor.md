@@ -1,6 +1,6 @@
 # MindIE Motor 3.3.0 版本说明书
 
-[English](release_note_motor.en.md)
+[English](../en/release_note_motor_en.md)
 
 ## 产品版本信息
 

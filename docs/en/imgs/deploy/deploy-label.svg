@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="154" height="841" viewBox="0 0 154 841" role="img" aria-label="Deployment options comparison: rows compare recommended scenario, performance, dependencies, deployment method, reliability, and summary. All three options deliver identical performance — KV pooling, KV-affinity scheduling, and multi-process scheduling — with measured combined E2E gains of 50+%.">
+  <title>Deployment options comparison: rows compare recommended scenario, performance, dependencies, deployment method, reliability, and summary. All three options deliver identical performance — KV pooling, KV-affinity scheduling, and multi-process scheduling — with measured combined E2E gains of 50+%.</title>
+<rect width="154" height="841" fill="#FFFFFF"/>
+<rect width="154" height="79" fill="#7565F0"/>
+<rect y="79" width="154" height="93" fill="#EFEBFE"/>
+<rect y="172" width="154" height="151" fill="#EFEBFE"/>
+<rect y="323" width="154" height="93" fill="#EFEBFE"/>
+<rect y="416" width="154" height="122" fill="#EFEBFE"/>
+<rect y="538" width="154" height="181" fill="#EFEBFE"/>
+<rect y="719" width="154" height="122" fill="#FFE9DE"/>
+<line x1="0" y1="0.5" x2="154" y2="0.5" stroke="#7565F0"/>
+<line x1="0" y1="78.5" x2="154" y2="78.5" stroke="#E9E6F5"/>
+<line x1="0" y1="171.5" x2="154" y2="171.5" stroke="#E9E6F5"/>
+<line x1="0" y1="322.5" x2="154" y2="322.5" stroke="#E9E6F5"/>
+<line x1="0" y1="415.5" x2="154" y2="415.5" stroke="#E9E6F5"/>
+<line x1="0" y1="537.5" x2="154" y2="537.5" stroke="#E9E6F5"/>
+<line x1="0" y1="718.5" x2="154" y2="718.5" stroke="#E9E6F5"/>
+<line x1="0.5" y1="0" x2="0.5" y2="841" stroke="#7565F0"/>
+<line x1="153.5" y1="0" x2="153.5" y2="79" stroke="#9C90F5"/>
+<line x1="153.5" y1="79" x2="153.5" y2="841" stroke="#D9D4FB"/>
+<text x="53.1" y="46.3">
+<tspan font-size="20.64" font-weight="700" fill="#FFFFFF" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Item</tspan>
+</text>
+<text x="34.4" y="132.1">
+<tspan font-size="19.78" font-weight="700" fill="#4833EB" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Scenario</tspan>
+</text>
+<text x="13.2" y="254.1">
+<tspan font-size="19.78" font-weight="700" fill="#4833EB" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Performance</tspan>
+</text>
+<text x="8.0" y="376.1">
+<tspan font-size="19.57" font-weight="700" fill="#4833EB" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Dependencies</tspan>
+</text>
+<text x="15.8" y="483.6">
+<tspan font-size="19.78" font-weight="700" fill="#4833EB" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Deployment</tspan>
+</text>
+<text x="27.9" y="635.1">
+<tspan font-size="19.78" font-weight="700" fill="#4833EB" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Reliability</tspan>
+</text>
+<text x="29.2" y="786.6">
+<tspan font-size="19.78" font-weight="700" fill="#C2501A" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif">Summary</tspan>
+</text>
+</svg>
