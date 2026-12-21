@@ -44,7 +44,6 @@ def resolve_identities(argv: list[str] | None = None) -> list[str]:
 
 
 def _has_north_config():
-    ConfigUtil.config = None
     return bool(ConfigUtil.get_config("north_config"))
 
 
@@ -89,6 +88,9 @@ class UserConfigWatcher(FileSystemEventHandler):
 
     def _check_and_notify(self):
         try:
+            # ConfigUtil caches user_config.json after the first read. A file
+            # change must drop that cache so the enable check sees the new file.
+            ConfigUtil.config = None
             if reporter_enabled():
                 self.ready_event.set()
         except Exception as e:
