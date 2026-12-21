@@ -113,7 +113,7 @@ def test_prepare_runs_once_on_host_and_copies_resolved_config(tmp_path, monkeypa
     controller = (configmap / "controller.sh").read_text(encoding="utf-8")
     mf_store = (configmap / "mf_store.sh").read_text(encoding="utf-8")
     single_container = (configmap / "all_combine_in_single_container.sh").read_text(encoding="utf-8")
-    assert 'export service_id="slurm-test_' in common
+    assert 'export SERVICE_ID="slurm-test_' in common
     assert 'export SLURM_TEST_MARKER="configured"' in controller
     assert 'export MF_STORE_TEST_MARKER="configured"' in mf_store
     assert "SLURM_TEST_MARKER" not in single_container

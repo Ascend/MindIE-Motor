@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 
 import lib.constant as C
 import lib.docker_utils as D
+from lib.ccae import ccae_reporter_enabled
 from lib.docker_utils import (
     logger,
     read_json,
@@ -58,7 +59,7 @@ def _examples_root(deployer_dir: str) -> str:
 def _in_place_workspace_slot(role: str | None, job_name: str | None) -> str:
     if not role:
         return "single"
-    if D.engine_role_of(role) or role in ("kv_store", D.ROLE_KV_CONDUCTOR, D.ROLE_RENDER):
+    if D.engine_role_of(role) or role in ("kv_store", D.ROLE_KV_CONDUCTOR, D.ROLE_RENDER, D.ROLE_CCAE_REPORTER):
         named = (job_name or "").strip()
         if named:
             return named
@@ -68,6 +69,8 @@ def _in_place_workspace_slot(role: str | None, job_name: str | None) -> str:
             return "kvc"
         if role == D.ROLE_RENDER:
             return "render"
+        if role == D.ROLE_CCAE_REPORTER:
+            return "ccae-reporter"
         return D.engine_role_of(role)
     return "ctrl"
 
@@ -211,7 +214,10 @@ def preflight(
             )
             ok = False
     elif params.deploy_mode == C.DEPLOY_MODE_SINGLE_CONTAINER:
-        if identity.role != D.ROLE_RENDER:
+        # Single-container mode embeds the Reporter in the same YAML as the
+        # control plane, but it is still a separate container and keeps the
+        # explicit ccae_reporter role for --start.
+        if identity.role not in (D.ROLE_RENDER, D.ROLE_CCAE_REPORTER):
             logger.error(
                 "motor_deploy_config.deploy_mode is '%s'; omit --role for single-container, "
                 "or set deploy_mode to a multi-container value (for example infer_service_set).",
@@ -324,6 +330,7 @@ def _prepare_and_render(args, deployer_dir: str):
             kv_conductor_ip=getattr(args, "kv_conductor_ip", None),
             kv_conductor_enabled=params.kv_conductor_enabled,
             infer_sidecar_ips=False,
+            user_config=user_config,
         )
     except ValueError as exc:
         logger.error("%s", exc)
@@ -695,6 +702,11 @@ def _print_in_place_banner(
         print("正在本环境拉起服务", flush=True)
         return
     print(f"角色：{identity.role}", flush=True)
+    if identity.role == D.ROLE_CCAE_REPORTER:
+        print(f"Controller：{identity.controller_ip}:{params.controller_api_port}", flush=True)
+        print(f"Coordinator：{identity.coordinator_ip}:{params.obs_container_port}", flush=True)
+        print("正在本环境拉起 CCAE Reporter", flush=True)
+        return
     print(f"本机 IP：{identity.pod_ip}", flush=True)
     for service, address in (("coordinator", identity.coordinator_ip), ("controller", identity.controller_ip)):
         targets = params.probe_ips.get(service)
@@ -790,6 +802,15 @@ def resolve_enter_env(args, deployer_dir: str) -> dict[str, str]:
     )
     env = D.create_env_from_config(user_config_path, deployer_dir)
     env["NAME"] = name
+    if getattr(args, "role", None) == D.ROLE_CCAE_REPORTER:
+        # Enforced at create time too: the container must not exist unless the
+        # user_config selects the Reporter.
+        if not ccae_reporter_enabled(read_json(user_config_path)):
+            raise ValueError(
+                f"--role {D.ROLE_CCAE_REPORTER} requires north_config.name == "
+                f"{C.CCAE_REPORTER_NORTH_NAME!r} in user_config.json; the CCAE Reporter "
+                "container is not deployed by default."
+            )
     if getattr(args, "role", None) == D.ROLE_RENDER:
         from lib.generator.render import resolve_render_image
 
@@ -1001,6 +1022,10 @@ def enter_docker_run_template(role: str | None, hardware_type: str | None = None
     if engine == D.ROLE_RENDER:
         D.npu_docker_card_count(hardware_type)
         return C.ENTER_DOCKER_RUN_CTRL
+    if engine == D.ROLE_CCAE_REPORTER:
+        # Reporter container is CPU-only and needs no NPU devices.
+        D.npu_docker_card_count(hardware_type)
+        return C.ENTER_DOCKER_RUN_CTRL
     # Must check A5-Pod16 before the generic "16 cards => A3" branch.
     # Ascend950-Pod16: same-host UBG (davinci0-15). UBOE uses Ascend950 (8 cards).
     if hardware_type in C.HARDWARE_TYPE_A5_POD16:
@@ -1191,6 +1216,7 @@ def _append_host_sidecar_ips(args, argv: list[str]) -> None:
             kv_store_enabled=params.kv_store_enabled,
             nic_name=getattr(args, "nic_name", None),
             kv_conductor_enabled=True,
+            user_config=user_config,
         )
         if identity is not None and identity.role != D.ROLE_KV_CONDUCTOR and identity.kv_conductor_ip:
             argv += ["--kv-conductor-ip", identity.kv_conductor_ip]
@@ -1303,6 +1329,7 @@ def _validate_one_click_identity(args, deployer_dir: str, *, check_ports: bool =
         nic_name=getattr(args, "nic_name", None),
         kv_conductor_ip=getattr(args, "kv_conductor_ip", None),
         kv_conductor_enabled=params.kv_conductor_enabled,
+        user_config=user_config,
     )
     engine_ports = D.engine_port_overrides_from_args(args)
     D.validate_engine_port_overrides(identity, engine_ports)
@@ -1478,7 +1505,7 @@ def _run_enter(args, deployer_dir: str, *, start_service: bool = False) -> int:
         return 1
     if start_service:
         try:
-            if getattr(args, "role", None) != D.ROLE_RENDER:
+            if getattr(args, "role", None) not in (D.ROLE_RENDER, D.ROLE_CCAE_REPORTER):
                 D.require_pod_ip_and_nic(getattr(args, "pod_ip", None), getattr(args, "nic_name", None))
             # Ports are checked after an existing container is removed. A leftover
             # container on the host network is the usual reason those ports look busy.
@@ -1531,7 +1558,9 @@ def _run_enter(args, deployer_dir: str, *, start_service: bool = False) -> int:
         logger.error("%s", exc)
         return 1
     command = insert_create_binds(command, extra_create_bind_paths(args, env["EXAMPLES"]))
-    command = apply_enter_weight(command, env.get("WEIGHT"))
+    # The Reporter container is a pure client: it never loads weights/NPUs.
+    reporter_create = getattr(args, "role", None) == D.ROLE_CCAE_REPORTER
+    command = apply_enter_weight(command, None if reporter_create else env.get("WEIGHT"))
     try:
         config_dir = getattr(args, "config_dir", None)
         env_path = getattr(args, "env_config_path", None)
@@ -1657,8 +1686,8 @@ def parse_arguments() -> argparse.Namespace:
         type=str,
         default=None,
         help="Direct-mode Coordinator access target IPv4, not its listen address. Required for "
-        "prefill/decode/union/kv_store/kv_conductor and --role controller; defaults to --pod-ip for "
-        "--role coordinator / coordinator_controller. With probe discovery, calls use "
+        "prefill/decode/union/kv_store/kv_conductor and --role controller/ccae_reporter; defaults to "
+        "--pod-ip for --role coordinator / coordinator_controller. With probe discovery, calls use "
         "service_discovery_config.probe_ips.coordinator or --coordinator-probe-ips instead; "
         "these inputs are mutually exclusive.",
     )
@@ -1667,8 +1696,8 @@ def parse_arguments() -> argparse.Namespace:
         type=str,
         default=None,
         help="Direct-mode Controller access target IPv4, not its listen address. Required for "
-        "prefill/decode/union/kv_store/kv_conductor and --role coordinator; defaults to --pod-ip for "
-        "--role controller / coordinator_controller. With probe discovery, calls use "
+        "prefill/decode/union/kv_store/kv_conductor and --role coordinator/ccae_reporter; defaults to "
+        "--pod-ip for --role controller / coordinator_controller. With probe discovery, calls use "
         "service_discovery_config.probe_ips.controller or --controller-probe-ips instead; "
         "these inputs are mutually exclusive.",
     )
