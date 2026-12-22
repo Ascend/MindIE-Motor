@@ -79,6 +79,7 @@
 | 2026-10-08 | deployer | 模型目录上移后文档链接门禁失败 | [model-directory-doc-links.md](deployer/model-directory-doc-links.md) | model_configs, link-validity-check, MkDocs, CRLF, 特性文档迁移 |
 | 2026-09-28 | node_manager | 恢复前旧心跳 503 误触发新实例重注册 | [snapshot-stale-heartbeat-503.md](node_manager/snapshot-stale-heartbeat-503.md) | snapshot, heartbeat, 503, reregister, start race |
 | 2026-09-28 | deployer | 同机 Pod 的 IPv6 地址重复 | [a5-ipv6-same-node-address.md](deployer/a5-ipv6-same-node-address.md) | A5, IPv6, hostNetwork, 同机地址重复 |
+| 2026-12-09 | common | 单容器 Render 端口规划遗漏 IPv6 监听冲突 | [render-ipv6-port-planning.md](common/render-ipv6-port-planning.md) | Render, IPv6, single_container_ports, EADDRINUSE |
 | 2026-09-20 | deployer | Slurm 禁用服务泄漏占位环境变量 | [slurm-disabled-service-env-leak.md](deployer/slurm-disabled-service-env-leak.md) | Slurm, Apptainer, cleanenv, KV_CONDUCTOR_SERVICE, placeholder |
 | 2026-09-16 | kv_conductor | 节点 pool replay 身份和格式分流不一致导致事件丢失 | [node-pool-replay-identity.md](kv_conductor/node-pool-replay-identity.md) | YuanRong, replay, backend_id, IpOnly, EventSource |
 | 2026-09-08 | deployer | Slurm 各容器生成不同 service_id | [slurm-service-id-per-task.md](deployer/slurm-service-id-per-task.md) | Slurm, service_id, set_env_docker, tzdata, Apptainer |

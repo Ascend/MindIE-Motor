@@ -44,10 +44,10 @@ MOONCAKE_METRICS = 50090
 RENDER_PORT = 8100
 
 
-def claim_port(preferred: int, name: str, taken: set[int]) -> int:
+def claim_port(preferred: int, name: str, taken: set[int], *, bind_host: str = BIND_HOST) -> int:
     """Keep ``preferred`` when it is free. Otherwise take the next free port."""
     chosen = PortAllocator.allocate_auto(
-        BIND_HOST,
+        bind_host,
         int(preferred),
         name,
         scan_range=SCAN_RANGE,
@@ -212,9 +212,12 @@ def build_plan(user_config: dict, config_path: str) -> dict[str, Any]:
         plan["kv_store"] = kv_plan
 
     if resolve_render_enabled(user_config):
-        render = _child(user_config, "motor_coordinator_config", "render_config") or {}
-        endpoint = render.get("endpoint") if isinstance(render.get("endpoint"), dict) else None
-        plan["render"] = claim_port(_explicit_port(endpoint, "port", RENDER_PORT), "render_port", taken)
+        endpoint = _child(user_config, "motor_coordinator_config", "render_config", "endpoint") or {}
+        host = endpoint.get("host")
+        bind_host = "::" if isinstance(host, str) and ":" in host else BIND_HOST
+        plan["render"] = claim_port(
+            _explicit_port(endpoint, "port", RENDER_PORT), "render_port", taken, bind_host=bind_host
+        )
 
     conductor = user_config.get("kv_conductor_config")
     if isinstance(conductor, dict) and conductor.get("http_server_port"):
