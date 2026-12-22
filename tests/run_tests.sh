@@ -125,12 +125,12 @@ check_dependencies() {
     python3 -c "import grpc" 2>/dev/null || { echo "Installing grpcio..."; pip install 'grpcio>=1.82.1'; }
     python3 -c "import grpc_tools" 2>/dev/null || { echo "Installing grpcio-tools..."; pip install 'grpcio-tools>=1.82.1' 'protobuf>=7.35.1,<8.0.0'; }
     python3 -c "import pydantic; assert int(pydantic.__version__.split('.', 1)[0]) == 2" 2>/dev/null || { echo "Installing pydantic..."; pip install 'pydantic>=2.0.0,<3.0.0'; }
-    python3 -c "from OpenSSL import crypto" 2>/dev/null || { echo "Installing pyOpenSSL..."; pip install pyOpenSSL>=21.0.0; }
+    python3 -c "from OpenSSL import crypto" 2>/dev/null || { echo "Installing pyOpenSSL..."; pip install 'pyOpenSSL>=21.0.0'; }
 
     # Check HTTP client libraries
     echo "Checking HTTP client dependencies..."
-    python3 -c "import requests" 2>/dev/null || { echo "Installing requests..."; pip install requests>=2.25.0; }
-    python3 -c "import httpx" 2>/dev/null || { echo "Installing httpx..."; pip install httpx>=0.24.0; }
+    python3 -c "import requests" 2>/dev/null || { echo "Installing requests..."; pip install 'requests>=2.25.0'; }
+    python3 -c "import httpx" 2>/dev/null || { echo "Installing httpx..."; pip install 'httpx>=0.24.0'; }
 
     # Check other potentially needed test dependencies
     python3 -c "import asyncio" 2>/dev/null || { echo "asyncio is not available, this may affect async tests"; }
