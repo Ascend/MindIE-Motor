@@ -661,18 +661,41 @@ impl VllmEventMap {
 /// Both `[ts, events, dp_rank]` and `[ts, dp_rank, events]` orderings are
 /// tried to be robust against msgspec / version variations.
 pub(crate) fn parse_vllm_batch(payload: &[u8]) -> Option<(Vec<VllmEvent>, u32)> {
+    parse_vllm_batch_with_default_dp(payload, 0)
+}
+
+/// Like [`parse_vllm_batch`], but substitutes `default_dp_rank` when the wire
+/// batch omits `dp_rank` (`null`) or carries a negative value, while honoring
+/// explicit non-negative wire `dp_rank` values (needed for shared-ROUTER replay).
+pub(crate) fn parse_vllm_batch_with_default_dp(
+    payload: &[u8],
+    default_dp_rank: u32,
+) -> Option<(Vec<VllmEvent>, u32)> {
+    let resolve_dp = |dp: Option<i32>| match dp {
+        Some(d) if d < 0 => {
+            tracing::warn!(
+                wire_dp_rank = d,
+                default_dp_rank,
+                "vLLM KV event batch carried negative dp_rank; falling back to default_dp_rank"
+            );
+            default_dp_rank
+        }
+        Some(d) => d as u32,
+        None => default_dp_rank,
+    };
     // Format A: [ts, events: [...], dp_rank: int|null]
     match rmp_serde::from_slice::<(serde::de::IgnoredAny, Vec<VllmEventMap>, Option<i32>)>(payload)
     {
         Ok((_ts, events, dp_rank)) => {
             let parsed: Vec<VllmEvent> = events.iter().map(|e| e.normalize()).collect();
+            let resolved_dp = resolve_dp(dp_rank);
             tracing::debug!(
                 num_events = parsed.len(),
-                dp_rank = dp_rank.unwrap_or(0),
+                dp_rank = resolved_dp,
                 layout = "events,dp_rank",
                 "kv_event parsed backend=vllm"
             );
-            return Some((parsed, dp_rank.unwrap_or(0) as u32));
+            return Some((parsed, resolved_dp));
         }
         Err(e) => {
             tracing::trace!(error = %e, layout = "events,dp_rank", "kv_event parse_failed backend=vllm")
@@ -683,13 +706,14 @@ pub(crate) fn parse_vllm_batch(payload: &[u8]) -> Option<(Vec<VllmEvent>, u32)> 
     {
         Ok((_ts, dp_rank, events)) => {
             let parsed: Vec<VllmEvent> = events.iter().map(|e| e.normalize()).collect();
+            let resolved_dp = resolve_dp(dp_rank);
             tracing::debug!(
                 num_events = parsed.len(),
-                dp_rank = dp_rank.unwrap_or(0),
+                dp_rank = resolved_dp,
                 layout = "dp_rank,events",
                 "kv_event parsed backend=vllm"
             );
-            return Some((parsed, dp_rank.unwrap_or(0) as u32));
+            return Some((parsed, resolved_dp));
         }
         Err(e) => {
             tracing::trace!(error = %e, layout = "dp_rank,events", "kv_event parse_failed backend=vllm")

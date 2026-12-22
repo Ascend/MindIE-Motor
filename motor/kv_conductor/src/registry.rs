@@ -56,11 +56,12 @@ fn add_hbm_ip_index_entries(
         let Some(ref ip) = extract_ip_from_endpoint(ep_url) else {
             continue;
         };
-        ip_index
-            .write()
-            .entry(ip.clone())
-            .or_default()
-            .push((instance_id.to_string(), dp_rank));
+        let mut idx = ip_index.write();
+        let entries = idx.entry(ip.clone()).or_default();
+        let target = (instance_id.to_string(), dp_rank);
+        if !entries.contains(&target) {
+            entries.push(target);
+        }
         tracing::info!(instance_id = %instance_id, dp_rank, ip = %ip, "HBM IP indexed for pool auto-attach");
     }
 }
@@ -92,6 +93,58 @@ fn remove_hbm_ip_index_entries(
     }
 }
 
+/// Atomically transition `(instance_id, dp_rank)` HBM IP index entries from
+/// `old_medium_endpoints` to `new_medium_endpoints` under a single write lock.
+///
+/// IPs present in both maps stay untouched (no transient visibility gap for
+/// concurrent pool events during same-IP port re-registration), stale IPs are
+/// removed (dropping empty IP keys), and new IPs are added with deduplication.
+fn update_hbm_ip_index_entries(
+    ip_index: &HbmIpIndex,
+    old_medium_endpoints: &HashMap<String, String>,
+    new_medium_endpoints: &HashMap<String, String>,
+    instance_id: &str,
+    dp_rank: u32,
+) {
+    let extract_ips = |eps: &HashMap<String, String>| -> Vec<String> {
+        let mut ips = Vec::new();
+        for (medium_str, ep_url) in eps {
+            if !StorageMedium::is_hbm_key(medium_str) {
+                continue;
+            }
+            if let Some(ip) = extract_ip_from_endpoint(ep_url) {
+                if !ips.contains(&ip) {
+                    ips.push(ip);
+                }
+            }
+        }
+        ips
+    };
+    let old_ips = extract_ips(old_medium_endpoints);
+    let new_ips = extract_ips(new_medium_endpoints);
+
+    let mut idx = ip_index.write();
+    for ip in &old_ips {
+        if !new_ips.contains(ip) {
+            if let Some(dps) = idx.get_mut(ip.as_str()) {
+                dps.retain(|(iid, dp)| iid != instance_id || dp != &dp_rank);
+                if dps.is_empty() {
+                    idx.remove(ip.as_str());
+                }
+            }
+            tracing::info!(instance_id = %instance_id, dp_rank, ip = %ip, "HBM IP removed from index");
+        }
+    }
+    let target = (instance_id.to_string(), dp_rank);
+    for ip in &new_ips {
+        let entries = idx.entry(ip.clone()).or_default();
+        if !entries.contains(&target) {
+            entries.push(target.clone());
+            tracing::info!(instance_id = %instance_id, dp_rank, ip = %ip, "HBM IP indexed for pool auto-attach");
+        }
+    }
+}
+
 /// Matching strategy and IP-index requirement for the ZMQ producers of a
 /// registration.
 ///
@@ -112,6 +165,30 @@ fn subscriber_match(is_pool: bool) -> (MatchMode, bool) {
     }
 }
 
+/// Derive `default_media` for startup replay without mixing HBM (`Npu`) and
+/// pool (`Cpu`/`Disk`) tiers (required by both v0 tier isolation and v1
+/// `identity_medium()`).
+fn replay_default_media(
+    is_pool: bool,
+    endpoint_media: &HashMap<String, Vec<StorageMedium>>,
+) -> Vec<StorageMedium> {
+    if !is_pool {
+        return vec![StorageMedium::Npu];
+    }
+    let mut media = Vec::new();
+    for list in endpoint_media.values() {
+        for &m in list {
+            if matches!(m, StorageMedium::Cpu | StorageMedium::Disk) && !media.contains(&m) {
+                media.push(m);
+            }
+        }
+    }
+    if media.is_empty() {
+        media.push(StorageMedium::Cpu);
+    }
+    media
+}
+
 /// Information about a registered endpoint for a worker.
 #[derive(Debug, Clone, Serialize)]
 pub struct EndpointInfo {
@@ -120,6 +197,10 @@ pub struct EndpointInfo {
     pub engine_type: String,
     pub dp_rank: DpRank,
     pub replay_endpoint: Option<String>,
+    /// Monotonic registration generation guarding queued startup replays against
+    /// in-place parameter mutations and unregister+re-register ABA races.
+    #[serde(skip)]
+    pub generation: u64,
 }
 
 /// A registered worker entry.
@@ -134,13 +215,28 @@ pub struct WorkerEntry {
     pub endpoints: HashMap<DpRank, EndpointInfo>,
 }
 
+/// Maximum concurrent startup replay tasks running on `tokio::task::spawn_blocking`.
+///
+/// Unifying P/D/U registration doubles the number of instances that may register
+/// simultaneously after a conductor restart. Capping concurrent blocking replays
+/// ensures unreachable legacy replay ports (2 s timeout each) can never saturate
+/// Tokio's 512-thread blocking pool or starve `/metrics` snapshots.
+const MAX_CONCURRENT_REPLAYS: usize = 32;
+
+/// Number of fixed async lock stripes serializing conflicting `register` /
+/// `unregister` operations on the same `(instance_id, dp_rank)`.
+///
+/// Fixed-size striping avoids unbounded per-key lock-map growth while preserving
+/// full cross-DP parallelism during 512/1,024-DP registration/unregistration storms.
+const DP_OP_LOCK_STRIPES: usize = 256;
+
 /// The central worker registry.
 ///
 /// Thread-safe via internal locking (tokio::sync::RwLock for the inner
 /// HashMap, protecting both registration metadata and indexer lifecycle).
 pub struct WorkerRegistry {
     /// Instance ID -> WorkerEntry
-    instances: tokio::sync::RwLock<HashMap<InstanceId, WorkerEntry>>,
+    instances: Arc<tokio::sync::RwLock<HashMap<InstanceId, WorkerEntry>>>,
     /// The shared indexer for all models/tenants
     indexer: Arc<Indexer>,
     /// Active ZMQ subscribers, keyed by (instance_id, dp_rank, endpoint_url).
@@ -157,6 +253,13 @@ pub struct WorkerRegistry {
     hbm_ip_index: HbmIpIndex,
     /// Lock-free Prometheus metrics for this conductor instance.
     metrics: Arc<ConductorMetrics>,
+    /// Bounds concurrent blocking ZMQ replay tasks during large-cluster cold starts.
+    replay_semaphore: Arc<tokio::sync::Semaphore>,
+    /// Sharded per-`(instance_id, dp_rank)` async locks serializing conflicting
+    /// lifecycle operations without re-introducing a global shutdown convoy.
+    dp_op_locks: Box<[tokio::sync::Mutex<()>]>,
+    /// Monotonic counter stamped onto every registered `EndpointInfo`.
+    next_generation: std::sync::atomic::AtomicU64,
 }
 
 impl WorkerRegistry {
@@ -211,12 +314,61 @@ impl WorkerRegistry {
 
     pub fn with_identity_config(config: CacheMaintenanceConfig, identity: IdentityConfig) -> Self {
         Self {
-            instances: tokio::sync::RwLock::new(HashMap::new()),
+            instances: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             indexer: Arc::new(Indexer::with_identity_config(config, identity)),
             zmq_subscribers: tokio::sync::RwLock::new(HashMap::new()),
             hbm_ip_index: Arc::new(ParkingRwLock::new(HashMap::new())),
             metrics: Arc::new(ConductorMetrics::new()),
+            replay_semaphore: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_REPLAYS)),
+            dp_op_locks: (0..DP_OP_LOCK_STRIPES)
+                .map(|_| tokio::sync::Mutex::new(()))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+            next_generation: std::sync::atomic::AtomicU64::new(1),
         }
+    }
+
+    /// Return the stripe lock serializing lifecycle ops on `(instance_id, dp_rank)`.
+    fn dp_op_lock(&self, instance_id: &str, dp_rank: DpRank) -> &tokio::sync::Mutex<()> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        instance_id.hash(&mut hasher);
+        dp_rank.hash(&mut hasher);
+        let idx = (hasher.finish() as usize) % self.dp_op_locks.len();
+        &self.dp_op_locks[idx]
+    }
+
+    /// Remove all ZMQ subscribers for `(instance_id, dp_rank)` under the write
+    /// lock, release the lock immediately, and signal cancellation on all of
+    /// them before awaiting shutdown.
+    ///
+    /// Keeping `.shutdown().await` outside the `zmq_subscribers` write lock
+    /// prevents concurrent unregistrations / re-registrations in large P+D
+    /// clusters from serializing into a multi-second write-lock convoy.
+    async fn take_and_cancel_subscribers(
+        &self,
+        instance_id: &str,
+        dp_rank: DpRank,
+    ) -> Vec<(String, crate::zmq_subscriber::ZmqSubscriber)> {
+        let removed: Vec<(String, crate::zmq_subscriber::ZmqSubscriber)> = {
+            let mut subs = self.zmq_subscribers.write().await;
+            let matching: Vec<(InstanceId, DpRank, String)> = subs
+                .keys()
+                .filter(|(iid, dp, _)| iid == instance_id && *dp == dp_rank)
+                .cloned()
+                .collect();
+            matching
+                .into_iter()
+                .filter_map(|key| {
+                    let ep = key.2.clone();
+                    subs.remove(&key).map(|sub| (ep, sub))
+                })
+                .collect()
+        };
+        for (_, sub) in &removed {
+            sub.request_cancel();
+        }
+        removed
     }
 
     pub fn identity_config(&self) -> IdentityConfig {
@@ -236,11 +388,9 @@ impl WorkerRegistry {
             (sb.is_pool_auto_attach() && req.medium_endpoints.is_empty() && req.endpoint.is_some())
                 || sb.is_node_pool_registration(&req.medium_endpoints);
 
-        // Detect whether this instance_id already exists (for replay gating).
-        let instance_exists = {
-            let instances = self.instances.read().await;
-            instances.contains_key(&req.instance_id)
-        };
+        // Serialize conflicting register / unregister ops for the same
+        // `(instance_id, dp_rank)` while keeping distinct DPs parallel.
+        let _dp_guard = self.dp_op_lock(&req.instance_id, req.dp_rank).lock().await;
 
         // ── Handle re-registration ────────────────────────────────────
         // If the same (instance_id, dp_rank) is already registered, stop the
@@ -249,67 +399,49 @@ impl WorkerRegistry {
         // the tree data is preserved and only endpoint info is updated.
         // This allows clients to fix misconfigured endpoints by simply
         // re-registering, without a restart or explicit unregister.
-        {
-            let old_info: Option<(bool, HashMap<String, String>)> = {
-                let instances = self.instances.read().await;
-                let entry = instances.get(&req.instance_id);
-                entry.and_then(|e| {
-                    e.endpoints.get(&req.dp_rank).map(|info| {
-                        (
-                            !e.store_backend.eq_ignore_ascii_case(&req.store_backend),
-                            info.medium_endpoints.clone(),
-                        )
-                    })
+        let old_info: Option<(bool, HashMap<String, String>, String, String)> = {
+            let instances = self.instances.read().await;
+            let entry = instances.get(&req.instance_id);
+            entry.and_then(|e| {
+                e.endpoints.get(&req.dp_rank).map(|info| {
+                    (
+                        !e.store_backend.eq_ignore_ascii_case(&req.store_backend),
+                        info.medium_endpoints.clone(),
+                        e.model_name.clone(),
+                        e.tenant_id.clone(),
+                    )
                 })
-            };
+            })
+        };
 
-            if let Some((backend_changed, old_medium_endpoints)) = old_info {
-                tracing::info!(
-                    instance_id = %req.instance_id,
-                    dp_rank = req.dp_rank,
-                    old_backend = %req.store_backend,
-                    backend_changed,
-                    "re-registering existing worker"
-                );
+        if let Some((backend_changed, _, ref old_model, ref old_tenant)) = old_info {
+            tracing::info!(
+                instance_id = %req.instance_id,
+                dp_rank = req.dp_rank,
+                old_backend = %req.store_backend,
+                backend_changed,
+                "re-registering existing worker"
+            );
 
-                // Stop old subscribers.
-                let mut subs = self.zmq_subscribers.write().await;
-                let matching: Vec<_> = subs
-                    .keys()
-                    .filter(|(iid, dp, _)| iid == &req.instance_id && dp == &req.dp_rank)
-                    .cloned()
-                    .collect();
-                for key in matching {
-                    if let Some(subscriber) = subs.remove(&key) {
-                        subscriber.shutdown().await;
-                    }
+            // Stop old subscribers without holding the write lock across `.await`.
+            let removed = self
+                .take_and_cancel_subscribers(&req.instance_id, req.dp_rank)
+                .await;
+            for (_, subscriber) in removed {
+                subscriber.shutdown().await;
+            }
+
+            // Drop radix tree data if backend changed.
+            if backend_changed {
+                if let Some(ie) = self.indexer.get(old_model, old_tenant) {
+                    ie.remove_worker_all_media(&req.instance_id, req.dp_rank);
                 }
-                drop(subs);
-
-                // Drop radix tree data if backend changed.
-                if backend_changed {
-                    let ie = self.indexer.get(&req.modelname, &req.tenant_id);
-                    if let Some(ie) = &ie {
+                if old_model != &req.modelname || old_tenant != &req.tenant_id {
+                    if let Some(ie) = self.indexer.get(&req.modelname, &req.tenant_id) {
                         ie.remove_worker_all_media(&req.instance_id, req.dp_rank);
                     }
-                    remove_hbm_ip_index_entries(
-                        &self.hbm_ip_index,
-                        &old_medium_endpoints,
-                        &req.instance_id,
-                        req.dp_rank,
-                    );
                 }
             }
-        }
-
-        // Index HBM endpoint IPs for pool backends.
-        if sb.index_hbm_ip() && !is_pool {
-            add_hbm_ip_index_entries(
-                &self.hbm_ip_index,
-                &req.medium_endpoints,
-                &req.instance_id,
-                req.dp_rank,
-            );
         }
 
         // Resolve routing once so live ingestion and replay use the same identity.
@@ -332,7 +464,8 @@ impl WorkerRegistry {
             None
         };
 
-        // Pre-create ZMQ subscribers before acquiring write lock.
+        // Pre-create ZMQ subscribers before committing `instances` or
+        // `hbm_ip_index` so a failed subscriber spawn never leaks IP entries.
         let subscribers: Vec<(String, crate::zmq_subscriber::ZmqSubscriber)> = {
             let mut subs = Vec::with_capacity(endpoint_media.len());
             for (ep_url, default_media) in &endpoint_media {
@@ -369,6 +502,76 @@ impl WorkerRegistry {
         self.indexer.get_or_create(&req.modelname, &req.tenant_id);
 
         let mut instances = self.instances.write().await;
+        // Gate startup replay per unique non-empty `replay_endpoint` on the instance:
+        // - each newly registered DP (or in-place replay_endpoint switch) with a
+        //   distinct replay URL replays once;
+        // - re-registering an unchanged replay URL never spams replay;
+        // - multi-DP instances sharing one ROUTER replay endpoint still replay once.
+        let replay_ep_already_registered = req
+            .replay_endpoint
+            .as_deref()
+            .filter(|ep| !ep.is_empty())
+            .is_some_and(|ep| {
+                instances.get(&req.instance_id).is_some_and(|entry| {
+                    entry
+                        .endpoints
+                        .values()
+                        .any(|info| info.replay_endpoint.as_deref() == Some(ep))
+                })
+            });
+        let should_replay = !replay_ep_already_registered;
+        // Preserve the existing generation for a semantically identical idempotent
+        // re-registration so a queued startup replay waiting on `replay_semaphore`
+        // is not silently invalidated without spawning a replacement.
+        let preserved_generation = if !should_replay {
+            instances.get(&req.instance_id).and_then(|entry| {
+                (entry.model_name == req.modelname
+                    && entry.tenant_id == req.tenant_id
+                    && entry.store_backend == req.store_backend
+                    && entry.block_size == req.block_size)
+                    .then(|| entry.endpoints.get(&req.dp_rank))
+                    .flatten()
+                    .filter(|info| {
+                        info.engine_type == req.engine_type
+                            && info.medium_endpoints == normalized_mediums
+                            && info.replay_endpoint == req.replay_endpoint
+                    })
+                    .map(|info| info.generation)
+            })
+        } else {
+            None
+        };
+        let generation = preserved_generation.unwrap_or_else(|| {
+            self.next_generation
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        });
+
+        // Commit HBM IP index updates after subscriber spawn succeeds.
+        // Re-registrations atomically remove any stale IPs (including same-backend
+        // IP changes or switch to HTTP-only) while adding new IPs.
+        if let Some((_, ref old_medium_endpoints, _, _)) = old_info {
+            let empty_map = HashMap::new();
+            let new_hbm_endpoints = if sb.index_hbm_ip() && !is_pool {
+                &req.medium_endpoints
+            } else {
+                &empty_map
+            };
+            update_hbm_ip_index_entries(
+                &self.hbm_ip_index,
+                old_medium_endpoints,
+                new_hbm_endpoints,
+                &req.instance_id,
+                req.dp_rank,
+            );
+        } else if sb.index_hbm_ip() && !is_pool {
+            add_hbm_ip_index_entries(
+                &self.hbm_ip_index,
+                &req.medium_endpoints,
+                &req.instance_id,
+                req.dp_rank,
+            );
+        }
+
         let entry = instances
             .entry(req.instance_id.clone())
             .or_insert_with(|| WorkerEntry {
@@ -388,8 +591,10 @@ impl WorkerRegistry {
                 engine_type: req.engine_type.clone(),
                 dp_rank: req.dp_rank,
                 replay_endpoint: req.replay_endpoint.clone(),
+                generation,
             },
         );
+        drop(instances);
 
         tracing::info!(
             instance_id = %req.instance_id, dp_rank = req.dp_rank,
@@ -401,41 +606,77 @@ impl WorkerRegistry {
 
         {
             let mut subs = self.zmq_subscribers.write().await;
+            subs.retain(|(iid, dp, _), _| iid != &req.instance_id || *dp != req.dp_rank);
             for (ep_url, sub) in subscribers {
                 subs.insert((req.instance_id.clone(), req.dp_rank, ep_url), sub);
             }
         }
 
         if let Some(ref replay_ep) = req.replay_endpoint {
-            if !replay_ep.is_empty() && !instance_exists {
+            if !replay_ep.is_empty() && should_replay {
                 let replay_ep = replay_ep.clone();
                 let modelname = req.modelname.clone();
                 let tenant_id = req.tenant_id.clone();
+                let replay_store_backend = req.store_backend.clone();
                 let block_size = req.block_size;
                 let indexer = Arc::clone(&self.indexer);
                 let replay_backend_id = backend_id.clone();
                 let ip_index = ip_index.clone();
                 let replay_metrics = Arc::clone(&self.metrics);
 
-                // Offload blocking ZMQ I/O to a dedicated thread so the
-                // tokio runtime worker is not starved during replay.
-                tokio::task::spawn_blocking(move || {
-                    crate::zmq_subscriber::replay_events_with_metrics(
-                        &replay_ep,
-                        &modelname,
-                        &tenant_id,
-                        block_size,
-                        &indexer,
-                        &replay_backend_id,
-                        if is_pool {
-                            crate::zmq_subscriber::EventSource::Pool
-                        } else {
-                            crate::zmq_subscriber::EventSource::Engine
-                        },
-                        match_mode,
-                        &ip_index,
-                        Some(replay_metrics.as_ref()),
-                    );
+                let replay_sem = Arc::clone(&self.replay_semaphore);
+                let replay_instances = Arc::clone(&self.instances);
+                let replay_instance_id = req.instance_id.clone();
+                let replay_dp_rank = req.dp_rank;
+                let expected_generation = generation;
+                let replay_default_media = replay_default_media(is_pool, &endpoint_media);
+
+                // Gate concurrent blocking ZMQ replays via `replay_semaphore`
+                // so a large-cluster registration storm cannot saturate
+                // Tokio's blocking pool even when legacy replay ports time out.
+                // Re-check registration generation (plus model/tenant/backend)
+                // after acquiring a permit so partial-DP unregisters, in-place
+                // config changes, or unregister+re-register ABA races skip stale replays.
+                tokio::spawn(async move {
+                    let Ok(_permit) = replay_sem.acquire_owned().await else {
+                        return;
+                    };
+                    let still_matches = {
+                        let instances = replay_instances.read().await;
+                        instances.get(&replay_instance_id).is_some_and(|entry| {
+                            entry.model_name == modelname
+                                && entry.tenant_id == tenant_id
+                                && entry.store_backend == replay_store_backend
+                                && entry
+                                    .endpoints
+                                    .get(&replay_dp_rank)
+                                    .is_some_and(|e| e.generation == expected_generation)
+                        })
+                    };
+                    if !still_matches {
+                        return;
+                    }
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::zmq_subscriber::replay_events_for_worker(
+                            &replay_ep,
+                            &modelname,
+                            &tenant_id,
+                            block_size,
+                            &indexer,
+                            &replay_backend_id,
+                            replay_dp_rank,
+                            &replay_default_media,
+                            if is_pool {
+                                crate::zmq_subscriber::EventSource::Pool
+                            } else {
+                                crate::zmq_subscriber::EventSource::Engine
+                            },
+                            match_mode,
+                            &ip_index,
+                            Some(replay_metrics.as_ref()),
+                        );
+                    })
+                    .await;
                 });
             }
         }
@@ -445,6 +686,8 @@ impl WorkerRegistry {
 
     /// Unregister a worker endpoint.
     pub async fn unregister(&self, req: &UnregisterRequest) -> Result<(), KvConductorError> {
+        let _dp_guard = self.dp_op_lock(&req.instance_id, req.dp_rank).lock().await;
+
         // Remove HBM IP index entries for this DP.
         {
             let instances = self.instances.read().await;
@@ -460,28 +703,19 @@ impl WorkerRegistry {
             }
         }
 
-        // Shut down ALL ZMQ subscribers for this (instance_id, dp_rank).
-        // A single dp_rank may have multiple subscribers when the backend
-        // uses separate ports per storage medium.
-        {
-            let mut subs = self.zmq_subscribers.write().await;
-            // Collect keys matching this (instance_id, dp_rank)
-            let matching_keys: Vec<(InstanceId, DpRank, String)> = subs
-                .keys()
-                .filter(|(iid, dp, _)| iid == &req.instance_id && dp == &req.dp_rank)
-                .cloned()
-                .collect();
-            for key in matching_keys {
-                if let Some(subscriber) = subs.remove(&key) {
-                    subscriber.shutdown().await;
-                    tracing::info!(
-                        instance_id = %req.instance_id,
-                        dp_rank = req.dp_rank,
-                        endpoint = %key.2,
-                        "ZMQ subscriber stopped"
-                    );
-                }
-            }
+        // Shut down ALL ZMQ subscribers for this (instance_id, dp_rank)
+        // outside the write lock so concurrent unregistrations run in parallel.
+        let removed = self
+            .take_and_cancel_subscribers(&req.instance_id, req.dp_rank)
+            .await;
+        for (ep, subscriber) in removed {
+            subscriber.shutdown().await;
+            tracing::info!(
+                instance_id = %req.instance_id,
+                dp_rank = req.dp_rank,
+                endpoint = %ep,
+                "ZMQ subscriber stopped"
+            );
         }
 
         let mut instances = self.instances.write().await;
@@ -951,5 +1185,307 @@ mod tests {
         let text = registry.metrics.render(&ConductorGaugeSnapshot::default());
         assert!(text.contains("kv_conductor_tier_queries_total{tier=\"hbm\",result=\"miss\"} 0"));
         assert!(text.contains("kv_conductor_tier_queries_total{tier=\"any\",result=\"miss\"} 0"));
+    }
+
+    fn reg_req(
+        id: &str,
+        dp: u32,
+        m: &str,
+        npu: Option<&str>,
+        rep: Option<&str>,
+    ) -> RegisterRequest {
+        let ep = npu
+            .map(|e| serde_json::json!({"npu": e}))
+            .unwrap_or_else(|| serde_json::json!({}));
+        serde_json::from_value(serde_json::json!({
+            "instance_id": id, "dp_rank": dp, "modelname": m, "type": "vLLM",
+            "store_backend": "Memcache", "block_size": 128, "medium_endpoints": ep, "replay_endpoint": rep,
+        }))
+        .unwrap()
+    }
+
+    fn unreg_req(id: &str, dp_rank: u32) -> UnregisterRequest {
+        serde_json::from_value(serde_json::json!({
+            "instance_id": id, "dp_rank": dp_rank, "modelname": "m", "block_size": 128, "type": "vLLM",
+        }))
+        .unwrap()
+    }
+
+    async fn reg_ep(
+        r: &WorkerRegistry,
+        id: &str,
+        dp: u32,
+        m: &str,
+        npu: Option<&str>,
+        rep: Option<&str>,
+    ) {
+        r.register(&reg_req(id, dp, m, npu, rep)).await.unwrap();
+    }
+
+    async fn reg_p(r: &WorkerRegistry, id: &str, dp: u32, m: &str, port: u16, rep: Option<&str>) {
+        reg_ep(r, id, dp, m, Some(&format!("tcp://127.0.0.1:{port}")), rep).await;
+    }
+
+    fn bind_router(zctx: &zmq::Context, timeout_ms: i32) -> (zmq::Socket, String) {
+        let mut held = Vec::new();
+        loop {
+            let s = zctx.socket(zmq::ROUTER).unwrap();
+            let _ = (
+                s.set_linger(0),
+                s.set_rcvtimeo(timeout_ms),
+                s.set_sndtimeo(1000),
+            );
+            s.bind("tcp://127.0.0.1:*").unwrap();
+            let ep = s.get_last_endpoint().unwrap().unwrap();
+            if !(39000..41000).contains(&ep.rsplit(':').next().unwrap().parse::<u16>().unwrap()) {
+                return (s, ep);
+            }
+            held.push(s);
+        }
+    }
+
+    async fn send_eof(router: zmq::Socket) -> zmq::Socket {
+        tokio::task::spawn_blocking(move || {
+            let req = router.recv_multipart(0).expect("expected replay request");
+            let eof = u64::MAX.to_be_bytes();
+            router
+                .send_multipart([req[0].as_slice(), &[], &eof, &[]], 0)
+                .unwrap();
+            router
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn sub_eps(reg: &WorkerRegistry, id: &str, dp: u32) -> Vec<String> {
+        let map = reg.zmq_subscribers.read().await;
+        map.keys()
+            .filter(|k| k.0 == id && k.1 == dp)
+            .map(|k| k.2.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn hbm_ip_index_dedups_and_cleans_on_ip_change_or_http_only() {
+        let idx: HbmIpIndex = Arc::new(parking_lot::RwLock::new(HashMap::new()));
+        let eps = HashMap::from([("npu".into(), "tcp://10.0.0.10:5557".into())]);
+        for dp in [0, 0, 1] {
+            add_hbm_ip_index_entries(&idx, &eps, "vllm-decode-1", dp);
+        }
+        assert_eq!(
+            idx.read()["10.0.0.10"],
+            vec![("vllm-decode-1".into(), 0), ("vllm-decode-1".into(), 1)]
+        );
+
+        let (reg, id) = (WorkerRegistry::new(), "vllm-decode-ip-change");
+        reg_ep(&reg, id, 0, "m", Some("tcp://10.0.3.1:40501"), None).await;
+        assert_eq!(reg.hbm_ip_index.read()["10.0.3.1"], vec![(id.into(), 0)]);
+        reg_ep(&reg, id, 0, "m", Some("tcp://10.0.3.2:40501"), None).await;
+        assert!(!reg.hbm_ip_index.read().contains_key("10.0.3.1"));
+        assert_eq!(reg.hbm_ip_index.read()["10.0.3.2"], vec![(id.into(), 0)]);
+        reg_ep(&reg, id, 0, "m", None, None).await;
+        assert!(reg.hbm_ip_index.read().is_empty() && reg.zmq_subscribers.read().await.is_empty());
+        reg.unregister(&unreg_req(id, 0)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn parallel_shutdown_and_bounded_replay_storm() {
+        let reg = Arc::new(WorkerRegistry::new());
+        assert_eq!(
+            reg.replay_semaphore.available_permits(),
+            MAX_CONCURRENT_REPLAYS
+        );
+        for dp in 0..12u32 {
+            reg_p(
+                &reg,
+                &format!("dec-{}", dp / 4),
+                dp % 4,
+                "m",
+                39000 + dp as u16,
+                None,
+            )
+            .await;
+        }
+        for is_unreg in [false, true] {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let (t0, mut js) = (std::time::Instant::now(), tokio::task::JoinSet::new());
+            for dp in 0..12u32 {
+                let r = Arc::clone(&reg);
+                js.spawn(async move {
+                    let id = format!("dec-{}", dp / 4);
+                    if is_unreg {
+                        r.unregister(&unreg_req(&id, dp % 4)).await.unwrap();
+                    } else {
+                        reg_p(&r, &id, dp % 4, "m", 39300 + dp as u16, None).await;
+                    }
+                });
+            }
+            while let Some(res) = js.join_next().await {
+                res.unwrap();
+            }
+            assert!(t0.elapsed() < std::time::Duration::from_millis(800));
+        }
+        assert!(reg.list_workers().await.is_empty());
+
+        // Bounded replay storm must not starve /metrics.
+        for i in 0..48u16 {
+            let rep = format!("tcp://127.0.0.1:{}", 39600 + i);
+            reg_p(&reg, &format!("storm-{i}"), 0, "m", 39400 + i, Some(&rep)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let t0 = std::time::Instant::now();
+        assert!(reg
+            .render_metrics()
+            .await
+            .contains("kv_conductor_registered_workers"));
+        assert!(t0.elapsed() < std::time::Duration::from_millis(500));
+        let mut js = tokio::task::JoinSet::new();
+        for i in 0..48u16 {
+            let r = Arc::clone(&reg);
+            js.spawn(async move {
+                let _ = r.unregister(&unreg_req(&format!("storm-{i}"), 0)).await;
+            });
+        }
+        while js.join_next().await.is_some() {}
+    }
+
+    #[tokio::test]
+    async fn stale_queued_replay_skips_unregister_partial_dp_and_changed_reg() {
+        let (reg, zctx) = (Arc::new(WorkerRegistry::new()), zmq::Context::new());
+        let [(r0, e0), (r1, e1), (r2, e2), (r3, e3), (r4, e4), (r5, e5)] =
+            [0; 6].map(|_| bind_router(&zctx, 250));
+        let permits = reg
+            .replay_semaphore
+            .acquire_many(MAX_CONCURRENT_REPLAYS as u32)
+            .await
+            .unwrap();
+
+        // (a) Full unregister; (b) partial-DP unregister; (c) changed replay_ep;
+        // (d) in-place store_backend change keeping replay_ep (gen bump);
+        // (e) unregister+re-reg ABA; (f) idempotent same-DP/URL retry while queued.
+        reg_p(&reg, "s-full", 0, "m", 39991, Some(&e0)).await;
+        reg.unregister(&unreg_req("s-full", 0)).await.unwrap();
+        reg_p(&reg, "s-part", 0, "m", 40100, Some(&e1)).await;
+        reg_p(&reg, "s-part", 1, "m", 40101, None).await;
+        reg.unregister(&unreg_req("s-part", 0)).await.unwrap();
+        reg_p(&reg, "s-ep", 0, "ma", 40110, Some(&e2)).await;
+        reg_p(&reg, "s-ep", 0, "ma", 40111, Some("tcp://127.0.0.1:40199")).await;
+        reg_p(&reg, "s-mod", 0, "ma", 40120, Some(&e3)).await;
+        let mut r_changed = reg_req("s-mod", 0, "ma", Some("tcp://127.0.0.1:40120"), Some(&e3));
+        r_changed.store_backend = "Mooncake".to_string();
+        reg.register(&r_changed).await.unwrap();
+        reg_p(&reg, "s-aba", 0, "m", 40121, Some(&e4)).await;
+        reg.unregister(&unreg_req("s-aba", 0)).await.unwrap();
+        reg_p(&reg, "s-aba", 0, "m", 40121, Some(&e4)).await;
+        reg_p(&reg, "s-idem", 0, "m", 40122, Some(&e5)).await;
+        reg_p(&reg, "s-idem", 0, "m", 40122, Some(&e5)).await;
+
+        drop(permits);
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        for (tag, r) in [("full", &r0), ("part", &r1), ("ep", &r2), ("mod", &r3)] {
+            assert!(r.recv_multipart(0).is_err(), "stale replay ({tag})");
+        }
+        // ABA & idempotent-retry cases: each replays exactly once (never lost, never duplicated).
+        for (tag, router) in [("aba", r4), ("idem", r5)] {
+            let router = send_eof(router).await;
+            let dup = tokio::task::spawn_blocking(move || router.recv_multipart(0))
+                .await
+                .unwrap();
+            assert!(dup.is_err(), "duplicate replay ({tag})");
+        }
+        for (id, dp) in [
+            ("s-part", 1),
+            ("s-ep", 0),
+            ("s-mod", 0),
+            ("s-aba", 0),
+            ("s-idem", 0),
+        ] {
+            let _ = reg.unregister(&unreg_req(id, dp)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_same_dp_lifecycle_races_leave_consistent_state() {
+        let reg = Arc::new(WorkerRegistry::new());
+        // (a) Race register vs unregister on same (inst, dp) across 8 iterations (R-3).
+        for i in 0..8u32 {
+            let e1 = format!("tcp://10.0.1.1:{}", 40200 + i);
+            let e2 = format!("tcp://10.0.1.1:{}", 40300 + i);
+            reg_ep(&reg, "race", 0, "m", Some(&e1), None).await;
+            let (req, unreg) = (
+                reg_req("race", 0, "m", Some(&e2), None),
+                unreg_req("race", 0),
+            );
+            let (a, b) = tokio::join!(reg.register(&req), reg.unregister(&unreg));
+            assert!(a.is_ok() && b.is_ok());
+            let present = reg.instances.read().await.contains_key("race");
+            assert_eq!(sub_eps(&reg, "race", 0).await.len(), usize::from(present));
+            assert_eq!(reg.hbm_ip_index.read().contains_key("10.0.1.1"), present);
+        }
+        let _ = reg.unregister(&unreg_req("race", 0)).await;
+
+        // (b) Race register(epA) vs register(epB) on same (inst, dp) -> single sub & IP (R-3).
+        reg_ep(&reg, "ep-race", 0, "m", Some("tcp://10.0.2.1:40401"), None).await;
+        let ra = reg_req("ep-race", 0, "m", Some("tcp://10.0.2.2:40402"), None);
+        let rb = reg_req("ep-race", 0, "m", Some("tcp://10.0.2.3:40403"), None);
+        let (a, b) = tokio::join!(reg.register(&ra), reg.register(&rb));
+        assert!(a.is_ok() && b.is_ok());
+        let win =
+            reg.instances.read().await["ep-race"].endpoints[&0].medium_endpoints["npu"].clone();
+        let ips: Vec<_> = reg.hbm_ip_index.read().keys().cloned().collect();
+        assert_eq!(sub_eps(&reg, "ep-race", 0).await, vec![win.clone()]);
+        assert_eq!(ips, vec![extract_ip_from_endpoint(&win).unwrap()]);
+        reg.unregister(&unreg_req("ep-race", 0)).await.unwrap();
+        assert!(reg.hbm_ip_index.read().is_empty() && reg.zmq_subscribers.read().await.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn multi_dp_startup_replay_per_dp_and_deduplicates_rereg_and_shared_url() {
+        let (reg, ctx) = (Arc::new(WorkerRegistry::new()), zmq::Context::new());
+        let [(r_dp0, ep0), (r_dp1, ep1), (r_dp2, ep2)] = [0; 3].map(|_| bind_router(&ctx, 2000));
+
+        // Distinct per-DP replay endpoints: BOTH dp=0 and dp=1 trigger initial startup replay.
+        reg_ep(&reg, "mdp", 0, "m", None, Some(&ep0)).await;
+        reg_ep(&reg, "mdp", 1, "m", None, Some(&ep1)).await;
+        let (r_dp0, r_dp1) = tokio::join!(send_eof(r_dp0), send_eof(r_dp1));
+
+        // Re-registering dp=0 and adding dp=2 with shared ep0 must NOT duplicate replay.
+        r_dp0.set_rcvtimeo(120).unwrap();
+        reg_ep(&reg, "mdp", 0, "m", None, Some(&ep0)).await;
+        reg_ep(&reg, "mdp", 2, "m", None, Some(&ep0)).await;
+        let dup = tokio::task::spawn_blocking(move || r_dp0.recv_multipart(0))
+            .await
+            .unwrap();
+        assert!(dup.is_err(), "duplicate replay on {ep0}: {dup:?}");
+
+        // Unregistering + re-registering dp=1 replays once to recover its HBM.
+        reg.unregister(&unreg_req("mdp", 1)).await.unwrap();
+        reg_ep(&reg, "mdp", 1, "m", None, Some(&ep1)).await;
+        let _r_dp1 = send_eof(r_dp1).await;
+
+        // In-place replay_endpoint switch (ep1 -> ep2) without unregister replays ep2.
+        reg_ep(&reg, "mdp", 1, "m", None, Some(&ep2)).await;
+        let _r_dp2 = send_eof(r_dp2).await;
+
+        // Replay default_media never mixes Npu with Cpu/Disk (safe for v0 & v1 identity).
+        let mixed = HashMap::from([(
+            "tcp://10.0.0.1:5557".to_string(),
+            vec![StorageMedium::Npu, StorageMedium::Cpu, StorageMedium::Disk],
+        )]);
+        assert_eq!(
+            replay_default_media(false, &mixed),
+            vec![StorageMedium::Npu]
+        );
+        assert_eq!(
+            replay_default_media(true, &mixed),
+            vec![StorageMedium::Cpu, StorageMedium::Disk]
+        );
+        assert_eq!(
+            replay_default_media(true, &HashMap::new()),
+            vec![StorageMedium::Cpu]
+        );
+        for dp in [0, 1, 2] {
+            let _ = reg.unregister(&unreg_req("mdp", dp)).await;
+        }
     }
 }

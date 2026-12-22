@@ -75,6 +75,16 @@ fn metric_source_for(event_source: EventSource) -> MetricEventSource {
     }
 }
 
+/// RAII guard ensuring a subscriber thread marks `stopped = true` even if the
+/// loop unwinds on panic (preventing `shutdown().await` from hanging 5 s).
+struct StoppedGuard(Arc<AtomicBool>);
+
+impl Drop for StoppedGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 impl ZmqSubscriber {
     /// Create a new ZMQ subscriber and spawn a background task.
     #[allow(clippy::too_many_arguments)]
@@ -135,24 +145,29 @@ impl ZmqSubscriber {
             "ZMQ subscriber starting"
         );
 
-        tokio::task::spawn_blocking(move || {
-            subscriber_loop_with_reconnect(
-                endpoint,
-                model_name,
-                tenant_id,
-                indexer,
-                block_size,
-                backend_id,
-                dp_rank,
-                default_media,
-                event_source,
-                match_mode,
-                hbm_ip_index,
-                metrics,
-                cancel_clone,
-            );
-            stopped_clone.store(true, Ordering::Release);
-        });
+        let thread_name = format!("zmq-sub-{dp_rank}");
+        std::thread::Builder::new()
+            .name(thread_name)
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                let _stopped_guard = StoppedGuard(stopped_clone);
+                subscriber_loop_with_reconnect(
+                    endpoint,
+                    model_name,
+                    tenant_id,
+                    indexer,
+                    block_size,
+                    backend_id,
+                    dp_rank,
+                    default_media,
+                    event_source,
+                    match_mode,
+                    hbm_ip_index,
+                    metrics,
+                    cancel_clone,
+                );
+            })
+            .map_err(|e| KvConductorError::Internal(format!("spawn ZMQ subscriber thread: {e}")))?;
 
         Ok(Self { cancel, stopped })
     }
@@ -162,10 +177,15 @@ impl ZmqSubscriber {
         !self.stopped.load(Ordering::Acquire)
     }
 
-    /// Cancel the subscriber and wait for its background task to exit.
+    /// Signal the background subscriber thread to exit without waiting.
+    pub fn request_cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    /// Cancel the subscriber and wait for its background thread to exit.
     ///
     /// Sets the cancellation token, then polls `stopped` until the
-    /// `spawn_blocking` loop acknowledges completion (5 s timeout).
+    /// subscriber loop acknowledges completion (5 s timeout).
     pub async fn shutdown(&self) {
         self.cancel.cancel();
         let start = std::time::Instant::now();
@@ -190,6 +210,14 @@ impl ZmqSubscriber {
             .socket(zmq::SUB)
             .map_err(|e| KvConductorError::Internal(format!("ZMQ SUB socket: {e}")))?;
 
+        // Never linger on close; cap reconnect backoff at 5s for unreachable legacy endpoints.
+        if let Err(e) = socket.set_linger(0) {
+            tracing::warn!(%endpoint, "ZMQ SUB set_linger(0) failed: {e}");
+        }
+        if let Err(e) = socket.set_reconnect_ivl_max(5000) {
+            tracing::warn!(%endpoint, "ZMQ SUB set_reconnect_ivl_max(5000) failed: {e}");
+        }
+
         socket
             .set_ipv6(true)
             .map_err(|e| KvConductorError::Internal(format!("ZMQ SUB IPv6: {e}")))?;
@@ -202,7 +230,7 @@ impl ZmqSubscriber {
             .map_err(|e| KvConductorError::Internal(format!("ZMQ subscribe: {e}")))?;
 
         socket
-            .set_rcvtimeo(500)
+            .set_rcvtimeo(100)
             .map_err(|e| KvConductorError::Internal(format!("ZMQ rcvtimeo: {e}")))?;
 
         Ok(socket)
@@ -223,6 +251,51 @@ impl Drop for ZmqSubscriber {
 // Connection / reconnection loop
 // ---------------------------------------------------------------------------
 
+/// Shared pool of 8 ZMQ contexts (~8,184 sockets, ~16 I/O threads total).
+fn shared_zmq_context_pool() -> &'static [zmq::Context] {
+    const POOL_SIZE: usize = 8;
+    static POOL: std::sync::OnceLock<Vec<zmq::Context>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        (0..POOL_SIZE)
+            .map(|_| {
+                let ctx = zmq::Context::new();
+                let _ = ctx.set_io_threads(1);
+                ctx
+            })
+            .collect()
+    })
+}
+
+fn shared_zmq_context() -> &'static zmq::Context {
+    use std::sync::atomic::AtomicUsize;
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let pool = shared_zmq_context_pool();
+    let idx = NEXT.fetch_add(1, Ordering::Relaxed) % pool.len();
+    &pool[idx]
+}
+
+/// Independent round-robin counter for ephemeral DEALER replay sockets.
+fn shared_zmq_context_for_replay() -> &'static zmq::Context {
+    use std::sync::atomic::AtomicUsize;
+    static NEXT_REPLAY: AtomicUsize = AtomicUsize::new(0);
+    let pool = shared_zmq_context_pool();
+    let idx = NEXT_REPLAY.fetch_add(1, Ordering::Relaxed) % pool.len();
+    &pool[idx]
+}
+
+/// Sleep up to `delay`, waking within <=100 ms if `cancel` is triggered.
+fn sleep_cancellable(delay: Duration, cancel: &CancellationToken) {
+    const SLICE: Duration = Duration::from_millis(100);
+    let deadline = std::time::Instant::now() + delay;
+    while !cancel.is_cancelled() {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        std::thread::sleep((deadline - now).min(SLICE));
+    }
+}
+
 /// Outer loop: reconnect on fatal errors with exponential backoff.
 #[allow(clippy::too_many_arguments)]
 fn subscriber_loop_with_reconnect(
@@ -241,7 +314,7 @@ fn subscriber_loop_with_reconnect(
     cancel: CancellationToken,
 ) {
     let mut retry_delay = INITIAL_RETRY_DELAY;
-    let ctx = zmq::Context::new();
+    let ctx = shared_zmq_context();
     let metric_source = metric_source_for(event_source);
 
     loop {
@@ -249,7 +322,7 @@ fn subscriber_loop_with_reconnect(
             break;
         }
 
-        match ZmqSubscriber::create_socket(&ctx, &endpoint) {
+        match ZmqSubscriber::create_socket(ctx, &endpoint) {
             Ok(socket) => {
                 tracing::info!(%endpoint, %backend_id, dp_rank, "ZMQ subscriber connected");
                 retry_delay = INITIAL_RETRY_DELAY;
@@ -292,7 +365,7 @@ fn subscriber_loop_with_reconnect(
             delay_ms = retry_delay.as_millis(),
             "ZMQ reconnecting"
         );
-        std::thread::sleep(retry_delay);
+        sleep_cancellable(retry_delay, &cancel);
         retry_delay = (retry_delay * 2).min(MAX_RETRY_DELAY);
     }
 
@@ -336,7 +409,9 @@ fn subscriber_loop(
         // ZMQ PUB-SUB guarantees atomic delivery of multipart messages —
         // recv_multipart avoids protocol desync where a partial read
         // leaves leftover frames in the socket buffer.
-        let parts = match socket.recv_multipart(zmq::DONTWAIT) {
+        // Block up to ZMQ_RCVTIMEO (100 ms) so idle subscribers sleep instead
+        // of busy-spinning 100% CPU per DP in large P+D clusters.
+        let parts = match socket.recv_multipart(0) {
             Ok(parts) => parts,
             Err(e) => {
                 if zmq_errno_reasonable(&e) {
@@ -709,7 +784,7 @@ pub fn replay_events_with_metrics(
     replay_endpoint: &str,
     model_name: &str,
     tenant_id: &str,
-    _block_size: u32,
+    block_size: u32,
     indexer: &Indexer,
     backend_id: &str,
     event_source: EventSource,
@@ -717,7 +792,47 @@ pub fn replay_events_with_metrics(
     hbm_ip_index: &Option<HbmIpIndex>,
     metrics: Option<&ConductorMetrics>,
 ) {
-    let ctx = zmq::Context::new();
+    let default_media: &[StorageMedium] = match event_source {
+        EventSource::Pool => &[StorageMedium::Cpu],
+        EventSource::Engine => &[StorageMedium::Npu],
+    };
+    replay_events_for_worker(
+        replay_endpoint,
+        model_name,
+        tenant_id,
+        block_size,
+        indexer,
+        backend_id,
+        0,
+        default_media,
+        event_source,
+        match_mode,
+        hbm_ip_index,
+        metrics,
+    );
+}
+
+/// Replay buffered KV events for a specific registered `(backend_id, dp_rank)`
+/// and `default_media` set so wire batches omitting `medium` (e.g.
+/// `AllBlocksCleared` or `omit_defaults=True`) or omitting `dp_rank` (`null`)
+/// fall back to the worker's registered media and DP rank instead of being
+/// dropped or misrouted to DP 0.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn replay_events_for_worker(
+    replay_endpoint: &str,
+    model_name: &str,
+    tenant_id: &str,
+    block_size: u32,
+    indexer: &Indexer,
+    backend_id: &str,
+    dp_rank: u32,
+    default_media: &[StorageMedium],
+    event_source: EventSource,
+    match_mode: MatchMode,
+    hbm_ip_index: &Option<HbmIpIndex>,
+    metrics: Option<&ConductorMetrics>,
+) {
+    let ctx = shared_zmq_context_for_replay();
     let socket = match ctx.socket(zmq::DEALER) {
         Ok(s) => s,
         Err(e) => {
@@ -725,6 +840,8 @@ pub fn replay_events_with_metrics(
             return;
         }
     };
+    // Discard unsent replay requests immediately on drop.
+    let _ = socket.set_linger(0);
     if let Err(e) = socket.set_ipv6(true) {
         tracing::warn!(%replay_endpoint, "replay: failed to enable IPv6: {e}");
         return;
@@ -747,22 +864,18 @@ pub fn replay_events_with_metrics(
     let mut batch_count: u64 = 0;
     let mut event_count: u64 = 0;
     let mut last_seq: Option<u64> = None;
-    loop {
-        let delim = match socket.recv_msg(0) {
-            Ok(m) => m,
-            Err(_) => break,
+    while let Ok(parts) = socket.recv_multipart(0) {
+        // Legacy vLLM: [b"", seq, payload]; vLLM >=0.14: [b"", topic, seq, payload].
+        let (seq_bytes, payload_bytes): (&[u8], &[u8]) = match parts.as_slice() {
+            [_, seq, payload] | [_, _, seq, payload] => (seq, payload),
+            _ => {
+                if let Some(m) = metrics {
+                    m.record_event(MetricEventSource::Replay, MetricEventStatus::Dropped, 1);
+                }
+                tracing::warn!(%replay_endpoint, frames = parts.len(), "replay: bad frame count");
+                break;
+            }
         };
-        let seq_msg = match socket.recv_msg(0) {
-            Ok(m) => m,
-            Err(_) => break,
-        };
-        let payload_msg = match socket.recv_msg(0) {
-            Ok(m) => m,
-            Err(_) => break,
-        };
-        drop(delim);
-
-        let seq_bytes: &[u8] = &seq_msg;
         if seq_bytes.len() != 8 {
             if let Some(m) = metrics {
                 m.record_event(MetricEventSource::Replay, MetricEventStatus::Dropped, 1);
@@ -780,8 +893,6 @@ pub fn replay_events_with_metrics(
             m.observe_sequence(MetricEventSource::Replay, &mut last_seq, seq);
         }
 
-        let payload_bytes: &[u8] = &payload_msg;
-
         // Pool replay uses the same wire-format dispatch as live pool ingestion.
         // Untagged pool maps must not be accepted as unknown vLLM events.
         if event_source == EventSource::Pool {
@@ -792,9 +903,9 @@ pub fn replay_events_with_metrics(
                 model_name,
                 tenant_id,
                 backend_id,
-                _block_size,
-                0,
-                &[],
+                block_size,
+                dp_rank,
+                default_media,
                 event_source,
                 match_mode,
                 hbm_ip_index,
@@ -808,7 +919,9 @@ pub fn replay_events_with_metrics(
         }
 
         // Engine replay: vLLM first, then the legacy pool batch fallback.
-        if let Some((vllm_events, bdp)) = events::parse_vllm_batch(payload_bytes) {
+        if let Some((vllm_events, bdp)) =
+            events::vllm::parse_vllm_batch_with_default_dp(payload_bytes, dp_rank)
+        {
             batch_count += 1;
             let mut batch_had_error = false;
             if let Some(m) = metrics {
@@ -827,10 +940,10 @@ pub fn replay_events_with_metrics(
                     tenant_id,
                     backend_id,
                     bdp,
-                    &[],
+                    default_media,
                     match_mode,
                     hbm_ip_index,
-                    _block_size,
+                    block_size,
                 ) {
                     batch_had_error = true;
                     if let Some(m) = metrics {
@@ -845,8 +958,9 @@ pub fn replay_events_with_metrics(
                 m.record_event_batch(MetricEventSource::Replay, !batch_had_error);
             }
         } else if let Ok((_ts, events_vec, bdp)) =
-            rmp_serde::from_slice::<(i64, Vec<PoolEvent>, u32)>(payload_bytes)
+            rmp_serde::from_slice::<(i64, Vec<PoolEvent>, Option<u32>)>(payload_bytes)
         {
+            let resolved_dp = bdp.unwrap_or(dp_rank);
             batch_count += 1;
             let mut batch_had_error = false;
             if let Some(m) = metrics {
@@ -864,8 +978,8 @@ pub fn replay_events_with_metrics(
                     model_name,
                     tenant_id,
                     backend_id,
-                    bdp,
-                    &[],
+                    resolved_dp,
+                    default_media,
                     match_mode,
                     hbm_ip_index,
                 ) {
@@ -911,5 +1025,150 @@ mod tests {
             event_source_for_media(&[StorageMedium::Npu]),
             EventSource::Engine
         );
+    }
+
+    #[test]
+    fn shared_zmq_context_pool_bounds_count_and_isolates_replay_counter() {
+        use std::collections::HashSet;
+        let (mut sub_ptrs, mut replay_ptrs) = (HashSet::new(), HashSet::new());
+        // Interleaving 1:1 would stride-2 alias onto 4 slots if counters were shared.
+        for _ in 0..64 {
+            let sub_ctx = super::shared_zmq_context();
+            assert_eq!(sub_ctx.get_io_threads().unwrap(), 1);
+            sub_ptrs.insert(sub_ctx as *const zmq::Context);
+            replay_ptrs.insert(super::shared_zmq_context_for_replay() as *const zmq::Context);
+        }
+        assert_eq!((sub_ptrs.len(), replay_ptrs.len()), (8, 8));
+    }
+
+    #[test]
+    fn socket_options_stopped_guard_and_cancellable_sleep() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        use std::time::Duration;
+        let sock =
+            super::ZmqSubscriber::create_socket(super::shared_zmq_context(), "tcp://127.0.0.1:1")
+                .unwrap();
+        assert_eq!(
+            (
+                sock.get_linger().unwrap(),
+                sock.get_reconnect_ivl_max().unwrap(),
+                sock.get_rcvtimeo().unwrap()
+            ),
+            (0, 5000, 100)
+        );
+
+        let stopped = Arc::new(AtomicBool::new(false));
+        let sc = Arc::clone(&stopped);
+        assert!(std::panic::catch_unwind(move || {
+            let _g = super::StoppedGuard(sc);
+            panic!("boom");
+        })
+        .is_err());
+        assert!(stopped.load(Ordering::Acquire));
+
+        let cancel = super::CancellationToken::new();
+        let cc = cancel.clone();
+        let h = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            cc.cancel();
+        });
+        let t0 = std::time::Instant::now();
+        super::sleep_cancellable(Duration::from_secs(30), &cancel);
+        h.join().unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn replay_applies_default_media_and_dp_rank_fallback_and_clears_target_dp() {
+        let zctx = zmq::Context::new();
+        let router = zctx.socket(zmq::ROUTER).unwrap();
+        let _ = (router.set_linger(0), router.set_rcvtimeo(2000));
+        router.bind("tcp://127.0.0.1:*").unwrap();
+        let ep = router.get_last_endpoint().unwrap().unwrap();
+
+        let (tok_a, tok_b): (Vec<i64>, Vec<i64>) = ((1..=4).collect(), (5..=8).collect());
+        let b_dp2 = rmp_serde::to_vec(&serde_json::json!([
+            1.0,
+            [{"type": "BlockStored", "block_hashes": [101], "token_ids": tok_a, "block_size": 4}],
+            serde_json::Value::Null
+        ]))
+        .unwrap();
+        let b_dp3 = rmp_serde::to_vec(&serde_json::json!([
+            2.0,
+            [{"type": "BlockStored", "block_hashes": [202], "token_ids": tok_b, "block_size": 4}],
+            3
+        ]))
+        .unwrap();
+        let b_clr = rmp_serde::to_vec(&serde_json::json!([
+            3.0,
+            [{"type": "AllBlocksCleared"}],
+            serde_json::Value::Null
+        ]))
+        .unwrap();
+        let srv = std::thread::spawn(move || {
+            for (r, batches) in [vec![b_dp2, b_dp3], vec![b_clr]].into_iter().enumerate() {
+                let id = router.recv_multipart(0).unwrap().remove(0);
+                let send = |seq: &[u8], body: &[u8]| {
+                    let mut f: Vec<&[u8]> = vec![&id, b""];
+                    if r == 0 {
+                        f.push(b"kv-events");
+                    }
+                    f.extend([seq, body]);
+                    router.send_multipart(f, 0).unwrap();
+                };
+                for (seq, p) in batches.iter().enumerate() {
+                    send(&(seq as u64).to_be_bytes(), p);
+                }
+                send(&u64::MAX.to_be_bytes(), b"");
+            }
+        });
+
+        let indexer = crate::indexer::Indexer::new();
+        indexer.get_or_create("m", "default");
+        let run = || {
+            super::replay_events_for_worker(
+                &ep,
+                "m",
+                "default",
+                4,
+                &indexer,
+                "vllm-p-1",
+                2,
+                &[StorageMedium::Npu],
+                EventSource::Engine,
+                crate::backend::MatchMode::None,
+                &None,
+                None,
+            );
+        };
+        let npu_hit = |toks: &[i64], dp: &str| {
+            indexer
+                .query("m", "default", toks, 4)
+                .ok()
+                .and_then(|r| {
+                    r.tenants
+                        .get("default")
+                        .and_then(|t| t.get("vllm-p-1"))
+                        .and_then(|d| d.dp.get(dp))
+                        .map(|b| b.npu_blocks)
+                })
+                .unwrap_or(0)
+        };
+
+        run();
+        assert_eq!(
+            (
+                npu_hit(&tok_a, "0"),
+                npu_hit(&tok_a, "2"),
+                npu_hit(&tok_b, "3")
+            ),
+            (0, 1, 1)
+        );
+        run();
+        assert_eq!((npu_hit(&tok_a, "2"), npu_hit(&tok_b, "3")), (0, 1));
+        srv.join().unwrap();
     }
 }
