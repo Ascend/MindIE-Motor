@@ -39,6 +39,41 @@ MemCache 由集中式的 `MetaService`（管理全局元数据）和运行在各
 
 调整预留容量的步骤见 [MemFabric 大页配置](https://memfabric-hybrid.readthedocs.io/zh-cn/latest/wiki/user_guide/memory_transport/大页配置/)。
 
+### A2/A5 的 MemCache 大页配置
+
+在 Kubernetes 上使用 2 MiB 静态大页时，先按下文表 2 选择 `kv_cache_store_config.local_service_mode`。两种模式的 `ock.mmc.local_service.dram.size` 含义不同。
+
+- **`inprocess` 按 worker 数计算。** 每个使用 MemCache 的 vLLM worker 在进程内分配自己的 DRAM 池。单个 Pod 的大页配额 = 每个 worker 的有效容量 × 该 Pod 内使用 MemCache 的 worker 数。仅当每张卡运行一个这样的 worker 时，才可直接乘以卡数。
+- **`standalone` 按独立服务的总容量计算，不乘卡数或 worker 数。** 在 A5 Device UB 环境中，NodeManager 在同一节点上最多拉起一个独立的 LocalService。运行该服务的 Pod 按池容量申请一次大页，其他 worker 作为客户端共享该池。
+
+下表以 `16GB` 为例对比两种模式。`inprocess` 每卡运行一个使用 MemCache 的 worker，`standalone` 的配额针对运行独立服务的 Pod。
+
+| 模式 | 设置 `dram.size` 的文件 | 4 卡 Pod | 8 卡 Pod |
+| --- | --- | --- | --- |
+| A2、A5 `inprocess` | `mmc-local-inprocess.conf`，每个 worker 为 `16GB` | `64Gi` | `128Gi` |
+| A5 `standalone` | `mmc-local-standalone.conf`，独立服务总容量为 `16GB` | `16Gi` | `16Gi` |
+
+1. 在 `examples/deployer/startup/roles/kv_store_backends/memcache/` 下按需修改上表中的配置文件。修改容量、切换模式或调整 `inprocess` 的 worker 数后，请重新计算配额并手动修改 YAML。
+
+   - A5 `inprocess` 保留模板的 `0GB` 时，启动脚本使用 `env.json` 中的 `motor_common_env.MMC_A5_INPROCESS_DRAM_SIZE`，未设置时每个 worker 使用 `16GB`。按替换后的值计算配额。
+   - A5 `standalone` 的 worker 配置 `mmc-local-inprocess.conf` 保持 `0GB`。部署前必须将 `mmc-local-standalone.conf` 中的 `0GB` 改为正数，否则 NodeManager 启动校验失败。
+
+2. 在 `examples/deployer/yaml_template/` 下修改实际使用的模板。`infer_service_set` 使用 `infer_service_template.yaml`，`multi_deployment` 使用 `engine_template.yaml`。将引擎容器的 `resources.requests.hugepages-2Mi` 和 `resources.limits.hugepages-2Mi` 设为相同的计算值。多个 Pod 组成一个实例时，分别计算各 Pod 的配额。
+
+   例如，8 卡 Pod 运行一个 `standalone` 服务时，在 `mmc-local-standalone.conf` 中设置 `ock.mmc.local_service.dram.size = 16GB`，在 `mmc-local-inprocess.conf` 中保持 `0GB`。将以下两项合并到引擎容器已有的 `resources` 中，保留其他资源配置。
+
+   ```yaml
+   resources:
+     requests:
+       hugepages-2Mi: 16Gi
+     limits:
+       hugepages-2Mi: 16Gi
+   ```
+
+   如果进程通过 `/dev/hugepages` 使用宿主机大页，请确认节点已在该目录挂载 2 MiB 的 `hugetlbfs`，并用 `hostPath` 将该目录挂载到容器内的同一路径。已有挂载可直接复用，同一容器的两个挂载路径无需重复计算配额。
+
+3. 在 `examples/deployer/` 下运行 `python3 deploy.py --config_dir <配置目录> --dry-run`。检查 `output_yamls/` 中生成的配额和挂载，确认候选节点有足够的空闲大页和可调度的 `hugepages-2Mi` 资源。配额过大可能导致 Pod 无法调度，过小可能导致池分配失败或实际容量不足。
+
 ### 使用样例
 
 在 P/D 分离服务部署基础上，先完成步骤 1～3，启用基础 DRAM 池化；根据需要完成步骤 4～6 的可选配置，最后按步骤 7 部署服务。
@@ -91,7 +126,7 @@ MemCache 由集中式的 `MetaService`（管理全局元数据）和运行在各
 
      1. 配置 DRAM 容量（`mmc-local-inprocess.conf` 中的默认值为 `0GB`）：
         - Atlas 800I A2推理服务器和 Atlas 800I A3超节点服务器：将 `ock.mmc.local_service.dram.size` 设为每个 worker 的 DRAM 容量，且须大于 0，例如 `16GB`。
-        - Ascend 950PR系列产品：保持 `mmc-local-inprocess.conf` 中的 `0GB`。启动脚本会将其替换为 `env.json` 的 `motor_common_env.MMC_A5_INPROCESS_DRAM_SIZE`；未配置该值时使用 `16GB`。
+        - Ascend 950PR系列产品：在 `mmc-local-inprocess.conf` 中将 `ock.mmc.local_service.dram.size` 设为每个 worker 的容量，例如 `16GB`。仅当保留模板的 `0GB` 时，启动脚本才读取 `env.json` 中的 `motor_common_env.MMC_A5_INPROCESS_DRAM_SIZE`，未配置该值时使用 `16GB`。
      2. 在 `user_config.json` 顶层配置 `kv_cache_store_config`（`local_service_mode` 可省略或设为 `"inprocess"`）：
 
         ```json
@@ -259,7 +294,7 @@ MemCache 由集中式的 `MetaService`（管理全局元数据）和运行在各
    启用 PD 分离 + MemCache 共享池 L2 亲和需同时核对 **3 个文件**（完整可复制配置与部署后 3 步自检见 [PD 分离 + MemCache 共享池 L2 亲和最小配置清单](../kvcache_affinity.md#memcache-l2-checklist)）：
    - **`user_config.json`**：配置 `prefill_scheduler_type: "kv_cache_affinity"`、引擎 `kv-events-config`，以及顶层 `kv_conductor_config`（**须同时显式设置 `"store_backend": "Memcache"` 与 `pool_endpoint`**；仅省略 `store_backend` 会按默认 `Mooncake` 注册为 `mooncake-pool` 影响观测与排障，若同时漏配 `pool_endpoint` 或未注入 `KVS_MASTER_SERVICE` 则会输出 `No pool_endpoint for Mooncake, skipping pool registration` 并跳过注册导致 `cpu_blocks=0`；另须配置 `block_size`、`global_hit: true` 及 `kv_affinity.w_cpu_remote`）。
    - **`examples/deployer/startup/roles/kv_store_backends/memcache/memcache_meta_service.py`**：取消 4 行 `kv_events_*` 注释，确保 `kv_events_model_name` 严格等于引擎 `served_model_name`（不要填权重目录路径 `model`）。
-   - **`examples/deployer/startup/roles/kv_store_backends/memcache/mmc-local-standalone.conf`**（`inprocess` 模式对应 `mmc-local-inprocess.conf`）：确认 `ock.mmc.local_service.dram.size > 0GB`（模板默认 `0GB` 不会分配 DRAM）且 `protocol` 与当前硬件平台匹配。
+   - **`examples/deployer/startup/roles/kv_store_backends/memcache/mmc-local-standalone.conf`**（`inprocess` 模式对应 `mmc-local-inprocess.conf`）：确认提供 DRAM 池的进程在启动脚本处理后实际生效的 `ock.mmc.local_service.dram.size` 大于 `0GB`，且 `protocol` 与当前硬件平台匹配。
 
    启用前请确认 `memcache_hybrid` 版本不低于 v1.2.0。MemCache 侧事件广播操作步骤如下：
 
