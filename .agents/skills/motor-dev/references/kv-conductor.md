@@ -245,50 +245,43 @@ disk_tiers: Arc<LowerTierIndexer>
 
 ### Scoring Model
 
-Per DP, Conductor exclusive-partitions absolute coverage ends (NPU > CPU > Disk):
+Per DP, when `include_global=false` (default), Conductor exclusive-partitions
+strict local contiguous absolute coverage ends (NPU > CPU > Disk):
 
 ``` text
 npu_blocks  = npu_end
 cpu_blocks  = max(0, cpu_end - npu_end)
 disk_blocks = max(0, disk_end - max(npu_end, cpu_end))
-matched_tokens = (npu + cpu + disk) × block_size   # unweighted coverage
+matched_tokens = (npu_blocks + cpu_blocks + disk_blocks) × block_size   # == max(npu_end, cpu_end, disk_end) × block_size when include_global=false
 longest_matched = max(matched_tokens over DP ranks)
 ```
 
-The conductor reports **raw coverage**, not weighted scores — the old
-`--hbm-weight/--cpu-weight/--disk-weight` CLI flags and `total_score`
-response field no longer exist. A second, ownership-agnostic pass reports the
-shared-pool view (`annotate_global_coverage` / `GlobalWalker`; `query_global_hits`
-remains the simple one-shot helper used by tests, not the production path):
+When `include_global=true`, `annotate_global_coverage` / `GlobalWalker` runs a second
+ownership-agnostic pass recording RLE half-open owner intervals `(u32, u32)` per
+`(instance_id, dp_rank)` (skipping zero-local-hit emission):
 
 ``` text
 cpu_global_hit  = max(0, cpu_pool_end  - npu_end)
 disk_global_hit = max(0, disk_pool_end - max(npu_end, cpu_pool_end))
-# instance-level fields are the pool-root hits, used as the fallback for
-# DP ranks absent from the sparse DP map.
+# instance-level fields are pool-root hits (fallback for DPs absent from sparse DP map).
 ```
 
-Local fields stay node-attributed; global fields may stitch blocks stored by
-different nodes. Per-DP global continuation still starts from that DP's own HBM
-breakpoint, so a DP cannot borrow another DP's longer breakpoint.
+Under `include_global=true`, `cpu_blocks` counts locally-owned blocks in `[npu_end, cpu_pool_end)`
+and `disk_blocks` counts local contiguous Disk blocks below `disk_base = max(npu_end, cpu_pool_end)`
+(excluding NPU/local CPU) plus locally-owned Disk blocks in `[disk_base, disk_pool_end)`. Strict
+local contiguous ends stay in `cpu_end`/`disk_end`, and per-DP global continuation still seeds
+only from that DP's own HBM breakpoint.
 
-Coordinator `kv_cache_affinity` applies tier weights when ranking; remote
-coverage is derived from the global hits and the local farthest end:
-
-``` text
-local_end   = max(npu_end, cpu_end, disk_end)
-cg_end      = npu_end + cpu_global_hit
-dg_end      = max(npu_end, cg_end) + disk_global_hit
-cpu_remote  = max(0, cg_end - local_end)
-disk_remote = max(0, dg_end - max(local_end, cg_end))
-affinity_matched = round((npu×w_npu + cpu×w_cpu + disk×w_disk
-                        + cpu_remote×w_cpu_remote + disk_remote×w_disk_remote) × block_size)
-```
-
-Defaults in `SchedulerConfig.kv_affinity`: `w_npu=1.0`, `w_cpu=1.0`,
-`w_disk=0.0`, `w_cpu_remote=0.0`, `w_disk_remote=0.0` (non-negative). The
-remote weights are opt-in for shared pools; with both zero, behavior is
-identical to the local-only model. Coordinator caps `affinity_matched` to `isl`.
+Coordinator `kv_cache_affinity` applies tier weights (`w_npu=1.0`, `w_cpu=1.0`, `w_disk=0.0`,
+`w_cpu_remote=0.0`, `w_disk_remote=0.0`) and caps `affinity_matched` to `isl`. When a tier's
+remote weight is `<= 0`, Coordinator clamps `eff_cpu`/`eff_disk` back to strict contiguous
+coverage (`min(cpu_blocks, max(0, cpu_end - npu_end))` / `min(disk_blocks, max(0, disk_end - max(npu_end, cpu_end)))`) so scattered
+blocks never leak into scoring, `any_instance`, or SGLang DP pinning. Remote blocks are derived
+with disjoint bounds (`local_end`, `cg_end`, `local_disk_below_cg`) so neither scattered local
+blocks nor local Disk below `cg_end` are double-counted. In the `scheduled` log
+(`_tier_hit_tokens`), non-zero `cpu_blocks`/`disk_blocks` anchor on upstream coverage end while
+preserving `cpu_end`/`disk_end` when exclusive counts are 0, and expand to `*_global_hit` when
+the corresponding remote weight is enabled.
 
 `/query` and `/query_by_hash` accept `include_global` (default `false`). The
 pool-global Phase 4 walk is opt-in; when `false` the global fields are zero. The
@@ -454,12 +447,12 @@ Three pool backends supported, each with different event broadcast semantics:
 
 ### Mooncake/Memcache (`IpOnly`)
 
-Pool events from the central master carry `backend_id` (node IP). The conductor resolves this IP against `hbm_ip_index` — a map of `node_ip → [(instance_id, dp_rank)]` built during HBM registration. The event hash is recorded for **every** HBM-registered DP on that node. KV events do not carry an exact `dp_rank` — this avoids per-DP event routing overhead.
+Pool events from the central master carry `backend_id` (node IP). The conductor resolves this IP against `hbm_ip_index` — a deduplicated map of `node_ip → [(instance_id, dp_rank)]` built during P/D/U HBM registration (`update_hbm_ip_index_entries()` deduplicates `(instance_id, dp_rank)` and purges stale IPs on re-registration or HTTP-only switch). The event hash is recorded for **every** HBM-registered DP on that node. KV events do not carry an exact `dp_rank` — this avoids per-DP event routing overhead.
 
 ### YuanRong (NPU `None`, CPU/Disk `IpOnly`)
 
 NPU events still arrive on a per-DP ZMQ PUB port; the subscriber is tied to that
-`dp_rank` (`MatchMode::None`). CPU and Disk are published once per node. A
+`dp_rank` (`MatchMode::None`). CPU and Disk are published once per node across P/D/U nodes. A
 cpu/disk-only `/register` (no NPU keys) is treated as a node-level pool
 subscriber (`MatchMode::IpOnly`): the node's HBM-registered DPs are looked up
 in `hbm_ip_index` and the event is recorded for every DP on that IP. Deduplication:
@@ -484,7 +477,9 @@ engine replay retains its vLLM-first, legacy-pool fallback for compatibility.
 
 The former vLLM bare / Pool legacy array (`ZmqEventMap`) / Pool bare formats have been removed — the `ZmqEventMap` type no longer exists.
 
-**Reconnection:** `subscriber_loop_with_reconnect()` uses exponential backoff (100ms → 30s max). On disconnect, the subscriber reconnects and resumes ingestion.
+**Subscriber threading, Context pool, & Reconnection:** Each `ZmqSubscriber` runs on a dedicated OS thread (`zmq-sub-<dp>`, 1 MiB stack, RAII `StoppedGuard`), drawing from 8 shared `zmq::Context` instances (with a separate `shared_zmq_context_for_replay()` counter), setting `ZMQ_LINGER=0`, `ZMQ_RECONNECT_IVL_MAX=5000`, `rcvtimeo=100ms`, and cancellable 100ms backoff slices (100ms → 30s). See `bug-fix-history/kv_conductor/zmq-subscriber-scaling-and-linger.md`.
+
+**Eviction & re-offload pending-state isolation:** Re-offloading an already-confirmed hash refreshes `state.content` in-place (preserving `offload ∩ content = ∅` and CPU→Disk migration). `StorageMedium::Npu | StorageMedium::Unknown` evictions never touch `offload_pool_state`; CPU/Disk evictions removing `state.offload` still emit tree removals to prevent multi-DP ghosts after TTL expiry. See `bug-fix-history/kv_conductor/evict-pending-blocks-ghost.md`.
 
 **FlexHash:** Polymorphic u64 deserializer for vLLM's `ExternalBlockHash = bytes | int`:
 
@@ -498,35 +493,24 @@ hashes by taking the trailing eight bytes; do not document the typed path as rej
 ### Replay on Registration
 
 Coordinator resolves the configured replay endpoint pattern using IP and DP rank. An endpoint-level
-`kv_replay_port` (standalone CLI `--kv-replay-port`, one base per Prefill group) overrides the replay
+`kv_replay_port` (standalone CLI `--kv-replay-port`, one base per Prefill group or per Prefill+Decode group) overrides the replay
 port independently of `kv_events_port`; expanded single-HTTP DPs use the same rank offset as live
 events. Without an override, replay retains the configured base + rank. An empty replay pattern
 disables replay even when a port override is supplied.
 
-When a `/register` payload includes a `replay_endpoint` (and the instance is not already registered), the conductor starts a **ZMQ DEALER → ROUTER replay** session with the engine:
+When a `/register` payload includes a `replay_endpoint` URL not already registered on that instance, the conductor starts a **ZMQ DEALER → ROUTER replay** session with the engine:
 
-1. DEALER sends `[b"", start_seq: u64 BE]` (start_seq = 0)
+1. DEALER sends `[b"", start_seq: u64 BE]` (start_seq = 0) with `ZMQ_LINGER=0`, `rcvtimeo=2000ms`, `sndtimeo=2000ms`
 2. ROUTER replies `[b"", seq: u64 BE, msgpack_payload]` per buffered batch
 3. End-of-stream: `seq == u64::MAX` (0xFFFFFFFFFFFFFFFF)
 
-Replay runs synchronously in a `spawn_blocking` task (blocking ZMQ I/O off the tokio runtime). Registration resolves the routing identity, matching mode, and HBM IP index once for both live ingestion and replay: YuanRong node pools use the node IP extracted from their CPU/Disk endpoint, including when events omit `backend_id`; engine registrations retain their instance ID. Pool replay uses the live pool wire-format dispatcher, bypassing vLLM parsing so untagged pool maps cannot be swallowed as unknown engine events. Engine replay tries vLLM batches followed by the legacy pool batch fallback. If the same instance re-registers later (`instance_exists`), replay is skipped. Replay runs asynchronously relative to queries; there is no query readiness gate around it.
+Replay runs in `tokio::task::spawn_blocking` via `replay_events_for_worker()` gated by `WorkerRegistry::replay_semaphore` (`MAX_CONCURRENT_REPLAYS = 32`); after acquiring a permit, it re-verifies `(model_name, tenant_id, store_backend)` and the DP's monotonic `EndpointInfo::generation` (`#[serde(skip)]`) to skip stale or superseded tasks. Registration evaluates `!replay_ep_already_registered` under `instances.write()`, so distinct per-DP replay ports and in-place replay-URL switches replay once while unchanged re-registrations and shared-URL DPs deduplicate. Replay passes the worker's registered `default_media` and `dp_rank` fallback (`parse_vllm_batch_with_default_dp()`), so `AllBlocksCleared` and omitted `medium`/`dp_rank` frames apply to the right worker instead of dropping or defaulting to DP 0. Routing identity, `MatchMode`, and `hbm_ip_index` are resolved once for live ingestion and replay; pool replay uses the pool wire dispatcher directly. Replay runs asynchronously with no query readiness gate.
 
-### Re-registration
+### Re-registration & Unregistration
 
-Re-registering an existing `(instance_id, dp_rank)` stops the old ZMQ subscribers and:
+Per-`(instance_id, dp_rank)` register/unregister calls serialize on a 256-stripe async lock (`dp_op_locks`), extract and cancel old subscribers via `take_and_cancel_subscribers()`, await `shutdown()` outside global locks, and update `hbm_ip_index` atomically on commit after subscriber spawn succeeds (purging stale IPs on IP change or HTTP-only switch). Re-registering with a changed backend drops old tree data (`remove_worker_all_media`); same-backend re-registration preserves tree data and updates endpoints.
 
-- If the backend type changed → drops the radix-tree / lower-tier data for the old registration (`remove_worker_all_media`) and clears its HBM IP index entries
-- If the backend is unchanged → preserves tree data and only updates endpoint info
-
-This lets clients fix misconfigured endpoints by simply re-registering, without a restart or explicit unregister.
-
-Coordinator's periodic reconciliation defaults to off (`re_register_interval_sec=0`).
-When enabled, it re-registers missing P/U DPs and reconciles YuanRong node-pool caches against
-`GET /workers`; a missing node pool alone does not rebuild still-registered HBM subscribers.
-Node pools are keyed by `(IP, model)` and unregistered after their last DP reference leaves.
-Mooncake/Memcache central pools are not repaired by this periodic branch. Coordinator's YuanRong
-node-pool payload does not automatically include replay_endpoint. Rust replay is still gated by
-first instance ID, not first DP; registry readiness is not full index-recovery readiness.
+Coordinator registers P/D/U uniformly (`_KVA_ROLES = {ROLE_P, ROLE_D, ROLE_U}`, Decode named `{engine}-decode-{id}`), guards co-located legacy Decode against Prefill ZMQ port collisions, protects shared caches with `_state_lock` (`RLock`), and falls back empty `model_path` to the first KVA instance's `model_name`. Periodic reconciliation (`re_register_interval_sec`, default `0`) probes `get_registered_services(raise_on_error=True)` and resyncs missing P/D/U DPs, YuanRong node pools, and centralized Mooncake/Memcache pools (`(<backend>-pool, 0)`). `InstanceManager._apply_set_diff()` also unregisters removed instances on `SET` snapshots. Node pools are keyed by `(IP, model)` and unregistered after their last DP leaves.
 
 ---
 
@@ -559,16 +543,19 @@ Indexer.query(model, tenant, token_ids, block_size)
   ├─ Disk lower_tier_lookup(merge(hbm_breaks, cpu_breaks) per DP)
   │   Same root + filtered resume as CPU.
   │
-  ├─ Pool-global view (annotate_global_coverage / GlobalWalker)
+  ├─ Pool-global view (annotate_global_coverage / GlobalWalker, only when include_global=true)
   │   GlobalWalker ignores owner filtering; edge existence = any holder.
-  │   CPU seeds: root, local CPU end, HBM breakpoint (farthest wins).
+  │   Records RLE half-open owner intervals (u32, u32) per (instance_id, dp_rank).
+  │   CPU seeds:  root, local CPU end, HBM breakpoint (farthest wins).
   │   Disk seeds: root, local Disk end, HBM breakpoint, global CPU end.
   │   Tails are memoized by (start_pos, last_hash); one read guard per phase.
-  │   → per-DP cpu_global_hit / disk_global_hit + instance root hits.
+  │   → per-DP cpu_global_hit / disk_global_hit + instance root hits
+  │   → per-DP local-in-global cpu_blocks / disk_blocks (without zero-local-hit emission)
   │
   └─ Score aggregation (build_response):
-      per-DP exclusive *_blocks (NPU > CPU > Disk)
-      matched_tokens = (npu + cpu + disk) × block_size
+      per-DP exclusive *_blocks (strict local contiguous when include_global=false;
+      locally-owned blocks within valid global prefix when include_global=true)
+      matched_tokens = (npu_blocks + cpu_blocks + disk_blocks) × block_size
       (no server-side weighting — Coordinator applies kv_affinity)
       Group by: tenant → instance → DP
 ```
