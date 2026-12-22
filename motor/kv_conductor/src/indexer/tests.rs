@@ -1180,7 +1180,11 @@ fn test_global_cpu_hit_stitches_nodes_without_borrowing_breakpoints() {
     assert_eq!(b.cpu_global_hit, 11);
     let b_dp = &b.dp["0"];
     assert_eq!(b_dp.npu_end, 3);
-    assert_eq!(b_dp.cpu_blocks, 0, "B owns no root-adjacent block");
+    assert_eq!(b_dp.cpu_end, 0, "B owns no root-adjacent local CPU chain");
+    assert_eq!(
+        b_dp.cpu_blocks, 5,
+        "B owns blocks 6..10 locally in global chain"
+    );
     assert_eq!(b_dp.cpu_global_hit, 8, "11 global blocks minus 3 NPU");
 }
 
@@ -1235,9 +1239,93 @@ fn test_global_disk_hit_continues_after_global_cpu() {
     let b_dp = &b.dp["0"];
     assert_eq!(b_dp.npu_end, 3);
     assert_eq!(b_dp.cpu_blocks, 0);
-    assert_eq!(b_dp.disk_blocks, 0, "B has no local CPU/Disk root chain");
+    assert_eq!(b_dp.disk_end, 0, "B has no local CPU/Disk root chain");
+    assert_eq!(
+        b_dp.disk_blocks, 4,
+        "B owns Disk blocks 6..9 in global chain"
+    );
     assert_eq!(b_dp.cpu_global_hit, 3, "6 global CPU blocks minus 3 NPU");
     assert_eq!(b_dp.disk_global_hit, 4);
+}
+
+struct GlobalScene {
+    idx: Indexer,
+    toks: Vec<i64>,
+    hashes: Vec<LocalBlockHash>,
+}
+
+impl GlobalScene {
+    fn new(blocks: usize) -> Self {
+        let toks: Vec<i64> = (0..(blocks * 4) as i64).collect();
+        let hashes = compute_block_hash_for_seq(&toks, 4);
+        Self {
+            idx: Indexer::new(),
+            toks,
+            hashes,
+        }
+    }
+
+    fn put(&self, node: &str, dp: u32, med: StorageMedium, start: usize, len: usize) {
+        let wk = WorkerKey {
+            instance_id: node.into(),
+            backend_id: format!("{node}-{dp}"),
+            dp_rank: dp,
+            medium: med,
+        };
+        let parent = (start > 0).then(|| 100 + start as u64 - 1);
+        let ev = KvCacheEventData::Stored(stored_range(start, len, &self.hashes, parent));
+        self.idx
+            .get_or_create("m", "t1")
+            .apply_event(&wk, &ev)
+            .unwrap();
+    }
+
+    fn q(&self, global: bool) -> HashMap<String, InstanceMatchData> {
+        let r = self
+            .idx
+            .query_profiled_with_global("m", "t1", &self.toks, 4, global)
+            .0;
+        r.unwrap().tenants.remove("t1").unwrap()
+    }
+}
+
+/// Snapshot: [npu, cpu, disk, cpu_end, disk_end, cpu_g, disk_g, matched_tokens].
+fn dp_snap(d: &crate::protocols::DpBlocks) -> [u32; 8] {
+    [
+        d.npu_blocks,
+        d.cpu_blocks,
+        d.disk_blocks,
+        d.cpu_end,
+        d.disk_end,
+        d.cpu_global_hit,
+        d.disk_global_hit,
+        d.matched_tokens,
+    ]
+}
+
+#[test]
+fn test_global_scattered_local_cpu_blocks_counts_non_contiguous_owners_and_stops_at_gap() {
+    use StorageMedium::{Cpu, Npu};
+    let s = GlobalScene::new(10);
+    // Alternating B/A for 0..8, gap at 8, unreachable block 9 on A.
+    for i in 0..8 {
+        s.put(if i % 2 == 0 { "b" } else { "a" }, 0, Cpu, i, 1);
+    }
+    s.put("a", 0, Cpu, 9, 1);
+
+    // Case 1 (global=true, no HBM): A counts 1,3,5,7 (not 9 past gap); B counts 0,2,4,6.
+    let t = s.q(true);
+    assert_eq!(dp_snap(&t["a"].dp["0"]), [0, 4, 0, 0, 0, 8, 0, 16]);
+    assert_eq!(dp_snap(&t["b"].dp["0"]), [0, 4, 0, 1, 0, 8, 0, 16]);
+
+    // Case 2 (global=false): falls back to strict local contiguous counting.
+    let off = s.q(false);
+    assert!(!off.contains_key("a"));
+    assert_eq!(dp_snap(&off["b"].dp["0"]), [0, 1, 0, 1, 0, 0, 0, 4]);
+
+    // Case 3 (A holds HBM 0..3): HBM resumes local CPU block 3 (cpu_end=4); CPU in [3,8) -> {3,5,7}.
+    s.put("a", 0, Npu, 0, 3);
+    assert_eq!(dp_snap(&s.q(true)["a"].dp["0"]), [3, 3, 0, 4, 0, 5, 0, 24]);
 }
 
 #[test]
@@ -1569,4 +1657,96 @@ fn test_merge_tier_breakpoints_keeps_farthest_and_cpu_tie() {
     assert_eq!(merged.len(), 1);
     assert_eq!(merged[0].end_pos, 8);
     assert_eq!(merged[0].last_seq, SequenceBlockHash(208));
+}
+
+#[test]
+fn test_global_local_disk_under_cpu_disjoint_tail_v1_and_multi_dp() {
+    use StorageMedium::{Cpu, Disk, Npu};
+    // (a) Failure B: A Disk 0..8 + scattered CPU 8..10; B CPU 0..8 -> disjoint (2 CPU, 8 Disk).
+    let s = GlobalScene::new(10);
+    s.put("a", 0, Disk, 0, 8);
+    s.put("b", 0, Cpu, 0, 8);
+    s.put("a", 0, Cpu, 8, 2);
+    assert_eq!(dp_snap(&s.q(true)["a"].dp["0"]), [0, 2, 8, 0, 8, 10, 0, 40]);
+
+    // (b) Failure A+C: A Disk 0..4 + Disk 10..12; B CPU 0..10 -> 4 + 2 = 6 disk_blocks.
+    let s = GlobalScene::new(12);
+    s.put("a", 0, Disk, 0, 4);
+    s.put("b", 0, Cpu, 0, 10);
+    s.put("a", 0, Disk, 10, 2);
+    assert_eq!(dp_snap(&s.q(true)["a"].dp["0"]), [0, 0, 6, 0, 4, 10, 2, 24]);
+
+    // (c) Shadowed disk_root_walk (X owns Disk 1 under Y CPU 0..6 + Z Disk 6..8) omits zero-hit DP.
+    let s = GlobalScene::new(8);
+    s.put("y", 0, Disk, 0, 1);
+    s.put("x", 0, Disk, 1, 1);
+    s.put("y", 0, Cpu, 0, 6);
+    s.put("z", 0, Disk, 6, 2);
+    let t = s.q(true);
+    assert!(!t.contains_key("x") && t["z"].dp["0"].disk_blocks == 2);
+
+    // (d) LocalThenTail: A HBM 0..3 + local CPU 3..5 + scattered tail 5:B, 6:A, 7:B, 8:A.
+    let s = GlobalScene::new(9);
+    s.put("a", 0, Npu, 0, 3);
+    s.put("a", 0, Cpu, 3, 2);
+    for i in 5..9 {
+        s.put(if i % 2 == 1 { "b" } else { "a" }, 0, Cpu, i, 1);
+    }
+    assert_eq!(dp_snap(&s.q(true)["a"].dp["0"]), [3, 4, 0, 5, 0, 6, 0, 28]);
+
+    // (e) npu_end > cpu_end_pos: HBM 0..7 exceeds CPU root 0..4 -> cpu_blocks=0, cpu_global_hit=0.
+    let s = GlobalScene::new(9);
+    s.put("c", 0, Npu, 0, 7);
+    s.put("b", 0, Cpu, 0, 4);
+    assert_eq!(dp_snap(&s.q(true)["c"].dp["0"]), [7, 0, 0, 0, 0, 0, 0, 28]);
+
+    // (f) identity_mode=v1 + include_global=true scattered CPU salt isolation.
+    {
+        use crate::identity::*;
+        let cfg = IdentityConfig {
+            mode: IdentityMode::V1,
+        };
+        let idx = Indexer::with_identity_config(CacheMaintenanceConfig::default(), cfg);
+        let (e, toks): (_, Vec<i64>) = (idx.get_or_create("m", "t1"), (0..16).collect());
+        let raw: Vec<u64> = compute_block_hash_for_seq(&toks, 4)
+            .into_iter()
+            .map(|h| h.0)
+            .collect();
+        let mk_id = |s: &str| CacheIdentity {
+            schema_version: 1,
+            adapter: AdapterIdentity::Base,
+            cache_salt: Some(s.into()),
+        };
+        let (id_a, id_b) = (mk_id("salt-a"), mk_id("salt-b"));
+        let nb = global_test_worker("b", Npu);
+        let (wa, wb) = (global_test_worker("a", Cpu), global_test_worker("b", Cpu));
+        let eh: Vec<_> = (0..4).map(|i| EngineBlockHash::U64(500 + i)).collect();
+        e.apply_identity_store(&nb, &eh, None, &raw, Some(&id_a), false)
+            .unwrap();
+        e.apply_identity_store(&wb, &eh, None, &raw, None, true)
+            .unwrap();
+        e.apply_identity_pool_store(&wb, &[eh[0].clone(), eh[2].clone()])
+            .unwrap();
+        e.apply_identity_pool_store(&wa, &[eh[1].clone(), eh[3].clone()])
+            .unwrap();
+        e.apply_identity_clear(&[nb]).unwrap();
+
+        let r = idx
+            .query_with_identity("m", "t1", &toks, 4, Some(&id_a))
+            .unwrap();
+        let t = &r.tenants["t1"];
+        assert_eq!(dp_snap(&t["a"].dp["0"]), [0, 2, 0, 0, 0, 4, 0, 8]);
+        assert_eq!(dp_snap(&t["b"].dp["0"]), [0, 2, 0, 1, 0, 4, 0, 8]);
+        let miss = idx.query_with_identity("m", "t1", &toks, 4, Some(&id_b));
+        assert!(matches!(miss, Err(KvConductorError::NoWorkers { .. })));
+    }
+
+    // (g) Multi-DP (inst, dp=0) vs (inst, dp=1) scattered ownership isolation.
+    let s = GlobalScene::new(6);
+    for (i, &dp) in [0u32, 0, 1, 1, 0, 1].iter().enumerate() {
+        s.put("inst", dp, Cpu, i, 1);
+    }
+    let inst = &s.q(true)["inst"];
+    assert_eq!(dp_snap(&inst.dp["0"]), [0, 3, 0, 2, 0, 6, 0, 12]);
+    assert_eq!(dp_snap(&inst.dp["1"]), [0, 3, 0, 0, 0, 6, 0, 12]);
 }

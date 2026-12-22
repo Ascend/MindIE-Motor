@@ -48,10 +48,12 @@
 //! longer full replica on this tier is never hidden by a shorter upstream
 //! hit; the walk keeps the candidate with the farthest absolute end.
 
+use std::sync::Arc;
+
 use parking_lot::RwLock;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::protocols::{KvCacheStoreData, LocalBlockHash, SequenceBlockHash, WorkerKey};
+use crate::protocols::{DpRank, KvCacheStoreData, LocalBlockHash, SequenceBlockHash, WorkerKey};
 
 type WorkerSet = FxHashSet<WorkerKey>;
 
@@ -160,6 +162,17 @@ impl EdgeOwnersEntry {
             Self::Multi { owners, .. } => owners.iter().cloned().collect(),
         }
     }
+
+    fn for_each_owner<'a>(&'a self, mut f: impl FnMut(&'a WorkerKey)) {
+        match self {
+            Self::Single { owner, .. } => f(owner),
+            Self::Multi { owners, .. } => {
+                for owner in owners {
+                    f(owner);
+                }
+            }
+        }
+    }
 }
 
 /// Where a lower-tier walk should resume for one worker.
@@ -211,6 +224,91 @@ pub struct LowerTierIndexer {
     worker_blocks: RwLock<FxHashMap<WorkerKey, FxHashMap<SequenceBlockHash, TransitionKey>>>,
 }
 
+/// Per-DP run-length encoded half-open block position intervals `[start, end)`.
+pub(crate) type DpPositionRuns = FxHashMap<DpRank, Vec<(u32, u32)>>;
+
+/// Result of a pool-global walk, recording the contiguous global hit range
+/// alongside run-length encoded block intervals owned by each
+/// `(instance_id, dp_rank)` along the walked chain.
+#[derive(Debug, Clone)]
+pub(crate) struct GlobalWalkResult {
+    pub hit: ContiguousHit,
+    /// Strictly ascending, non-adjacent half-open intervals `[start, end)`
+    /// (`prev.1 < next.0`) of positions `pos ∈ [hit.start_pos, hit.end_pos())`
+    /// where the edge is owned by `(instance_id, dp_rank)`.
+    ///
+    /// Nested by `instance_id -> dp_rank` so [`Self::count_in_range`] borrows
+    /// `&str` with zero heap allocations, and contiguous / replicated prefixes
+    /// compress 1,024 blocks into a single 8-byte run.
+    pub owner_positions: FxHashMap<String, DpPositionRuns>,
+}
+
+impl GlobalWalkResult {
+    pub(crate) fn empty(start_pos: usize) -> Self {
+        Self {
+            hit: ContiguousHit {
+                count: 0,
+                start_pos,
+                last_matched_hash: None,
+            },
+            owner_positions: FxHashMap::default(),
+        }
+    }
+
+    /// Number of blocks owned by `(instance_id, dp_rank)` in `[min_pos, max_pos)`.
+    pub(crate) fn count_in_range(
+        &self,
+        instance_id: &str,
+        dp_rank: DpRank,
+        min_pos: usize,
+        max_pos: usize,
+    ) -> usize {
+        if min_pos >= max_pos {
+            return 0;
+        }
+        let Some(runs) = self
+            .owner_positions
+            .get(instance_id)
+            .and_then(|dps| dps.get(&dp_rank))
+        else {
+            return 0;
+        };
+        let lo = min_pos.min(u32::MAX as usize) as u32;
+        let hi = max_pos.min(u32::MAX as usize) as u32;
+        // First run whose exclusive end > lo; all earlier runs lie strictly below lo.
+        let idx = runs.partition_point(|&(_, end)| end <= lo);
+        let mut total = 0usize;
+        for &(start, end) in &runs[idx..] {
+            if start >= hi {
+                break;
+            }
+            let overlap_start = start.max(lo);
+            let overlap_end = end.min(hi);
+            total += (overlap_end - overlap_start) as usize;
+        }
+        total
+    }
+
+    /// Invoke `f(instance_id, dp_rank)` for every owner holding at least one
+    /// block at position `>= min_pos`, without allocating `String` keys.
+    pub(crate) fn for_each_owner_from<'a>(
+        &'a self,
+        min_pos: usize,
+        mut f: impl FnMut(&'a str, DpRank),
+    ) {
+        let min_u32 = min_pos.min(u32::MAX as usize) as u32;
+        for (iid, dps) in &self.owner_positions {
+            for (&dp_rank, runs) in dps {
+                debug_assert!(runs.windows(2).all(|w| w[0].1 < w[1].0));
+                // Highest owned position is `end - 1`; `end - 1 >= min_u32` iff `end > min_u32`.
+                if runs.last().is_some_and(|&(_, end)| end > min_u32) {
+                    f(iid.as_str(), dp_rank);
+                }
+            }
+        }
+    }
+}
+
 /// Pool-global walker that memoizes identical `(start_pos, last_hash)` tails.
 ///
 /// Each walk acquires the edge read lock only for its own duration, so a large
@@ -220,42 +318,39 @@ pub struct LowerTierIndexer {
 pub(crate) struct GlobalWalker<'a> {
     indexer: &'a LowerTierIndexer,
     hashes: &'a [LocalBlockHash],
-    tails: FxHashMap<(usize, SequenceBlockHash), ContiguousHit>,
+    tails: FxHashMap<(usize, SequenceBlockHash), Arc<GlobalWalkResult>>,
 }
 
 impl<'a> GlobalWalker<'a> {
-    pub(crate) fn root(&mut self) -> ContiguousHit {
+    pub(crate) fn root(&mut self) -> Arc<GlobalWalkResult> {
         let edges = self.indexer.edges.read();
-        LowerTierIndexer::walk_chain(
+        Arc::new(LowerTierIndexer::walk_chain_with_owners(
             &edges,
             self.hashes,
             &LowerTierContinuation::from_root(0),
-            None,
-        )
+        ))
     }
 
-    pub(crate) fn tail(&mut self, start_pos: usize, last_hash: SequenceBlockHash) -> ContiguousHit {
-        let empty = ContiguousHit {
-            count: 0,
-            start_pos,
-            last_matched_hash: None,
-        };
+    pub(crate) fn tail(
+        &mut self,
+        start_pos: usize,
+        last_hash: SequenceBlockHash,
+    ) -> Arc<GlobalWalkResult> {
         if start_pos >= self.hashes.len() {
-            return empty;
+            return Arc::new(GlobalWalkResult::empty(start_pos));
         }
         let key = (start_pos, last_hash);
-        if let Some(hit) = self.tails.get(&key) {
-            return *hit;
+        if let Some(res) = self.tails.get(&key) {
+            return Arc::clone(res);
         }
         let edges = self.indexer.edges.read();
-        let hit = LowerTierIndexer::walk_chain(
+        let res = Arc::new(LowerTierIndexer::walk_chain_with_owners(
             &edges,
             self.hashes,
             &LowerTierContinuation::new(start_pos, last_hash),
-            None,
-        );
-        self.tails.insert(key, hit);
-        hit
+        ));
+        self.tails.insert(key, Arc::clone(&res));
+        res
     }
 }
 
@@ -611,6 +706,72 @@ impl LowerTierIndexer {
             last_matched_hash: if cur_pos > start { cur_hash } else { None },
         }
     }
+
+    /// Walk one pool-global chain, recording each `(instance_id, dp_rank)`'s
+    /// owned intervals along `[start_pos, end_pos)`.
+    ///
+    /// Borrows `&str` instance IDs inside the edge read lock so per-block
+    /// iterations do zero `String` allocations; contiguous positions collapse
+    /// into RLE half-open intervals `(start, end)`, and owned keys are
+    /// materialized once at the end.
+    fn walk_chain_with_owners(
+        edges: &FxHashMap<TransitionKey, EdgeOwnersEntry>,
+        local_hashes: &[LocalBlockHash],
+        cont: &LowerTierContinuation,
+    ) -> GlobalWalkResult {
+        let mut cur_pos = cont.start_pos;
+        let mut cur_hash = cont.last_matched_hash;
+        let start = cur_pos;
+        let mut borrowed_positions: FxHashMap<&str, DpPositionRuns> = FxHashMap::default();
+
+        while cur_pos < local_hashes.len() {
+            let key = TransitionKey {
+                parent_hash: cur_hash,
+                local_hash: local_hashes[cur_pos],
+            };
+            let Some(edge) = edges.get(&key) else {
+                break;
+            };
+            let Ok(pos) = u32::try_from(cur_pos) else {
+                break;
+            };
+            let pos_next = pos.saturating_add(1);
+            edge.for_each_owner(|owner| {
+                let runs = borrowed_positions
+                    .entry(owner.instance_id.as_str())
+                    .or_default()
+                    .entry(owner.dp_rank)
+                    .or_default();
+                match runs.last_mut() {
+                    // Duplicate owner on the same edge (e.g. distinct backend_ids
+                    // for one DP): pos is already the end of the current run.
+                    Some(last) if last.1 == pos_next => {}
+                    // Contiguous extension of the current run.
+                    Some(last) if last.1 == pos => {
+                        last.1 = pos_next;
+                    }
+                    // New disjoint run.
+                    _ => runs.push((pos, pos_next)),
+                }
+            });
+            cur_hash = Some(edge.child_hash());
+            cur_pos += 1;
+        }
+
+        let owner_positions = borrowed_positions
+            .into_iter()
+            .map(|(iid, dps)| (iid.to_string(), dps))
+            .collect();
+
+        GlobalWalkResult {
+            hit: ContiguousHit {
+                count: cur_pos.saturating_sub(start),
+                start_pos: start,
+                last_matched_hash: if cur_pos > start { cur_hash } else { None },
+            },
+            owner_positions,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -754,6 +915,54 @@ mod tests {
         let hits = idx.query_contiguous_hits(&[LocalBlockHash(11), LocalBlockHash(12)], &conts);
         assert_eq!(hits.get(&a).map(|h| h.count), Some(0));
         assert_eq!(hits.get(&b).map(|h| h.count), Some(2));
+    }
+
+    #[test]
+    fn global_walk_rle_compression_dedup_range_and_memoization() {
+        let idx = LowerTierIndexer::new();
+        let wk = |i: &str, b: &str, dp| WorkerKey {
+            instance_id: i.into(),
+            backend_id: b.into(),
+            dp_rank: dp,
+            medium: StorageMedium::Cpu,
+        };
+        let pairs: Vec<(u64, u64)> = (0..6).map(|i| (100 + i, 10 + i)).collect();
+        idx.store_blocks(&wk("a", "b1", 0), &store(None, &pairs));
+        idx.store_blocks(&wk("a", "b2", 0), &store(None, &pairs));
+        let sc = wk("b", "b", 1);
+        idx.store_blocks(&sc, &store(Some(100), &[(101, 11), (102, 12)]));
+        idx.store_blocks(&sc, &store(Some(103), &[(104, 14), (105, 15)]));
+
+        let hashes: Vec<_> = (10..16).map(LocalBlockHash).collect();
+        let mut walker = idx.global_walker(&hashes);
+        let root = walker.root();
+        assert_eq!(root.hit.count, 6);
+        assert_eq!(root.owner_positions["a"][&0], vec![(0, 6)]);
+        assert_eq!(root.owner_positions["b"][&1], vec![(1, 3), (4, 6)]);
+        let cases = [
+            ("a", 0, 3, 3, 0),
+            ("a", 0, 5, 2, 0),
+            ("a", 0, 0, 6, 6),
+            ("b", 1, 0, 6, 4),
+            ("b", 1, 2, 5, 2),
+            ("b", 0, 0, 6, 0),
+        ];
+        for (i, dp, s, e, exp) in cases {
+            assert_eq!(root.count_in_range(i, dp, s, e), exp);
+        }
+        let owners = |min| {
+            let mut out = Vec::new();
+            root.for_each_owner_from(min, |i, dp| out.push((i.to_string(), dp)));
+            out.sort();
+            out
+        };
+        assert_eq!(owners(5), vec![("a".into(), 0), ("b".into(), 1)]);
+        assert!(owners(6).is_empty());
+
+        let t1 = walker.tail(2, SequenceBlockHash(101));
+        let t2 = walker.tail(2, SequenceBlockHash(101));
+        assert!(Arc::ptr_eq(&t1, &t2));
+        assert_eq!((t1.hit.count, t1.count_in_range("b", 1, 2, 6)), (4, 3));
     }
 }
 

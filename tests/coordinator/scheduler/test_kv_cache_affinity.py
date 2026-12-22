@@ -589,6 +589,23 @@ class TestKvCacheAffinityPolicy(unittest.TestCase):
             (65536, 65536, 0),
         )
 
+    def test_tier_hit_tokens_remote_global_and_scattered_anchoring(self):
+        """Bug #5, P2-1 & scattered anchoring: remote CPU/Disk global coverage and upstream-anchored local blocks."""
+        r = self._dp_raw
+        cases = [
+            (r(cg=64), False, False, (0, 0, 0)),
+            (r(cg=64), True, False, (0, 8192, 0)),
+            (r(ne=2, ce=2, cg=3, dg=4), False, True, (256, 256, 1152)),
+            (r(ne=2, ce=2, cg=3, dg=4), True, True, (256, 640, 1152)),
+            (r(nb=10, cb=5, db=3, ne=10, ce=10, cg=10, dg=6), False, False, (1280, 1920, 2304)),
+            (r(ne=10, ce=10), False, False, (1280, 1280, 0)),
+        ]
+        for raw, r_cpu, r_disk, exp in cases:
+            self.assertEqual(
+                KvCacheAffinityPolicy._tier_hit_tokens(raw, 128, include_remote_cpu=r_cpu, include_remote_disk=r_disk),
+                exp,
+            )
+
     def test_tier_hit_tokens_unavailable_without_blocks(self):
         """Legacy int / matched_tokens-only payloads omit tier breakdown."""
         self.assertIsNone(KvCacheAffinityPolicy._tier_hit_tokens(200, block_size=128))
@@ -912,6 +929,70 @@ class TestKvCacheAffinityPolicy(unittest.TestCase):
             "disk_global_hit": 1,
         }
         self.assertEqual(KvCacheAffinityPolicy._remote_matched_blocks(raw), (0, 0))
+
+    @staticmethod
+    def _dp_raw(nb=0, cb=0, db=0, ne=0, ce=0, de=0, cg=0, dg=0):
+        return {
+            "npu_blocks": nb,
+            "cpu_blocks": cb,
+            "disk_blocks": db,
+            "npu_end": ne,
+            "cpu_end": ce,
+            "disk_end": de,
+            "cpu_global_hit": cg,
+            "disk_global_hit": dg,
+        }
+
+    def test_remote_matched_blocks_scattered_and_disjoint_tiers(self):
+        """Scattered local CPU/Disk and Disk-under-CPU-global avoid double-counting and preserve remote blocks."""
+        r, wmt = self._dp_raw, KvCacheAffinityPolicy._weighted_matched_tokens
+        cases = [
+            (r(cb=504, ce=2, cg=1000), (496, 0), (1.0, 1.0, 0.0, 0.5, 0.0), 752 * 128),
+            (r(nb=3, cb=5, ne=3, cg=8), (3, 0), (1.0, 1.0, 0.0, 0.5, 0.0), int(round(9.5 * 128))),
+            (r(db=8, de=8, cg=6, dg=6), (0, 4), (1.0, 1.0, 0.5, 0.5, 0.5), 6 * 128),
+            (r(db=5, de=5, cg=3, dg=9), (0, 7), None, None),
+            (r(cb=2, db=8, de=8, cg=10), (0, 0), None, None),
+            (r(db=6, de=4, cg=10, dg=2), (6, 0), None, None),
+        ]
+        for raw, exp_remote, weights, exp_tok in cases:
+            self.assertEqual(KvCacheAffinityPolicy._remote_matched_blocks(raw), exp_remote)
+            if weights is not None:
+                self.assertEqual(wmt(raw, 128, *weights), exp_tok)
+        self.assertEqual(
+            KvCacheAffinityPolicy._tier_hit_tokens(cases[0][0], 128, include_remote_cpu=False), (0, 504 * 128, 0)
+        )
+        self.assertEqual(
+            wmt(cases[2][0], 128, 1.0, 1.0, 1.0, 1.0, 1.0),
+            wmt(KvCacheAffinityPolicy._global_only_raw(6, 6), 128, 1.0, 1.0, 1.0, 1.0, 1.0),
+        )
+
+    def test_scattered_local_blocks_clamped_when_remote_tier_weight_disabled(self):
+        """Scattered cross-node blocks clamp to contiguous local ends when the tier's remote weight is 0."""
+        wmt = KvCacheAffinityPolicy._weighted_matched_tokens
+        ssd = self._dp_raw(cb=2, db=4, cg=6, dg=4)
+        self.assertEqual(wmt(ssd, 128, 1.0, 1.0, 1.0, 0.5, 0.0), int(round(4.0 * 128)))
+        self.assertEqual(wmt(ssd, 128, 1.0, 1.0, 1.0, 1.0, 0.0), 6 * 128)
+
+        ep = _make_endpoint(0)
+        inst = Mock(id="obs-1", role=PDRole.ROLE_P, endpoints={"group": {0: ep}})
+        inst.get_all_endpoints.return_value = (ep,)
+        tenant = {
+            "vllm-prefill-obs-1": {"cpu_global_hit": 8, "disk_global_hit": 0, "DP": {"0": self._dp_raw(cb=4, cg=8)}}
+        }
+        candidates, any_inst, routed = KvCacheAffinityPolicy._collect_load_candidates(
+            [inst],
+            tenant,
+            isl=1024,
+            overlap_credit=1.0,
+            w_npu=1.0,
+            w_cpu=1.0,
+            w_disk=1.0,
+            w_cpu_remote=0.0,
+            w_disk_remote=0.0,
+            block_size=128,
+        )
+        self.assertFalse(any_inst)
+        self.assertEqual((candidates[0][1], candidates[0][6], routed), (0, 0, {}))
 
     def test_weighted_matched_tokens_adds_remote_credit(self):
         raw = {
