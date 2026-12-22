@@ -124,7 +124,11 @@ def collect_node_manager_ports(config_path: str, role: str, index: int) -> dict[
     single = config.single_container_config
     if not single.single_container_flag:
         return None
-    reserved = [port for port in (config.kv_events_port, config.kv_replay_port) if port]
+    dp_size = config.basic_config.parallel_config.dp_size
+    reserved = []
+    for base_port in (config.kv_events_port, config.kv_replay_port):
+        if base_port:
+            reserved.extend(range(base_port, base_port + dp_size))
     return {
         "node_manager_port": int(config.api_config.node_manager_port),
         "service_ports": [int(port) for port in config.endpoint_config.service_ports],

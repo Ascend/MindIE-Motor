@@ -116,3 +116,4 @@
 | 2026-11-14 | coordinator | 单例实例级 monkeypatch 残留遮蔽类级 patch 致跨文件闪挂 | [pool-singleton-monkeypatch-residue.md](coordinator/pool-singleton-monkeypatch-residue.md) | HTTPClientPool, monkeypatch, singleton 残留, 测试隔离, xdist |
 | 2026-12-02 | coordinator | Coordinator 就绪只看角色在池里，和真实能否路由不一致 | [routing-availability-readiness.md](coordinator/routing-availability-readiness.md) | Coordinator, /readiness, evaluate_routing_availability, 熔断, 降混布 |
 | 2026-12-07 | ras_monitor | 全实例不健康判定遗漏服务未就绪 | [service-readiness.md](ras_monitor/service-readiness.md) | ras_monitor, /readiness, /instances, healthy, 1P1D |
+| 2026-12-09 | common | 单容器端口规划遗漏高位 DP rank 的 KV 事件端口 | [single-container-kv-dp-ports.md](common/single-container-kv-dp-ports.md) | KV events, replay, DP rank, single_container_ports |
