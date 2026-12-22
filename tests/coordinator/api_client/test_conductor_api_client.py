@@ -113,9 +113,14 @@ class TestConductorInstanceId:
         inst = _make_instance(inst_id=5, role=PDRole.ROLE_E)
         assert conductor_instance_id(inst) == "vllm-prefill-5"
 
-    def test_role_d_falls_to_prefill_prefix(self):
+    def test_role_d_returns_decode_prefix(self):
         inst = _make_instance(inst_id=9, role=PDRole.ROLE_D)
-        assert conductor_instance_id(inst) == "vllm-prefill-9"
+        assert conductor_instance_id(inst) == "vllm-decode-9"
+
+    def test_sglang_decode_uses_sglang_prefix(self):
+        inst = _make_instance(inst_id=9, role=PDRole.ROLE_D)
+        inst.engine_type = "sglang"
+        assert conductor_instance_id(inst) == "sglang-decode-9"
 
     def test_sglang_prefill_uses_sglang_prefix(self):
         inst = _make_instance(inst_id=3, role=PDRole.ROLE_P)
@@ -494,7 +499,7 @@ class TestReRegisterKvInstances:
         mock_register.assert_not_called()
 
     def test_skip_non_kva_roles(self):
-        """ROLE_D and ROLE_E are not in _KVA_ROLES → skipped."""
+        """ROLE_E is not in _KVA_ROLES → skipped; ROLE_D IS in _KVA_ROLES → re-registered."""
         inst_d = _make_instance(inst_id=1, role=PDRole.ROLE_D)
         inst_e = _make_instance(inst_id=2, role=PDRole.ROLE_E)
         cfg = _mock_config()
@@ -502,11 +507,13 @@ class TestReRegisterKvInstances:
         with (
             patch.object(ConductorApiClient, "coordinator_config", cfg),
             patch.object(ConductorApiClient, "get_registered_services", return_value=[]),
+            patch.object(ConductorApiClient, "_register_pool"),
             patch.object(ConductorApiClient, "register_post") as mock_register,
         ):
             ConductorApiClient.re_register_kv_instances([inst_d, inst_e])
 
-        mock_register.assert_not_called()
+        assert mock_register.call_count == 1
+        assert mock_register.call_args[0][0] is inst_d
 
     def test_skip_when_no_endpoints_configured(self):
         """No endpoint patterns → _build_register_payload returns {} → skip."""
@@ -853,6 +860,7 @@ def _setup_reg_config(
     query_encoding="msgpack",
     identity_mode="legacy",
     global_hit=False,
+    model_path="",
 ):
     """Patch ConductorApiClient's config for registration testing."""
     from motor.config.coordinator import KvConductorConfig, SchedulerConfig
@@ -868,6 +876,7 @@ def _setup_reg_config(
         query_encoding=query_encoding,
         identity_mode=identity_mode,
         global_hit=global_hit,
+        model_path=model_path,
     )
     sched = SchedulerConfig(kv_conductor_config=reg)
     ConductorApiClient._pool_registered = False
@@ -875,6 +884,8 @@ def _setup_reg_config(
     ConductorApiClient._query_cool_until = 0
     ConductorApiClient._yuanrong_nodes_registered = set()
     ConductorApiClient._yuanrong_node_refs = {}
+    ConductorApiClient._active_pu_npu_urls = {}
+    ConductorApiClient._active_legacy_decode_npu_urls = {}
     return patch.object(
         ConductorApiClient,
         "coordinator_config",
@@ -1391,3 +1402,207 @@ def test_re_register_missing_expanded_sglang_dp_rank(mock_http):
         ConductorApiClient.re_register_kv_instances([instance])
 
     assert {call.args[2] for call in mock_register.call_args_list} == {1, 2, 3}
+
+
+# ── Unified P/D/U registration, pool resync, collision guard & hardening ─
+
+
+def _inst_at(inst_id: int, role: PDRole, ip: str, model: str = "qwen3", kv_port: int | None = None) -> Instance:
+    ep = _make_endpoint(0, ip, kv_events_port=kv_port)
+    return _make_instance(inst_id=inst_id, role=role, model_name=model, endpoints={ip: {0: ep}})
+
+
+def _post_ids(client, path: str | None = None) -> set[str]:
+    return {c[0][1]["instance_id"] for c in client.post.call_args_list if path is None or c[0][0] == path}
+
+
+def _pool_model(client) -> str:
+    return next(c[0][1]["modelname"] for c in client.post.call_args_list if c[0][1]["instance_id"] == "memcache-pool")
+
+
+@patch("motor.coordinator.api_client.conductor_api_client.SafeHTTPSClient")
+def test_unified_role_d_lifecycle_pool_resync_and_non_kva_guard(mock_http):
+    """Bugs #1/#2/#6/#7 & P1-1: P/D Memcache+YuanRong lifecycle, model_path fallback, resync, ROLE_E skip."""
+    api, client = ConductorApiClient, mock_http.return_value.__enter__.return_value
+    client.post.return_value = {"status": "ok"}
+    inst_p = _inst_at(1, PDRole.ROLE_P, "10.0.0.1", "deepseek-v2")
+    inst_d = _inst_at(2, PDRole.ROLE_D, "10.0.0.2", "deepseek-v2")
+    inst_e = _inst_at(10, PDRole.ROLE_E, "10.0.0.9", "encode-vision")
+    mc = {"pool_endpoint": "tcp://kvp-master:5557", "npu_endpoint": "tcp://*:50090"}
+
+    # Empty/ROLE_E-only skip pool; mixed [E, P, D] falls back to KVA model_name; restart resyncs pool + P.
+    with _setup_reg_config("Memcache", **mc):
+        for batch in ([], [inst_e]):
+            api.register_kv_instance(batch)
+        assert not api._pool_registered and not client.post.called
+
+        api.register_kv_instance([inst_e, inst_p, inst_d])
+        assert _post_ids(client) == {"memcache-pool", "vllm-prefill-1", "vllm-decode-2"}
+        assert _pool_model(client) == "deepseek-v2" and api._pool_registered
+
+        client.post.reset_mock()
+        with patch.object(api, "get_registered_services", return_value=[]):
+            api.re_register_kv_instances([inst_e])
+            client.post.assert_not_called()
+            api.re_register_kv_instances([inst_e, inst_p])
+        assert _post_ids(client) == {"memcache-pool", "vllm-prefill-1"} and _pool_model(client) == "deepseek-v2"
+
+    # Explicit model_path overrides fallback and restores missing pool + ROLE_D.
+    client.post.reset_mock()
+    with _setup_reg_config("Memcache", model_path="explicit-model", **mc):
+        api._pool_registered = True
+        workers = [{"instance_id": "vllm-prefill-1", "endpoints": {"0": {}}}]
+        with patch.object(api, "get_registered_services", return_value=workers):
+            api.re_register_kv_instances([inst_p, inst_d])
+        assert _post_ids(client) == {"memcache-pool", "vllm-decode-2"} and _pool_model(client) == "explicit-model"
+
+    # YuanRong per_node mode registers & unregisters Decode node pool alongside Prefill.
+    client.post.reset_mock()
+    yr = {"npu_endpoint": "tcp://*:15557", "cpu_endpoint": "tcp://*:15558", "disk_endpoint": "tcp://*:15558"}
+    with _setup_reg_config("YuanRong", **yr):
+        api.register_kv_instance([inst_p, inst_d])
+        expected = {
+            "vllm-prefill-1",
+            "vllm-decode-2",
+            "yuanrong-pool-10.0.0.1-deepseek-v2",
+            "yuanrong-pool-10.0.0.2-deepseek-v2",
+        }
+        assert _post_ids(client) == expected
+        client.post.reset_mock()
+        api.unregister_kv_instance([inst_d])
+        assert _post_ids(client) == {"vllm-decode-2", "yuanrong-pool-10.0.0.2-deepseek-v2"}
+
+    # Pure-HBM (empty store_backend & pool_endpoint) skips _register_pool during periodic re-register.
+    with _setup_reg_config("", npu_endpoint="tcp://*:50090", pool_endpoint=""):
+        with (
+            patch.object(api, "get_registered_services", return_value=[]),
+            patch.object(api, "_register_pool") as m_pool,
+        ):
+            api.re_register_kv_instances([inst_p])
+        m_pool.assert_not_called()
+
+
+@patch("motor.coordinator.api_client.conductor_api_client.SafeHTTPSClient")
+def test_colocated_legacy_decode_collision_guard_and_non_collision_cases(mock_http):
+    """P1-2: skip/evict co-located legacy Decode on Prefill port; keep shifted and distinct-IP Decode."""
+    api, client = ConductorApiClient, mock_http.return_value.__enter__.return_value
+    client.post.return_value = {"status": "ok"}
+    inst_p = _inst_at(1, PDRole.ROLE_P, "10.0.0.1", kv_port=5557)
+    d_leg = _inst_at(2, PDRole.ROLE_D, "10.0.0.1", kv_port=None)
+    d_shift = _inst_at(3, PDRole.ROLE_D, "10.0.0.1", kv_port=5565)
+    d_rem = _inst_at(4, PDRole.ROLE_D, "10.0.0.2", kv_port=None)
+    cfg = {"pool_endpoint": "tcp://kvp-master:5557", "npu_endpoint": "tcp://*:5557"}
+
+    with _setup_reg_config("Memcache", replay_endpoint="tcp://*:6667", **cfg):
+        api.register_kv_instance([d_leg, inst_p, d_shift, d_rem])
+        assert _post_ids(client, "/register") == {"memcache-pool", "vllm-prefill-1", "vllm-decode-3", "vllm-decode-4"}
+        client.post.reset_mock()
+        with patch.object(api, "get_registered_services", return_value=[]):
+            api.re_register_kv_instances([inst_p, d_leg])
+        rereg = _post_ids(client, "/register")
+        assert "vllm-prefill-1" in rereg and "vllm-decode-2" not in rereg
+
+    # Late Prefill after legacy Decode (both register_kv_instance and register_post paths):
+    # failed POST leaves Decode & tracking clean; successful POST evicts Decode; subsequent register_post skips.
+    ep_d = d_leg.endpoints["10.0.0.1"][0]
+    for via_post in (False, True):
+        client.post.reset_mock(side_effect=True)
+        client.post.return_value = {"status": "ok"}
+        with _setup_reg_config("Memcache", **cfg):
+            if via_post:
+                api.register_post(d_leg, ep_d, 0)
+            else:
+                api.register_kv_instance([d_leg])
+            assert "tcp://10.0.0.1:5557" in api._active_legacy_decode_npu_urls
+            if not via_post:
+                client.post.reset_mock()
+                client.post.side_effect = ConnectionError("conductor down")
+                api.register_kv_instance([inst_p])
+                assert not _post_ids(client, "/unregister") and not api._active_pu_npu_urls
+                assert "tcp://10.0.0.1:5557" in api._active_legacy_decode_npu_urls
+                client.post.reset_mock(side_effect=True)
+                client.post.return_value = {"status": "ok"}
+            api.register_kv_instance([inst_p])
+            assert "vllm-decode-2" in _post_ids(client, "/unregister")
+            if via_post:
+                client.post.reset_mock()
+                api.register_post(d_leg, ep_d, 0)
+                client.post.assert_not_called()
+            # Failed /unregister keeps P tracked; successful /unregister clears it.
+            ep_p = inst_p.endpoints["10.0.0.1"][0]
+            client.post.reset_mock()
+            client.post.side_effect = ConnectionError("conductor down")
+            api.unregister_post(inst_p, ep_p, 0)
+            assert ("vllm-prefill-1", 0) in api._active_pu_npu_urls.get("tcp://10.0.0.1:5557", set())
+            client.post.reset_mock(side_effect=True)
+            client.post.return_value = {"status": "ok"}
+            api.unregister_post(inst_p, ep_p, 0)
+            assert "tcp://10.0.0.1:5557" not in api._active_pu_npu_urls
+
+    # Reconcile _active_pu_npu_urls in re_register_kv_instances:
+    # (1) prune stale P owner absent from live snapshot so reused-IP standalone Decode registers;
+    # (2) backfill live P already registered on conductor so subsequent co-located legacy Decode is skipped.
+    client.post.reset_mock(side_effect=True)
+    client.post.return_value = {"status": "ok"}
+    with _setup_reg_config("Memcache", **cfg):
+        api._active_pu_npu_urls = {"tcp://10.0.0.1:5557": {("vllm-prefill-1", 0)}}
+        with patch.object(api, "get_registered_services", return_value=[]):
+            api.re_register_kv_instances([d_leg])
+        assert "tcp://10.0.0.1:5557" not in api._active_pu_npu_urls
+        assert "vllm-decode-2" in _post_ids(client, "/register")
+
+        client.post.reset_mock()
+        api._active_pu_npu_urls = {}
+        workers = [{"instance_id": "vllm-prefill-1", "endpoints": {"0": {}}}]
+        with patch.object(api, "get_registered_services", return_value=workers):
+            api.re_register_kv_instances([inst_p])
+        assert ("vllm-prefill-1", 0) in api._active_pu_npu_urls["tcp://10.0.0.1:5557"]
+        assert "vllm-decode-2" in _post_ids(client, "/unregister")
+        client.post.reset_mock()
+        api.register_post(d_leg, ep_d, 0)
+        client.post.assert_not_called()
+
+
+def test_re_register_outage_abort_and_state_lock_thread_safety():
+    """P2-2 & P2-3: distinguish outage vs empty restart, abort tick cleanly, and lock shared caches."""
+    api = ConductorApiClient
+    cfg = _mock_config(store_backend="Memcache", npu_endpoint="tcp://*:5557")
+    inst = _make_instance(inst_id=1, role=PDRole.ROLE_P)
+    with (
+        patch.object(api, "coordinator_config", cfg),
+        patch("motor.coordinator.api_client.conductor_api_client.SafeHTTPSClient") as mock_http,
+    ):
+        mock_get = mock_http.return_value.__enter__.return_value.get
+        mock_get.side_effect = ConnectionError("conductor down")
+        assert api.get_registered_services(raise_on_error=False) == []
+        with pytest.raises(ConnectionError):
+            api.get_registered_services(raise_on_error=True)
+
+        api._pool_registered = True
+        with patch.object(api, "_register_pool") as m_pool, patch.object(api, "register_post") as m_post:
+            api.re_register_kv_instances([inst])
+        assert api._pool_registered and not m_pool.called and not m_post.called
+
+        mock_get.side_effect = [{"workers": []}, RuntimeError("404")]
+        assert api.get_registered_services(raise_on_error=True) == []
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with _setup_reg_config("YuanRong", npu_endpoint="", cpu_endpoint="", disk_endpoint=""):
+        api._register_yuanrong_node(api._kv_reg(), "YuanRong", inst, inst.get_all_endpoints()[0], 0)
+        assert not api._yuanrong_node_refs
+
+    with _setup_reg_config("YuanRong", npu_endpoint="tcp://*:15557", cpu_endpoint="tcp://*:15558"):
+
+        def _mutate() -> None:
+            for idx in range(200):
+                key = api._node_pool_key(f"10.0.0.{idx % 16}", "qwen3")
+                with api._state_lock:
+                    api._yuanrong_nodes_registered.add(key)
+                    api._yuanrong_nodes_registered.discard(key)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(_mutate)
+            f2 = pool.submit(lambda: [api._resync_yuanrong_nodes("YuanRong", set()) for _ in range(200)])
+            f1.result()
+            f2.result()

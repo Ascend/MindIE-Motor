@@ -8,6 +8,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
+import threading
 import time
 from typing import Any
 
@@ -26,7 +27,11 @@ from motor.coordinator.models.cache_identity import CacheIdentity
 TENANT_ID = "default"
 logger = get_logger(__name__)
 # Roles whose KV events should be registered with the conductor.
-_KVA_ROLES = frozenset({PDRole.ROLE_P, PDRole.ROLE_U})
+# Register P, D, and U uniformly so shared L2 DRAM / Disk pools (both centralized
+# Mooncake/Memcache and per-node YuanRong LocalService) resolve Decode-hosted
+# blocks via hbm_ip_index, capture Decode-generated offloads, and remain ready
+# for Decode-side HBM affinity matching.
+_KVA_ROLES = frozenset({PDRole.ROLE_P, PDRole.ROLE_D, PDRole.ROLE_U})
 
 # Canonical store_backend names. Input config is matched case-insensitively
 # (same as kv-conductor's StoreBackend::parse).
@@ -71,12 +76,18 @@ def conductor_instance_id(instance: Instance) -> str:
     engine = _conductor_engine_label(instance)
     if instance.role == PDRole.ROLE_U:
         return f"{engine}-union-{instance.id}"
+    if instance.role == PDRole.ROLE_D:
+        return f"{engine}-decode-{instance.id}"
     return f"{engine}-prefill-{instance.id}"
 
 
 class ConductorApiClient:
     coordinator_config = CoordinatorConfig.from_json()
 
+    # Guards shared class-level registration caches mutated across the Mgmt
+    # asyncio event loop (register/unregister) and the periodic re-register
+    # background executor thread. Never held across network I/O.
+    _state_lock: threading.RLock = threading.RLock()
     # Pool registration is once-per-cluster; HBM DP registrations are per-instance.
     _pool_registered: bool = False
     # YuanRong CPU/Disk PUB is per node (not per DP). Keyed by "ip\\0model".
@@ -84,6 +95,13 @@ class ConductorApiClient:
     # DPs still accounted for by each node pool, keyed like above.  The pool is
     # unregistered only once the last DP on the node goes away.
     _yuanrong_node_refs: dict[str, set[tuple[str, int]]] = {}
+    # Active Prefill/Union resolved NPU ZMQ URLs -> owning (conductor_id, rank).
+    # Prevents co-located legacy Decode (without explicit kv_events_port) from
+    # subscribing to Prefill's ZMQ PUB/replay ports on a shared container IP.
+    _active_pu_npu_urls: dict[str, set[tuple[str, int]]] = {}
+    # Active legacy Decode (kv_events_port is None) endpoints keyed by resolved
+    # npu_url so co-located Prefill arriving later can evict a colliding Decode.
+    _active_legacy_decode_npu_urls: dict[str, dict[tuple[str, int], tuple[Instance, Endpoint, int]]] = {}
 
     # ── Config ────────────────────────────────────────────────────────
 
@@ -121,18 +139,27 @@ class ConductorApiClient:
         if not reg.conductor_service:
             logger.debug("conductor_service is empty; skip KV conductor instance registration")
             return
+        kva_instances = [inst for inst in instances if inst.role in _KVA_ROLES]
+        if not kva_instances:
+            logger.debug("no KVA-eligible instances to register; skip KV conductor registration")
+            return
         logger.info("register_kv_instance started.")
         mode = cls._resolve_backend_mode()
         sb = cls._resolve_store_backend()
 
         if mode == "pool":
-            cls._register_pool(reg, sb)
-        for instance in instances:
-            if instance.role not in _KVA_ROLES:
-                continue
+            fallback_model = next(
+                (inst.model_name for inst in kva_instances if getattr(inst, "model_name", "")),
+                "",
+            )
+            cls._register_pool(reg, sb, fallback_model_name=fallback_model)
+        # Register Prefill/Union before Decode so co-located legacy Decode on a
+        # shared IP detects Prefill's active NPU ZMQ URL in the same batch.
+        ordered_kva = sorted(kva_instances, key=lambda inst: 1 if inst.role == PDRole.ROLE_D else 0)
+        for instance in ordered_kva:
             for ep, dp_rank in cls._hbm_event_targets(instance):
-                cls._register_hbm_dp(reg, sb, instance, ep, dp_rank)
-                if mode == "per_node":
+                registered = cls._register_hbm_dp(reg, sb, instance, ep, dp_rank)
+                if mode == "per_node" and registered is not False:
                     cls._register_yuanrong_node(reg, sb, instance, ep, dp_rank)
 
     @classmethod
@@ -178,10 +205,11 @@ class ConductorApiClient:
         return pattern.replace("*", format_host(host))
 
     @classmethod
-    def _register_pool(cls, reg, store_backend: str) -> None:
+    def _register_pool(cls, reg, store_backend: str, fallback_model_name: str = "") -> None:
         """Register the centralized pool once per cluster (domain name)."""
-        if cls._pool_registered:
-            return
+        with cls._state_lock:
+            if cls._pool_registered:
+                return
         endpoint = cls._resolve_pool_endpoint(reg.pool_endpoint)
         if not endpoint:
             logger.warning("No pool_endpoint for %s, skipping pool registration", store_backend)
@@ -192,7 +220,7 @@ class ConductorApiClient:
             "endpoint": endpoint,
             "type": reg.engine_type,
             "store_backend": store_backend,
-            "modelname": reg.model_path or "default",
+            "modelname": reg.model_path or fallback_model_name or "default",
             "block_size": reg.block_size,
             "dp_rank": 0,
         }
@@ -203,12 +231,157 @@ class ConductorApiClient:
         try:
             with SafeHTTPSClient(timeout=15, **client_args) as client:
                 client.post("/register", register_data)
-                cls._pool_registered = True
+                with cls._state_lock:
+                    cls._pool_registered = True
                 logger.info("Pool registered: backend=%s endpoint=%s", store_backend, reg.pool_endpoint)
         except Exception as e:
             logger.error("Pool registration failed for %s: %s", store_backend, e)
 
     # ── HBM per-DP (Mooncake / Memcache / YuanRong) ─────────────────────────────
+
+    @classmethod
+    def _record_pu_npu_url(cls, instance_id: str, rank: int, npu_url: str) -> list[tuple[Instance, Endpoint, int]]:
+        """Track a Prefill/Union NPU URL and pop any colliding legacy Decode targets."""
+        with cls._state_lock:
+            cls._active_pu_npu_urls.setdefault(npu_url, set()).add((instance_id, rank))
+            colliding = cls._active_legacy_decode_npu_urls.pop(npu_url, None)
+            return list(colliding.values()) if colliding else []
+
+    @classmethod
+    def _forget_tracked_npu_url(cls, instance_id: str, rank: int) -> None:
+        """Remove a DP from tracked active P/U and legacy Decode URL tables."""
+        key = (instance_id, rank)
+        with cls._state_lock:
+            for url, owners in list(cls._active_pu_npu_urls.items()):
+                owners.discard(key)
+                if not owners:
+                    cls._active_pu_npu_urls.pop(url, None)
+            for url, decodes in list(cls._active_legacy_decode_npu_urls.items()):
+                decodes.pop(key, None)
+                if not decodes:
+                    cls._active_legacy_decode_npu_urls.pop(url, None)
+
+    @classmethod
+    def _is_colliding_legacy_decode(
+        cls,
+        instance: "Instance",
+        kv_events_port: int | None,
+        npu_url: str | None,
+    ) -> bool:
+        """Return True if a co-located legacy Decode collides with an active P/U NPU URL."""
+        if instance.role != PDRole.ROLE_D or kv_events_port is not None or not npu_url:
+            return False
+        with cls._state_lock:
+            return bool(cls._active_pu_npu_urls.get(npu_url))
+
+    @classmethod
+    def _finalize_npu_url_tracking(
+        cls,
+        instance: "Instance",
+        endpoint: "Endpoint",
+        rank: int,
+        kv_events_port: int | None,
+        npu_url: str | None,
+    ) -> None:
+        """Update NPU URL ownership after /register succeeds and evict colliding legacy Decodes.
+
+        Called strictly after ``POST /register`` succeeds so a failed Prefill/Union
+        registration never evicts a working legacy Decode or poisons
+        ``_active_pu_npu_urls``. All unregister I/O runs outside ``_state_lock``.
+        """
+        if not npu_url:
+            return
+        instance_id = conductor_instance_id(instance)
+        if instance.role in (PDRole.ROLE_P, PDRole.ROLE_U):
+            colliding_decodes = cls._record_pu_npu_url(instance_id, rank, npu_url)
+            for dec_inst, dec_ep, dec_rank in colliding_decodes:
+                logger.warning(
+                    "Evicting co-located legacy Decode %s dp=%d whose fallback npu_url=%s "
+                    "collides with newly registered %s dp=%d",
+                    conductor_instance_id(dec_inst),
+                    dec_rank,
+                    npu_url,
+                    instance_id,
+                    rank,
+                )
+                cls.unregister_post(dec_inst, dec_ep, dec_rank)
+        elif instance.role == PDRole.ROLE_D and kv_events_port is None:
+            with cls._state_lock:
+                collided = bool(cls._active_pu_npu_urls.get(npu_url))
+                if not collided:
+                    cls._active_legacy_decode_npu_urls.setdefault(npu_url, {})[(instance_id, rank)] = (
+                        instance,
+                        endpoint,
+                        rank,
+                    )
+            if collided:
+                logger.warning(
+                    "Evicting co-located legacy Decode %s dp=%d whose fallback npu_url=%s "
+                    "collided with a concurrently registered Prefill/Union endpoint",
+                    instance_id,
+                    rank,
+                    npu_url,
+                )
+                cls.unregister_post(instance, endpoint, rank)
+
+    @classmethod
+    def _collect_pu_npu_owners(cls, reg, kva_instances: list[Instance]) -> dict[str, set[tuple[str, int]]]:
+        """Collect resolved NPU ZMQ URLs mapped to Prefill/Union ``(conductor_id, dp_rank)`` owners."""
+        pattern = reg.npu_endpoint or reg.xpu_endpoint or reg.endpoint
+        if not isinstance(pattern, str) or not pattern:
+            return {}
+        owners_by_url: dict[str, set[tuple[str, int]]] = {}
+        for inst in kva_instances:
+            if inst.role not in (PDRole.ROLE_P, PDRole.ROLE_U):
+                continue
+            instance_id = conductor_instance_id(inst)
+            for ep, dp_rank in cls._hbm_event_targets(inst):
+                if not isinstance(getattr(ep, "ip", None), str):
+                    continue
+                valid_port, kv_events_port = cls._try_endpoint_kv_port(inst, ep, dp_rank)
+                if not valid_port:
+                    continue
+                url = cls._resolve_endpoint_url(pattern, ep.ip, dp_rank, kv_events_port)
+                if url:
+                    owners_by_url.setdefault(url, set()).add((instance_id, dp_rank))
+        return owners_by_url
+
+    @classmethod
+    def _reconcile_pu_npu_urls(
+        cls,
+        pu_owners_by_url: dict[str, set[tuple[str, int]]],
+        registered_dps: set[tuple[str, int]],
+    ) -> None:
+        """Reconcile tracked P/U NPU URLs against the live snapshot and conductor workers.
+
+        Prunes stale owners no longer present on a URL in ``pu_owners_by_url`` (e.g.
+        after a concurrent ``DEL`` raced with an in-flight re-register) and backfills
+        active P/U DPs already present in ``registered_dps`` (e.g. after a client
+        timeout whose ``POST /register`` succeeded on the conductor).
+        """
+        evict_decodes: list[tuple[Instance, Endpoint, int, str]] = []
+        with cls._state_lock:
+            for url, owners in list(cls._active_pu_npu_urls.items()):
+                owners &= pu_owners_by_url.get(url, set())
+                if not owners:
+                    cls._active_pu_npu_urls.pop(url, None)
+            for url, owners in pu_owners_by_url.items():
+                reg_owners = owners & registered_dps
+                if reg_owners:
+                    cls._active_pu_npu_urls.setdefault(url, set()).update(reg_owners)
+                    colliding = cls._active_legacy_decode_npu_urls.pop(url, None)
+                    if colliding:
+                        for dec_inst, dec_ep, dec_rank in colliding.values():
+                            evict_decodes.append((dec_inst, dec_ep, dec_rank, url))
+        for dec_inst, dec_ep, dec_rank, url in evict_decodes:
+            logger.warning(
+                "Evicting co-located legacy Decode %s dp=%d whose fallback npu_url=%s "
+                "collides with reconciled Prefill/Union endpoint",
+                conductor_instance_id(dec_inst),
+                dec_rank,
+                url,
+            )
+            cls.unregister_post(dec_inst, dec_ep, dec_rank)
 
     @classmethod
     def _register_hbm_dp(
@@ -218,13 +391,17 @@ class ConductorApiClient:
         instance: "Instance",
         endpoint: "Endpoint",
         dp_rank: int | None = None,
-    ) -> None:
-        """Register a single DP's NPU/HBM endpoint (all backends)."""
+    ) -> bool:
+        """Register a single DP's NPU/HBM endpoint (all backends).
+
+        Returns ``False`` when registration is skipped (invalid port or
+        co-located legacy Decode colliding with an active Prefill/Union URL).
+        """
         rank = endpoint.id if dp_rank is None else dp_rank
         instance_id = conductor_instance_id(instance)
         valid_port, kv_events_port = cls._try_endpoint_kv_port(instance, endpoint, rank)
         if not valid_port:
-            return
+            return False
         valid_replay_port, kv_replay_port = cls._try_endpoint_kv_port(instance, endpoint, rank, "kv_replay_port")
         npu_url = cls._resolve_endpoint_url(
             reg.npu_endpoint or reg.xpu_endpoint or reg.endpoint,
@@ -232,6 +409,21 @@ class ConductorApiClient:
             rank,
             kv_events_port,
         )
+
+        # On single-container / co-located P+D deployments sharing one IP, a
+        # legacy Decode without explicit kv_events_port falls back to Prefill's
+        # exact ZMQ PUB/replay port. Skip duplicate subscription to avoid
+        # phantom Decode HBM blocks and 2x ingestion load; Prefill already
+        # indexes the shared IP in conductor's hbm_ip_index.
+        if cls._is_colliding_legacy_decode(instance, kv_events_port, npu_url):
+            logger.warning(
+                "Skipping legacy Decode HBM subscription for %s dp=%d: fallback npu_url=%s "
+                "collides with active Prefill/Union endpoint on the same IP",
+                instance_id,
+                rank,
+                npu_url,
+            )
+            return False
 
         replay_url = (
             cls._resolve_endpoint_url(reg.replay_endpoint, endpoint.ip, rank, kv_replay_port)
@@ -254,9 +446,11 @@ class ConductorApiClient:
             register_data["replay_endpoint"] = replay_url
 
         client_args = {"address": format_address(reg.conductor_service, reg.http_server_port)}
+        registered = False
         try:
             with SafeHTTPSClient(timeout=15, **client_args) as client:
                 client.post("/register", register_data)
+                registered = True
                 mode = "ZMQ+HTTP" if npu_url else "HTTP-only"
                 logger.info(
                     "HBM DP registered (%s): backend=%s instance=%s dp=%d replay=%s",
@@ -268,6 +462,9 @@ class ConductorApiClient:
                 )
         except Exception as e:
             logger.error("HBM DP registration failed for %s dp=%d: %s", instance_id, rank, e)
+        if registered:
+            cls._finalize_npu_url_tracking(instance, endpoint, rank, kv_events_port, npu_url)
+        return True
 
     # ── YuanRong: CPU/Disk per-node ───────────────────────────────────
 
@@ -311,12 +508,6 @@ class ConductorApiClient:
         """
         rank = endpoint.id if dp_rank is None else dp_rank
         node_key = cls._node_pool_key(endpoint.ip, instance.model_name)
-        # Record the reference before the dedup check so that every DP on the
-        # node is accounted for, including the ones that skip the POST below.
-        cls._yuanrong_node_refs.setdefault(node_key, set()).add((conductor_instance_id(instance), rank))
-        if node_key in cls._yuanrong_nodes_registered:
-            return
-
         cpu_url = cls._resolve_endpoint_url(reg.cpu_endpoint, endpoint.ip, 0)
         disk_url = cls._resolve_endpoint_url(reg.disk_endpoint, endpoint.ip, 0)
         fallback = cls._resolve_endpoint_url(reg.endpoint, endpoint.ip, 0)
@@ -330,6 +521,13 @@ class ConductorApiClient:
         }
         if not medium_endpoints:
             return
+
+        # Record the reference before the dedup check so that every DP on the
+        # node is accounted for, including the ones that skip the POST below.
+        with cls._state_lock:
+            cls._yuanrong_node_refs.setdefault(node_key, set()).add((conductor_instance_id(instance), rank))
+            if node_key in cls._yuanrong_nodes_registered:
+                return
 
         register_data: dict = {
             "instance_id": cls._node_pool_instance_id(store_backend, endpoint.ip, instance.model_name),
@@ -347,7 +545,9 @@ class ConductorApiClient:
         try:
             with SafeHTTPSClient(timeout=15, **client_args) as client:
                 client.post("/register", register_data)
-                cls._yuanrong_nodes_registered.add(node_key)
+                with cls._state_lock:
+                    if cls._yuanrong_node_refs.get(node_key):
+                        cls._yuanrong_nodes_registered.add(node_key)
                 logger.info(
                     "YuanRong node pool registered: backend=%s ip=%s cpu=%s disk=%s",
                     store_backend,
@@ -376,19 +576,20 @@ class ConductorApiClient:
         """
         rank = endpoint.id if dp_rank is None else dp_rank
         node_key = cls._node_pool_key(endpoint.ip, instance.model_name)
-        refs = cls._yuanrong_node_refs.get(node_key)
-        if refs is None:
-            return
-        refs.discard((conductor_instance_id(instance), rank))
-        if refs:
-            return
-        cls._yuanrong_node_refs.pop(node_key, None)
-        if node_key not in cls._yuanrong_nodes_registered:
-            return
-        # Forget the node before the POST: if the conductor is unreachable the
-        # registration is left behind, and keeping the key cached would make a
-        # later re-registration of this node a no-op.
-        cls._yuanrong_nodes_registered.discard(node_key)
+        with cls._state_lock:
+            refs = cls._yuanrong_node_refs.get(node_key)
+            if refs is None:
+                return
+            refs.discard((conductor_instance_id(instance), rank))
+            if refs:
+                return
+            cls._yuanrong_node_refs.pop(node_key, None)
+            if node_key not in cls._yuanrong_nodes_registered:
+                return
+            # Forget the node before the POST: if the conductor is unreachable the
+            # registration is left behind, and keeping the key cached would make a
+            # later re-registration of this node a no-op.
+            cls._yuanrong_nodes_registered.discard(node_key)
 
         register_data: dict = {
             "type": reg.engine_type,
@@ -548,8 +749,9 @@ class ConductorApiClient:
         sb = cls._resolve_store_backend()
 
         if cls._resolve_backend_mode() == "per_node":
-            cls._register_hbm_dp(reg, sb, instance, endpoint, rank)
-            cls._register_yuanrong_node(reg, sb, instance, endpoint, rank)
+            registered = cls._register_hbm_dp(reg, sb, instance, endpoint, rank)
+            if registered is not False:
+                cls._register_yuanrong_node(reg, sb, instance, endpoint, rank)
             return
 
         valid_port, kv_events_port = cls._try_endpoint_kv_port(instance, endpoint, rank)
@@ -559,6 +761,16 @@ class ConductorApiClient:
         medium_endpoints = cls._build_medium_endpoints(reg, endpoint.ip, rank, kv_events_port)
         if all(v == "" for v in medium_endpoints.values()):
             logger.debug("no endpoint configured for kv events, skipping registration")
+            return
+        npu_url = medium_endpoints.get("npu", "")
+        if cls._is_colliding_legacy_decode(instance, kv_events_port, npu_url):
+            logger.warning(
+                "Skipping legacy Decode HBM re-registration for %s dp=%d: fallback npu_url=%s "
+                "collides with active Prefill/Union endpoint on the same IP",
+                instance_id,
+                rank,
+                npu_url,
+            )
             return
 
         replay_url = (
@@ -581,14 +793,18 @@ class ConductorApiClient:
             register_data["replay_endpoint"] = replay_url
 
         client_args = {"address": format_address(reg.conductor_service, reg.http_server_port)}
+        registered = False
         try:
             with SafeHTTPSClient(timeout=15, **client_args) as client:
                 client.post("/register", register_data)
+                registered = True
                 logger.info("Register success! role=%s conductor_id=%s", instance.role, instance_id)
         except Exception as e:
             logger.error(
                 "Exception occurred while register to controller at %s: %s", client_args.get("address", "unknown"), e
             )
+        if registered:
+            cls._finalize_npu_url_tracking(instance, endpoint, rank, kv_events_port, npu_url)
         logger.info("register_data : %s", register_data)
 
     @classmethod
@@ -615,6 +831,7 @@ class ConductorApiClient:
         try:
             with SafeHTTPSClient(timeout=15, **client_args) as client:
                 client.post("/unregister", register_data)
+                cls._forget_tracked_npu_url(instance_id, rank)
                 logger.info(
                     "UnRegister success! role=%s conductor_id=%s",
                     instance.role,
@@ -760,7 +977,11 @@ class ConductorApiClient:
 
     @classmethod
     def _build_register_payload(
-        cls, instance: Instance, endpoint: Endpoint, dp_rank: int | None = None
+        cls,
+        instance: Instance,
+        endpoint: Endpoint,
+        dp_rank: int | None = None,
+        reserved_pu_npu_urls: set[str] | None = None,
     ) -> dict[str, Any]:
         """Build registration payload using the unified kv_conductor_config config.
 
@@ -782,6 +1003,21 @@ class ConductorApiClient:
         if cls._resolve_backend_mode() == "per_node":
             filtered = {k: v for k, v in filtered.items() if k == "npu"}
         if not filtered:
+            return {}
+        npu_url = filtered.get("npu", "")
+        if (
+            instance.role == PDRole.ROLE_D
+            and kv_events_port is None
+            and reserved_pu_npu_urls
+            and npu_url in reserved_pu_npu_urls
+        ):
+            logger.warning(
+                "Skipping legacy Decode re-registration for %s dp=%d: fallback npu_url=%s "
+                "collides with active Prefill/Union endpoint on the same IP",
+                instance_id,
+                rank,
+                npu_url,
+            )
             return {}
 
         replay_url = (
@@ -806,37 +1042,49 @@ class ConductorApiClient:
         return payload
 
     @classmethod
-    def get_registered_services(cls) -> list[dict[str, Any]]:
+    def get_registered_services(cls, *, raise_on_error: bool = False) -> list[dict[str, Any]]:
         """Get registered services from the conductor.
 
         Tries both API flavours so the same code works with:
         - kv-conductor: ``GET /workers`` → ``{"workers": [...]}``
         - Mooncake Master: ``GET /services`` → ``{"services": [...]}``
+
+        When ``raise_on_error=True``, re-raises the transport error if neither
+        endpoint answered with a valid worker/service payload so callers can
+        distinguish an unreachable conductor from an empty fresh conductor.
         """
         reg = cls._kv_reg()
         client_args = {"address": format_address(reg.conductor_service, reg.http_server_port)}
+        last_error: Exception | None = None
+        workers_responded = False
 
         with SafeHTTPSClient(timeout=15, **client_args) as client:
             # ── kv-conductor flavour (preferred) ─────────────────────
             try:
                 response = client.get("/workers")
-            except Exception:
+            except Exception as exc:
+                last_error = exc
                 response = None
             if isinstance(response, dict):
                 workers = response.get("workers")
-                if isinstance(workers, list) and workers:
-                    return workers
+                if isinstance(workers, list):
+                    workers_responded = True
+                    if workers:
+                        return workers
 
             # ── Mooncake Master flavour (fallback) ───────────────────
             try:
                 response = client.get("/services")
-            except Exception:
+            except Exception as exc:
+                last_error = exc
                 response = None
             if isinstance(response, dict):
                 services = response.get("services", [])
                 if isinstance(services, list):
                     return services
 
+        if raise_on_error and not workers_responded and last_error is not None:
+            raise last_error
         return []
 
     @staticmethod
@@ -890,18 +1138,19 @@ class ConductorApiClient:
         still says "registered" while ``GET /workers`` has nothing, and the pool
         would never be rebuilt.
         """
-        stale = {
-            node_key
-            for node_key in cls._yuanrong_nodes_registered
-            if (cls._node_pool_instance_id(store_backend, *cls._split_node_pool_key(node_key)), 0) not in registered
-        }
-        if not stale:
-            return
+        with cls._state_lock:
+            stale = {
+                node_key
+                for node_key in cls._yuanrong_nodes_registered
+                if (cls._node_pool_instance_id(store_backend, *cls._split_node_pool_key(node_key)), 0) not in registered
+            }
+            if not stale:
+                return
+            cls._yuanrong_nodes_registered -= stale
         logger.info(
             "YuanRong node pools missing in conductor, will re-register: %s",
             sorted(cls._split_node_pool_key(node_key) for node_key in stale),
         )
-        cls._yuanrong_nodes_registered -= stale
 
     @classmethod
     def re_register_kv_instances(cls, instances: list[Instance]) -> None:
@@ -911,11 +1160,19 @@ class ConductorApiClient:
         those already registered on the conductor (via GET /workers).  Missing
         entries are re-registered with :meth:`register_post`.
         """
+        kva_instances = [inst for inst in instances if inst.role in _KVA_ROLES]
+        if not kva_instances:
+            with cls._state_lock:
+                cls._active_pu_npu_urls.clear()
+                cls._active_legacy_decode_npu_urls.clear()
+            logger.debug("no KVA-eligible instances for re-register, skipping.")
+            return
+
         logger.info("re_register_kv_instances started.")
         try:
-            registered_services = cls.get_registered_services()
-        except Exception:
-            logger.info("no registered services found in conductor, skipping re-register.")
+            registered_services = cls.get_registered_services(raise_on_error=True)
+        except Exception as exc:
+            logger.warning("conductor unreachable during re-register, skipping tick: %s", exc)
             return
 
         # Collect all (instance_id, dp_rank) already registered on the conductor.
@@ -927,16 +1184,33 @@ class ConductorApiClient:
         # Node pools are per node, not per DP, so they are invisible to the
         # (instance_id, dp_rank) comparison below — re-sync the local cache with
         # what the conductor really holds before deciding what to re-register.
+        reg = cls._kv_reg()
         mode = cls._resolve_backend_mode()
         sb = cls._resolve_store_backend()
         if mode == "per_node":
             cls._resync_yuanrong_nodes(sb, registered_dps)
+        elif mode == "pool" and reg.pool_endpoint and (f"{sb.lower()}-pool", 0) not in registered_dps:
+            with cls._state_lock:
+                was_registered = cls._pool_registered
+                cls._pool_registered = False
+            if was_registered:
+                logger.info(
+                    "centralized pool %s-pool missing in conductor, will re-register",
+                    sb.lower(),
+                )
+            fallback_model = next(
+                (inst.model_name for inst in kva_instances if getattr(inst, "model_name", "")),
+                "",
+            )
+            cls._register_pool(reg, sb, fallback_model_name=fallback_model)
 
-        for instance in instances:
-            if instance.role not in _KVA_ROLES:
-                continue
+        pu_owners_by_url = cls._collect_pu_npu_owners(reg, kva_instances)
+        cls._reconcile_pu_npu_urls(pu_owners_by_url, registered_dps)
+        pu_npu_urls = set(pu_owners_by_url)
+        ordered_kva = sorted(kva_instances, key=lambda inst: 1 if inst.role == PDRole.ROLE_D else 0)
+        for instance in ordered_kva:
             for ep, dp_rank in cls._hbm_event_targets(instance):
-                payload = cls._build_register_payload(instance, ep, dp_rank)
+                payload = cls._build_register_payload(instance, ep, dp_rank, reserved_pu_npu_urls=pu_npu_urls)
                 if not payload:
                     logger.debug(
                         "skip re-register because payload build failed for instance=%s endpoint=%s dp=%s",
@@ -951,7 +1225,8 @@ class ConductorApiClient:
                 # The cache was just reconciled with the conductor, so a missing
                 # key here really means the pool is gone.
                 node_key = cls._node_pool_key(ep.ip, instance.model_name)
-                pool_missing = mode == "per_node" and node_key not in cls._yuanrong_nodes_registered
+                with cls._state_lock:
+                    pool_missing = mode == "per_node" and node_key not in cls._yuanrong_nodes_registered
                 if dp_registered and not pool_missing:
                     continue  # already registered
 
@@ -964,7 +1239,7 @@ class ConductorApiClient:
                         ep.ip,
                         instance.model_name,
                     )
-                    cls._register_yuanrong_node(cls._kv_reg(), sb, instance, ep, dp_rank)
+                    cls._register_yuanrong_node(reg, sb, instance, ep, dp_rank)
                     continue
 
                 logger.info(

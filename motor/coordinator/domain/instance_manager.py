@@ -443,7 +443,7 @@ class InstanceManager:
                 self._register_kv_instance(instances, False)
             elif event_type == EventType.SET:
                 result, set_removed_ids = self._apply_set_diff(instances)
-                # The _register_kv_instance function is called in _add_instances.
+                # The _register_kv_instance function is called in _apply_set_diff / _add_instances.
             elif event_type == EventType.PAUSE:
                 result = self._pause_instances(instances)
             elif event_type == EventType.RESUME:
@@ -879,6 +879,7 @@ class InstanceManager:
         if to_remove:
             logger.info("SET: removing %d instance(s), adding %d", len(to_remove), len(to_add))
             self._delete_instances(to_remove)
+            self._register_kv_instance(to_remove, False)
         if to_add:
             self._add_instances(to_add)
         return True, removed_ids
