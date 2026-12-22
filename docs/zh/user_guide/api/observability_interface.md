@@ -762,7 +762,7 @@ Decode endpoint 上的 Runtime Guard 计数相对上次已确认值增加。
 
 ## 对接 CCAE 前端平台
 
-CCAE（Cluster Computing Autonomous Engine）是集群自智引擎系统。Motor 可通过 `examples/features/observability/ccae_reporter` 中的 CCAE Reporter 对接 CCAE，由 Reporter 采集 Motor 的告警、日志、实例清单和指标信息并上报到 CCAE。
+CCAE（Cluster Computing Autonomous Engine）是集群自智引擎系统。Motor 可通过 `examples/features/observability/ccae_reporter` 中的 CCAE Reporter 对接 CCAE，由 Reporter 采集 Motor 的告警、实例清单和 metrics 信息并上报到 CCAE。CCAE Reporter 是可选的独立服务：默认不部署，也不随 Controller / Coordinator 启动；仅当 `north_config.name` 配置为 `ccae_reporter` 时，部署器才会创建 Reporter 独立容器。
 
 ### 配置 CCAE 信息
 
@@ -798,21 +798,30 @@ CCAE（Cluster Computing Autonomous Engine）是集群自智引擎系统。Motor
 
 | 参数 | 说明 |
 | --- | --- |
-| motor_controller_config.observability_config.observability_enable | 开启 Controller Observability 查询接口，CCAE Reporter 依赖该接口获取清单和告警；指标由 Reporter 直接从 Coordinator 的 `/metrics` 获取。 |
-| motor_controller_config.api_config.observability_api_port | Controller Observability 查询接口端口，默认 `1027`。JSON 省略时 Reporter 回退到该默认值。 |
-| motor_controller_config.api_config.controller_api_port | Controller 管理/probe 端口，默认 `1026`。JSON 省略时 Reporter 回退到该默认值。 |
-| motor_coordinator_config.api_config.coordinator_obs_port | Coordinator `/metrics` 端口，默认 `1027`。JSON 省略时 Reporter 回退到该默认值。 |
-| motor_deploy_config.tls_config.north_tls_config | Reporter 访问 CCAE 北向接口和 Kafka 时使用的 TLS 配置。 |
-| north_config.name | 北向 Reporter 名称，配置为 `ccae_reporter`。 |
-| north_config.ip | CCAE 平台 IP。 |
-| north_config.port | CCAE 平台北向 HTTP 端口。 |
+| `motor_controller_config.observability_config.observability_enable` | 开启 Controller Observability 查询接口，CCAE Reporter 依赖该接口获取清单和告警；指标由 Reporter 直接从 Coordinator 的 `/metrics` 获取。 |
+| `motor_controller_config.api_config.observability_api_port` | Controller Observability 查询接口端口，默认 `1027`。部署器通过 `CONTROLLER_OBS_PORT` 注入实际端口；手工启动且未设置环境变量时，Reporter 回落该配置值，再回落默认值。 |
+| `motor_controller_config.api_config.controller_api_port` | Controller 管理/probe 端口，默认 `1026`。部署器通过 `CONTROLLER_API_PORT` 注入实际端口；手工启动且未设置环境变量时，Reporter 回落该配置值，再回落默认值。 |
+| `motor_coordinator_config.api_config.coordinator_obs_port` | Coordinator `/metrics` 端口，默认 `1027`。部署器通过 `COORDINATOR_OBS_PORT` 注入实际端口；手工启动且未设置环境变量时，Reporter 回落该配置值，再回落默认值。 |
+| `motor_deploy_config.tls_config.north_tls_config` | Reporter 访问 CCAE 北向接口时使用的 TLS 配置；省略该节时按未开启 TLS 处理，不再参与 Reporter 启动门禁。 |
+| `north_config.name` | 北向 Reporter 名称。仅当配置为 `ccae_reporter` 时部署器才会创建 Reporter 工作负载；未配置或配置为其他值时不部署 Reporter。 |
+| `north_config.ip` | CCAE 平台 IP。 |
+| `north_config.port` | CCAE 平台北向 HTTP 端口。 |
 
-Reporter 进程还读取下列环境变量（可写入 `env.json` 的 `motor_controller_env` / `motor_coordinator_env`，或直接 export）：
+部署器为 Reporter 注入下列地址连接、身份和日志开关变量（Kubernetes 写入 Deployment 的 `env`，Docker 写入容器启动脚本）；其余变量可在 `env.json` 的 `motor_common_env` 中配置。手工启动容器时需自行设置这些变量。地址类变量未设置时回退 `POD_IP` 和 `user_config.json` 中的端口配置：
 
 | 环境变量 | 说明 |
 | --- | --- |
-| CCAE_REPORTER_LOG_LEVEL | Reporter 自身日志级别。可选 `DEBUG` / `INFO` / `WARN` / `ERROR` / `CRITICAL` / `NULL`（关闭文件日志）。未设置或为空时为 `INFO`。非法非空值会输出 warning 并回退到 `INFO`。`WARNING` 视为 `WARN`。 |
-| MOTOR_LOG_PATH | Reporter 自身日志目录与采集根目录。未设置时默认 `/root/ascend/log`。标准部署脚本会从 `MOTOR_LOG_ROOT_PATH` 推导并注入该变量。 |
+| `CCAE_REPORTER_IDENTITY` | Reporter 身份，可选 `Controller` / `Coordinator` / `Both`（大小写不敏感）。部署器固定注入 `Both`，即同一个进程内启动两个 Reporter 实例，分别对接 Controller 和 Coordinator。 |
+| `CONTROLLER_SERVICE_HOST` | Controller 地址。K8s 场景为 Reporter 专用 ClusterIP Service 的域名，Docker 场景由启动命令传入 `--controller-ip`。 |
+| `CONTROLLER_API_PORT` | Controller 管理/probe 端口，部署器按实际端口注入。 |
+| `CONTROLLER_OBS_PORT` | Controller Observability 端口，部署器按实际端口注入。 |
+| `COORDINATOR_SERVICE_HOST` | Coordinator 地址，来源同上（K8s 使用 Reporter 专用 Service 域名，Docker 使用 `--coordinator-ip`）。 |
+| `COORDINATOR_OBS_PORT` | Coordinator `/metrics` 端口，部署器按实际端口注入。 |
+| `CCAE_REPORTER_LOG_UPLOAD` | 是否启用本地日志采集与 Kafka 转储。取值为 `0` / `false` / `no` / `off`（不区分大小写）时关闭；未设置时开启。独立部署脚本默认注入 `0`，部署侧可显式覆盖，详见下文日志说明。 |
+| `CCAE_REPORTER_LOG_LEVEL` | Reporter 自身日志级别。可选 `DEBUG` / `INFO` / `WARN` / `ERROR` / `CRITICAL` / `NULL`（关闭文件日志）。未设置或为空时为 `INFO`。非法非空值会输出 warning 并回退到 `INFO`。`WARNING` 视为 `WARN`。 |
+| `MOTOR_LOG_PATH` | Reporter 自身日志目录与采集根目录。未设置时默认 `/root/ascend/log`。标准部署脚本会从 `MOTOR_LOG_ROOT_PATH` 推导并注入该变量。独立部署关闭日志采集后，该变量只影响 Reporter 自身日志目录。 |
+
+`env.json` 中 `motor_common_env` 的公共变量（例如 `SERVICE_ID`、`MODEL_NAME`）仍由容器内 `boot.sh` 注入，Reporter 与 Controller / Coordinator 使用同一份公共配置。
 
 修改配置后，可在 `examples/deployer` 目录按以下任一种方式更新配置。两种方式均会执行[部署前安全预检](../deployment/k8s/README.md#deployment-security-precheck)。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
@@ -828,30 +837,34 @@ python deploy.py --user_config_path ../../model_configs/vllm/user_config.json --
 ```
 
 >[!NOTE] 说明
->CCAE 配置支持动态修改。Reporter 会监听 `user_config.json`，当检测到 `north_config` 和 `north_tls_config` 后开始对接 CCAE，无需重启 Motor 推理服务。
+>CCAE 北向配置（`north_config`、`north_tls_config`）只在 Reporter 启动时读取：Reporter 进程启动后会等待 `north_config.name` 变为 `ccae_reporter`；启动成功后不会重新加载 CCAE 地址、证书等配置，修改这些配置后需重启 Reporter。`--update_config` 只刷新 ConfigMap，不负责创建或删除 Reporter 工作负载，部署动作见下文“部署与启动 CCAE Reporter”。
 
-### 启动 CCAE Reporter
+### 部署与启动 CCAE Reporter
 
-`examples/deployer/startup/roles/controller.sh` 和 `examples/deployer/startup/roles/coordinator.sh` 中已包含 Reporter 启动命令：
+Reporter 不作为 Controller / Coordinator 的子进程启动：`examples/deployer/startup/roles/controller.sh`、`coordinator.sh`、`coordinator_controller.sh` 和 `all_combine_in_single_container.sh` 中均不再包含 Reporter 启动命令。部署器在 `north_config.name=ccae_reporter` 时创建 Reporter 独立容器：
 
-```bash
-python3 -m ccae_reporter.run Controller &
-python3 -m ccae_reporter.run Coordinator &
-```
+- **Kubernetes（多 Deployment / InferServiceSet 模式）**：`python deploy.py --config_dir <配置目录>` 额外生成并应用 `mindie_motor_ccae_reporter.yaml`，其中包含一个 `mindie-motor-ccae-reporter` Deployment（单副本、独立 Pod）和两个 Reporter 专用 ClusterIP Service（`mindie-motor-ccae-reporter-controller`、`mindie-motor-ccae-reporter-coordinator`）。两个 Service 把 Controller / Coordinator 的端口聚合为单个服务名，Reporter 通过它们访问控制面。未配置该名称时不会生成该文件，也不会创建 Reporter 工作负载。
+- **Kubernetes（单容器 `deploy_mode=single_container`）**：单容器 YAML 会内嵌同样的 Reporter Deployment 和 Service；Reporter 仍运行在独立 Pod 中，不与 Controller / Coordinator 共用容器。
+- **Docker**：`docker_deploy.py --show-commands` 在启用时额外输出一个 `motor-ccae-reporter` 容器的启动命令（`--role ccae_reporter --controller-ip ... --coordinator-ip ...`）；未启用时不输出该命令，直接指定 `--role ccae_reporter` 也会被拒绝。
 
-其中Controller侧Reporter会采集并上报告警、实例清单、指标和日志；Coordinator侧Reporter仅上报心跳和日志，不上报告警与实例清单。
+Reporter 容器内只运行一个 CCAE Reporter 进程：`examples/deployer/startup/roles/ccae_reporter.sh` 以 `exec python3 -m ccae_reporter.run` 启动 Reporter（Reporter 进程接管容器主进程），并通过 `CCAE_REPORTER_IDENTITY=Both` 在同一个进程内创建两个 Reporter 实例：对接 Controller 的实例负责心跳、告警、实例清单（含 metrics）和精度控制；对接 Coordinator 的实例负责心跳，不上报告警与实例清单。两个实例各自独立连接，任一实例初始化失败时进程退出。
+
+>[!NOTE] 说明
+>
+> - `north_config.name` 是部署开关：`--update_config` 只刷新 ConfigMap，不会创建或删除 Reporter 工作负载。首次启用需执行一次完整部署；关闭时需删除 Reporter Deployment（Docker 场景停止并删除 `motor-ccae-reporter` 容器），仅从 `north_config` 移除该名称不会回收已部署的 Reporter。
+> - Reporter 依赖 `observability_config.observability_enable=true` 获取清单和告警；未开启时 Controller 的 Observability 查询接口返回错误，Reporter 无法完成清单与告警上报。
 
 Reporter 的主要交互流程如下：
 
 | 数据类型 | Reporter 访问 Motor 的接口 | Reporter 上报 CCAE 的接口 |
 | --- | --- | --- |
-| 心跳 | /readiness | /rest/ccaeommgmt/v1/managers/mindie/register |
-| 告警 | /observability/alarms?source_id={NORTH_PLATFORM} | /rest/ccaeommgmt/v1/managers/mindie/events |
-| 实例清单 | /observability/inventory | /rest/ccaeommgmt/v1/managers/mindie/inventory |
-| 指标 | Coordinator `/metrics`（请参见[指标接口（GET /metrics）](./metrics_interfaces.md#接口格式)） | 随实例清单以 Base64 编码写入 `metrics.metric` 字段 |
-| 精度控制 | /controller/check_instance、/controller/terminate_instance | /rest/ccaeommgmt/v1/managers/mindie/precisioncontrol |
-| 日志 | 本地日志采集（见下文） | CCAE 返回的 Kafka topic |
+| 心跳 | `/readiness` | `/rest/ccaeommgmt/v1/managers/mindie/register` |
+| 告警 | `/observability/alarms?source_id={NORTH_PLATFORM}` | `/rest/ccaeommgmt/v1/managers/mindie/events` |
+| 实例清单 | `/observability/inventory` | `/rest/ccaeommgmt/v1/managers/mindie/inventory` |
+| 指标 | Coordinator `/metrics`（参见[指标接口（GET /metrics）](./metrics_interfaces.md#接口格式)） | 随实例清单以 Base64 编码写入 `metrics.metric` 字段 |
+| 精度控制 | `/controller/check_instance`、`/controller/terminate_instance` | `/rest/ccaeommgmt/v1/managers/mindie/precisioncontrol` |
+| 日志 | 本地日志采集（独立部署下不可用） | CCAE 返回的 Kafka topic（独立部署下不启用） |
 
-日志采集只监控 Controller / Coordinator 日志，文件名需匹配 `*-controller-*.log` / `*-coordinator-*.log`。默认开启 `logging_config.log_collector_enabled` 时，Motor 落盘为 `{HOSTNAME}.log`（例如 `<prefix>-controller-<replica>-<hash>.log`），Reporter 会采集这类文件。关闭 collector 后的 `{HOSTNAME}_{pid}.log` 不再匹配，不会上报。
+独立部署时 Reporter 与 Controller / Coordinator 可能不在同一台服务器，无法读取其日志文件，因此暂不向 Kafka 转储日志（后续需求支持）：Reporter 角色脚本默认 `CCAE_REPORTER_LOG_UPLOAD=0`（可被部署侧显式覆盖），不创建本地日志采集器、不初始化 Kafka producer、不启动日志上报线程。日志采集与 Kafka 相关代码保留在仓库中；此时 `MOTOR_LOG_PATH` 只影响 Reporter 自身日志目录。
 
-Controller 侧 CCAE Reporter 处理精度控制时复用 `/controller/terminate_instance`。请求体除必填 `instance_id`、`reason` 外，可携带 `p_instance_id` 和 `precision_alarm_clear=true`：`instance_id` 对应告警中的 D 实例，`p_instance_id` 对应告警中的 P 实例；Controller 在终止 P/D 实例组后附加清除该实例组的精度告警。`precision_alarm_clear` 为可选字段，普通实例终止请求无需携带。
+Reporter 的 Controller 身份（`CCAE_REPORTER_IDENTITY=Both` 中对接 Controller 的实例）处理 precision control 时复用 `/controller/terminate_instance`。请求体除必填 `instance_id`、`reason` 外，可携带 `p_instance_id` 和 `precision_alarm_clear=true`：`instance_id` 对应告警中的 D 实例，`p_instance_id` 对应告警中的 P 实例；Controller 在终止 P/D 实例组后附加清除该实例组的精度告警。`precision_alarm_clear` 为可选字段，普通实例终止请求无需携带。

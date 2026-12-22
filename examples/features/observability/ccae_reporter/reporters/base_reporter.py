@@ -18,7 +18,7 @@ from abc import ABC, abstractmethod
 from ccae_reporter.backends import select_backend
 from ccae_reporter.common.cert_util import AdapterCertUtil
 from ccae_reporter.common.logging import Log
-from ccae_reporter.common.util import format_address
+from ccae_reporter.common.util import LOG_UPLOAD_ENV, format_address, log_upload_enabled
 from ccae_reporter.config import ConfigUtil
 from ccae_reporter.reporters.kafka_client.kafka_produce import KafkaProducer
 
@@ -59,7 +59,7 @@ class BaseReporter(ABC):
             self.logger.info("Sending requests without ssl!")
 
         self.http_client = SafeHTTPSClient(
-            address=self.url_prefix, protocol="https://", tls_config=TLSConfig.from_dict(self.tls_config)
+            address=self.url_prefix, protocol="https://", tls_config=TLSConfig.from_dict(self.tls_config or {})
         )
 
         self.heart_beat_ready = threading.Event()
@@ -114,11 +114,14 @@ class BaseReporter(ABC):
         self.logger.info("Heartbeat thread starts successfully!")
         self.heart_beat_ready.wait()
 
-        self.remote_info = _format_remote_info(self.monitor_ip, self.log_ports)
-        self.init_producer()
-        log_thread = threading.Thread(target=self.fetch_log_and_upload)
-        log_thread.start()
-        self.logger.info("Log monitor starts successfully!")
+        if log_upload_enabled():
+            self.remote_info = _format_remote_info(self.monitor_ip, self.log_ports)
+            self.init_producer()
+            log_thread = threading.Thread(target=self.fetch_log_and_upload)
+            log_thread.start()
+            self.logger.info("Log monitor starts successfully!")
+        else:
+            self.logger.info("Log upload disabled by %s, skip local log monitor and kafka producer", LOG_UPLOAD_ENV)
 
         if self.identity == "Coordinator":
             self.logger.info("Inventory and Alarm shouldn't be reported when identity is `Coordinator`.")

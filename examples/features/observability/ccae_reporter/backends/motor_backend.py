@@ -14,12 +14,26 @@ MotorBackend: used by the Controller's ccae_reporter.
 - Metrics → Coordinator's API (coord_client), since all metrics processing is now on the Coordinator side.
 
 The Coordinator's ccae_reporter uses BaseBackend directly.
+
+Address resolution is environment-first, so the Reporter can run as its own
+service (no shared Pod with Motor):
+
+| environment variable       | fallback                                              |
+|----------------------------|-------------------------------------------------------|
+| CONTROLLER_SERVICE_HOST    | $POD_IP                                                |
+| CONTROLLER_API_PORT        | motor_controller_config.api_config.controller_api_port |
+| CONTROLLER_OBS_PORT        | ...api_config.observability_api_port                   |
+| COORDINATOR_SERVICE_HOST   | Env.coordinator_obs_service / $POD_IP / 127.0.0.1      |
+| COORDINATOR_OBS_PORT       | motor_coordinator_config.api_config.coordinator_obs_port |
+
+Unset variables keep the previous behaviour (POD_IP + user_config.json ports).
 """
 
 import os
 import base64
 
 from ccae_reporter.common.logging import Log
+from ccae_reporter.common.util import format_address
 from ccae_reporter.config import ConfigUtil
 from motor.common.http.http_client import SafeHTTPSClient
 from motor.common.utils.env import Env
@@ -30,11 +44,52 @@ _DEFAULT_CONTROLLER_API_PORT = 1026
 _DEFAULT_OBSERVABILITY_API_PORT = 1027
 _DEFAULT_COORDINATOR_OBS_PORT = 1027
 
+CONTROLLER_SERVICE_HOST_ENV = "CONTROLLER_SERVICE_HOST"
+CONTROLLER_API_PORT_ENV = "CONTROLLER_API_PORT"
+CONTROLLER_OBS_PORT_ENV = "CONTROLLER_OBS_PORT"
+COORDINATOR_SERVICE_HOST_ENV = "COORDINATOR_SERVICE_HOST"
+COORDINATOR_OBS_PORT_ENV = "COORDINATOR_OBS_PORT"
+
+_MAX_PORT = 65535
+
+
+def _env_value(env_name: str) -> str | None:
+    raw = os.getenv(env_name)
+    if raw is None:
+        return None
+    value = raw.strip()
+    return value or None
+
+
+def _env_port(env_name: str) -> int | None:
+    raw = _env_value(env_name)
+    if raw is None:
+        return None
+    try:
+        port = int(raw)
+    except ValueError as exc:
+        raise RuntimeError("Invalid port in %s: %r (expected int)" % (env_name, raw)) from exc
+    if not 0 < port <= _MAX_PORT:
+        raise RuntimeError("Invalid port in %s: %r (expected 1-%d)" % (env_name, raw, _MAX_PORT))
+    return port
+
+
+def _resolve_port(env_name: str, config_key: str, default: int) -> tuple[int, str]:
+    """Return ``(port, source_key)``; the env variable wins over user_config.json."""
+    env_port = _env_port(env_name)
+    if env_port is not None:
+        return env_port, env_name
+    return ConfigUtil.get_config(config_key, default), config_key
+
 
 def _format_http_address(host: str | None, port: int | None, config_key: str) -> str:
     if not isinstance(port, int):
         raise RuntimeError("Invalid or missing port config %s: %r (expected int)" % (config_key, port))
-    return "%s:%d" % (host, port)
+    if not host:
+        raise RuntimeError(
+            "Missing host for %s: set the corresponding *_SERVICE_HOST environment variable or $POD_IP" % config_key
+        )
+    return format_address(host, port)
 
 
 class MotorBackend(BaseBackend):
@@ -42,22 +97,34 @@ class MotorBackend(BaseBackend):
         super().__init__(identity)
         self.logger = Log(__name__).getlog()
         pod_ip = os.getenv("POD_IP")
+        controller_host = _env_value(CONTROLLER_SERVICE_HOST_ENV) or pod_ip
+        coordinator_host = (
+            _env_value(COORDINATOR_SERVICE_HOST_ENV) or Env.coordinator_obs_service or pod_ip or "127.0.0.1"
+        )
 
         # Controller observability APIs (alarms, inventory)
-        obs_port_key = "motor_controller_config.api_config.observability_api_port"
-        obs_port = ConfigUtil.get_config(obs_port_key, _DEFAULT_OBSERVABILITY_API_PORT)
-        self.obs_client = SafeHTTPSClient(address=_format_http_address(pod_ip, obs_port, obs_port_key))
+        obs_port, obs_source = _resolve_port(
+            CONTROLLER_OBS_PORT_ENV,
+            "motor_controller_config.api_config.observability_api_port",
+            _DEFAULT_OBSERVABILITY_API_PORT,
+        )
+        self.obs_client = SafeHTTPSClient(address=_format_http_address(controller_host, obs_port, obs_source))
 
         # Controller probe API (readiness)
-        probe_port_key = "motor_controller_config.api_config.controller_api_port"
-        controller_probe_port = ConfigUtil.get_config(probe_port_key, _DEFAULT_CONTROLLER_API_PORT)
-        self.probe_client = SafeHTTPSClient(address=_format_http_address(pod_ip, controller_probe_port, probe_port_key))
+        probe_port, probe_source = _resolve_port(
+            CONTROLLER_API_PORT_ENV,
+            "motor_controller_config.api_config.controller_api_port",
+            _DEFAULT_CONTROLLER_API_PORT,
+        )
+        self.probe_client = SafeHTTPSClient(address=_format_http_address(controller_host, probe_port, probe_source))
 
         # Coordinator observability API (metrics now served by Coordinator's obs server)
-        coord_obs_dns = Env.coordinator_obs_service or pod_ip or "127.0.0.1"
-        coord_port_key = "motor_coordinator_config.api_config.coordinator_obs_port"
-        coord_obs_port = ConfigUtil.get_config(coord_port_key, _DEFAULT_COORDINATOR_OBS_PORT)
-        self.coord_client = SafeHTTPSClient(address=_format_http_address(coord_obs_dns, coord_obs_port, coord_port_key))
+        coord_port, coord_source = _resolve_port(
+            COORDINATOR_OBS_PORT_ENV,
+            "motor_coordinator_config.api_config.coordinator_obs_port",
+            _DEFAULT_COORDINATOR_OBS_PORT,
+        )
+        self.coord_client = SafeHTTPSClient(address=_format_http_address(coordinator_host, coord_port, coord_source))
 
     def fetch_alarm_info(self) -> list:
         if not self.is_alive():
