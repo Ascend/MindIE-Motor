@@ -22,6 +22,8 @@ nav:
               - 宿主机部署：PD混部: user_guide/deployment/docker/host/pd_aggregation_deployment.md
               - 云平台部署：PD分离: user_guide/deployment/docker/container/pd_disaggregation_deployment.md
               - 云平台部署：PD混部: user_guide/deployment/docker/container/pd_aggregation_deployment.md
+              - ModelArts PD 分离部署: user_guide/deployment/docker/modelarts_role_discovery_pd_deployment.md
+              - ModelArts PD 分离部署详细说明: user_guide/deployment/docker/modelarts_role_discovery_pd_deployment_details.md
           - Slurm 部署:
               - 概述: user_guide/deployment/slurm/README.md
               - 环境准备: user_guide/deployment/slurm/environment_preparation.md
@@ -29,7 +31,6 @@ nav:
           - Coordinator 独立部署: user_guide/deployment/standalone.md
           - 三方引擎接入（RAS 纳管）: user_guide/deployment/third_party_engine_integration.md
           - 部署案例:
-              - ModelArts 2.0 PD 分离部署: user_guide/deployment/cases/ModelArts_2.0/modelarts2_pure_ranktable_pd_deployment.md
               - ModelArts 与元戎:
                   - 简介: user_guide/deployment/cases/ModelArts_yuanrong/README.md
                   - GLM5 8机大EP部署: user_guide/deployment/cases/ModelArts_yuanrong/ModelArts_GLM5_yuanrong_Motor_8Node_BigEP_Deployment_Guide.md
