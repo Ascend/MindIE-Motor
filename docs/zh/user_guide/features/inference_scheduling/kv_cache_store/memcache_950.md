@@ -2,6 +2,11 @@
 
 本文按组网分成三章。节点名、IP、网口、卡号、hugepage 和 hixlep 目录都换成现场自己的值。MemCache 后端的特性说明见 [MemCache 后端特性](memcache.md)。
 
+使用 2 MiB 静态大页时，请先确认组网支持的运行模式，再按 [MemCache 后端特性](memcache.md) 中的“A2/A5 的 MemCache 大页配置”手动对齐 `.conf` 和 YAML。以下示例均按单个 8 卡 Pod 计算。
+
+- `inprocess` 模式下，若每卡一个 worker，`mmc-local-inprocess.conf` 中每个 worker 的容量为 `16GB`，则该 Pod 申请 `128Gi`。
+- 支持 `standalone` 的 Device UB 场景下，`mmc-local-standalone.conf` 中的 `16GB` 是独立 LocalService 的总容量。运行该服务的 Pod 申请 `16Gi`，**不乘卡数**。worker 的 `mmc-local-inprocess.conf` 保持 `0GB`。
+
 ## 跨超节点场景（基于1825网卡进行参数面数据传输）
 
 Ascend 950PR&950DT系列产品在跨超节点场景下，用 1825 网卡做参数面数据传输时，在自己的部署脚本里按下面的步骤配置池化服务。节点名、IP、网口、卡号、hugepage 和 hixlep 目录都换成现场自己的值。
@@ -87,7 +92,7 @@ PD 分离同时通过 MultiConnector 做 KV 池化时，把 `ascend_local_comm_r
 
 ### 修改 memcache conf
 
-Host RoCE 场景使用 `device_rdma`。协议由用户配置，启动脚本不会自动修改。
+Host RoCE 场景使用 `device_rdma`。在 `user_config.json` 中显式设置 `kv_cache_store_config.local_service_mode` 为 `inprocess`，以保留手动配置的协议。
 
   1. 打开两份已经存在的 conf。
 
@@ -103,7 +108,13 @@ Host RoCE 场景使用 `device_rdma`。协议由用户配置，启动脚本不�
       ock.mmc.local_service.protocol = device_rdma
       ```
 
-  3. 在 `mmc-local-inprocess.conf` 中保留 `ock.mmc.local_service.dram.size = 0GB`。启动脚本会将这个默认值替换为 `env.json` 中配置的每个 worker 的 DRAM 容量，见下文“修改 env.json 和 user_config.json”。
+  3. 按每个 worker 的 DRAM 预算修改 `mmc-local-inprocess.conf`。例如，每个 worker 使用 16 GB 时，将原有容量项改为：
+
+      ```ini
+      ock.mmc.local_service.dram.size = 16GB
+      ```
+
+      再按下文步骤 6 手动修改 `infer_service_template.yaml` 中的两处大页配额。如果沿用模板的 `0GB`，请按下文“修改 env.json 和 user_config.json”确认实际容量后再计算配额。
 
       >[!NOTE] 说明
       > `user_config.json` 里的 `kv_cache_store_config.port` 是池化服务的端口。memcache conf 里的 meta 服务端口要写成同一个数。只改其中一个时，引擎找不到池化服务。
@@ -215,32 +226,35 @@ Host RoCE 场景使用 `device_rdma`。协议由用户配置，启动脚本不�
       >[!NOTE] 说明
       > 若 `user_config.json` 中配置了 `"deploy_mode": "multi_deployment"`，host 网络改 `engine_template.yaml`，字段放在 `spec.template.spec` 下。不能把普通 Deployment 的层级直接套在 InferServiceSet 顶层。`dnsPolicy` 不会自动修复节点到 DNS 的路由。
 
-  6. 搜索 `name: prefill`。只给 Prefill 加大页。Decode 只走 Mooncake、没有单独的大页实测需求时，不加这项申请，避免大页额度申请过多导致 Pod 无法调度。request 和 limit 必须相等。`416Gi` 是示例，改之前先看节点 allocatable。
+  6. 本节使用 `inprocess`，按角色计算大页配额。搜索 `name: prefill` 和 `name: decode`，分别核对该角色是否使用 MemCache DRAM 池。下文示例中两端都使用 MemCache，均需配置大页。如果 Decode 仅使用 Mooncake，且没有其他大页需求，则只为 Prefill 配置。
+
+      例如，每个 worker 使用 `16GB`，每卡运行一个 worker。若 Prefill 每个 Pod 使用 4 卡，Decode 每个 Pod 使用 8 卡，则分别申请 `64Gi` 和 `128Gi`。
+
+      以下是 Prefill 的配置片段。将字段合并到该角色的 `spec.template.spec`，保留原有的容器名称、CPU、内存、NPU 和其他挂载。Decode 使用相同结构，将两处 `64Gi` 同步改为 `128Gi`。
 
       ```yaml
-      resources:
-        requests:
-          memory: "64Gi"
-          cpu: "16"
-          hugepages-2Mi: 416Gi          # 该字段需要修改，只加在 Prefill
-          huawei.com/Ascend910: 1
-        limits:
-          hugepages-2Mi: 416Gi          # 与 request 相同
-          huawei.com/Ascend910: 1
-      volumeMounts:
-        - name: hugepage-2mi
-          mountPath: /hugepages-2Mi
+      containers:
+        - resources:
+            requests:
+              hugepages-2Mi: 64Gi
+            limits:
+              hugepages-2Mi: 64Gi
+          volumeMounts:
+            - name: hugepages
+              mountPath: /hugepages-2Mi
       volumes:
-        - name: hugepage-2mi
+        - name: hugepages
           emptyDir:
             medium: HugePages-2Mi
       ```
+
+      若模板已有 `/hugepages-2Mi` 挂载，确认对应卷的介质为 `HugePages-2Mi`，沿用已有卷名并更新配额，避免重复挂载同一路径。
 
 ### 修改 env.json 和 user_config.json
 
 编辑本次传给 `deploy.py --config_dir` 的配置目录中的两个文件。
 
-  1. 打开 `env.json`，在 `motor_common_env` 中写入 `"MMC_A5_INPROCESS_DRAM_SIZE": "100GB"`，容量按现场池大小填写。
+  1. 已在 `mmc-local-inprocess.conf` 中填写正数容量时，无需在 `env.json` 中重复设置容量。仅当保留 `0GB` 时，才在 `motor_common_env` 中设置 `MMC_A5_INPROCESS_DRAM_SIZE`，默认值为 `16GB`。无论通过哪种方式将每个 worker 的容量改为 `100GB`，都需手动将上述 4 卡和 8 卡 Pod 的大页配额分别改为 `400Gi` 和 `800Gi`。
 
   2. 将下面三项合并到 `motor_engine_prefill_env`：
 
@@ -261,7 +275,7 @@ Host RoCE 场景使用 `device_rdma`。协议由用户配置，启动脚本不�
 
 该场景基于 UB_RTP 协议做参数面数据传输。在 PD 分离部署指导的基础上，额外修改以下内容，即可完成部署。
 
-  1. 修改 `user_config.json`。`motor_deploy_config.hardware_type` 设为 `Ascend950-Pod16`。
+  1. 修改 `user_config.json`。`motor_deploy_config.hardware_type` 设为 `Ascend950-Pod16`，`kv_cache_store_config.local_service_mode` 显式设为 `inprocess`，以保留 `device_ub_rtp` 协议。
 
   2. 修改 `env.json`。在 `motor_common_env`、`motor_engine_prefill_env`、`motor_engine_decode_env` 中写入：
 
