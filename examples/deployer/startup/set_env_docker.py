@@ -14,15 +14,16 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from lib.constant import ENV_ENGINE_TYPE, ENV_MODEL_NAME, ENV_NORTH_PLATFORM, ENV_SERVICE_ID
 from lib.docker_utils import get_json_by_path, read_json, update_shell_safely
 from lib.runtime_env import model_engine_section, resolve_model_name
 
 
 MOTOR_COMMON_ENV = "motor_common_env"
-ENGINE_TYPE = "engine_type"
-NORTH_PLATFORM = "north_platform"
-MODEL_NAME = "model_name"
-SERVICE_ID = "service_id"
+ENGINE_TYPE = ENV_ENGINE_TYPE
+NORTH_PLATFORM = ENV_NORTH_PLATFORM
+MODEL_NAME = ENV_MODEL_NAME
+SERVICE_ID = ENV_SERVICE_ID
 
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')

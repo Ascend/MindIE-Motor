@@ -30,9 +30,12 @@ from lib.docker_utils import (
     npu_docker_card_count,
     validate_docker_kv_conductor,
 )
+from lib.ccae import ccae_reporter_enabled
 
 INSTANCE_NUM_MAX = 16
 DEPLOY_MODE_SINGLE_CONTAINER = "single_container"
+CCAE_REPORTER_ROLE = "ccae_reporter"
+CCAE_REPORTER_CONTAINER_NAME = "motor-ccae-reporter"
 
 
 class ConfigError(ValueError):
@@ -308,7 +311,15 @@ def _engine_entries(
     return entries
 
 
-def render(user_config: dict, config_dir: str, deployer_py: str, *, in_container: bool = False) -> str:
+def render(
+    user_config: dict,
+    config_dir: str,
+    deployer_py: str,
+    *,
+    in_container: bool = False,
+    controller_ip: str | None = None,
+    coordinator_ip: str | None = None,
+) -> str:
     """返回可复制的 shell 文本。config_dir 与 deployer_py 按原样写入命令。"""
     if not isinstance(user_config, dict):
         raise ConfigError("user_config.json 必须是 JSON 对象")
@@ -328,16 +339,25 @@ def render(user_config: dict, config_dir: str, deployer_py: str, *, in_container
     kv_enabled = kv_store_enabled(user_config)
     kv_conductor = kv_conductor_enabled(user_config)
     engine_template = _engine_template_name(deploy.get("hardware_type"))
+    reporter = (
+        _ccae_reporter_entry(in_container, controller_ip=controller_ip, coordinator_ip=coordinator_ip)
+        if ccae_reporter_enabled(user_config)
+        else None
+    )
     if deploy.get("deploy_mode") == DEPLOY_MODE_SINGLE_CONTAINER:
         argv = ["--start"] if in_container else []
         argv.extend(["--container-name", "motor-single", "--pod-ip", _HOST_IP, "--nic-name", _NIC])
         if kv_enabled:
             argv.extend(["--kv-store-ip", _HOST_IP])
         if not in_container:
-            return _format([("单容器", argv)], deployer_py, config_dir)
+            return _format([("单容器", argv)], deployer_py, config_dir, [reporter] if reporter else None)
+        from lib.generator.render import is_render_enabled
+
+        if is_render_enabled(user_config):
+            argv.extend(["--render-ip", _RENDER_IP])
         plans = _in_container_plans(
             [("单容器", argv)],
-            [],
+            [reporter] if reporter else [],
             user_config,
             main_name="motor-single",
             engine_template=engine_template,
@@ -354,6 +374,8 @@ def render(user_config: dict, config_dir: str, deployer_py: str, *, in_container
         raise ConfigError("motor_deploy_config 缺少 p_instances_num/d_instances_num 或 hybrid_instances_num")
 
     shared = [_management_entry(user_config, in_container, kv_enabled, kv_conductor)]
+    if reporter:
+        shared.append(reporter)
     if kv_enabled:
         shared.append(_kv_store_entry(in_container, probe_services, kv_conductor=kv_conductor))
     if hybrid:
@@ -414,6 +436,33 @@ def render(user_config: dict, config_dir: str, deployer_py: str, *, in_container
         )
         return _format_in_container(plans, deployer_py, config_dir, len(servers))
     return _format(servers, deployer_py, config_dir, shared)
+
+
+def _ccae_reporter_entry(
+    in_container: bool,
+    *,
+    controller_ip: str | None = None,
+    coordinator_ip: str | None = None,
+) -> tuple[str, list[str]]:
+    """CCAE Reporter 独占一个容器，只连 Controller / Coordinator，不挂 NPU。
+
+    ``controller_ip`` / ``coordinator_ip`` let a cross-host deployment point the
+    Reporter at the management host instead of always using server 1.
+    """
+    argv = ["--start"] if in_container else []
+    argv.extend(
+        [
+            "--container-name",
+            CCAE_REPORTER_CONTAINER_NAME,
+            "--role",
+            CCAE_REPORTER_ROLE,
+            "--controller-ip",
+            controller_ip or _SERVER1_IP,
+            "--coordinator-ip",
+            coordinator_ip or _SERVER1_IP,
+        ]
+    )
+    return "CCAE Reporter", argv
 
 
 def _management_entry(

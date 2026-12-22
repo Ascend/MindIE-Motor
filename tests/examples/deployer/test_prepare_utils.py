@@ -99,5 +99,5 @@ def test_rendered_local_configmap_applies_hook_to_copy_before_rendering(tmp_path
     )
 
     assert json.loads(user_config.read_text(encoding="utf-8")) == original
-    assert 'export engine_type="overridden"' in (destination / "common.sh").read_text(encoding="utf-8")
+    assert 'export ENGINE_TYPE="overridden"' in (destination / "common.sh").read_text(encoding="utf-8")
     assert 'export MF_STORE_MARKER="rendered"' in (destination / "mf_store.sh").read_text(encoding="utf-8")

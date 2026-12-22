@@ -1150,3 +1150,96 @@ spec:
               hostPath:
                 path: /var/coredump
                 type: DirectoryOrCreate
+    - name: ccae-reporter
+      replicas: 0
+      services:
+      - name: ccae-reporter-controller
+        spec:
+          type: ClusterIP
+          selector:
+            app: mindie-motor-controller
+          ports:
+          - name: api
+            port: 1026
+            protocol: TCP
+            targetPort: 1026
+          - name: observability
+            port: 1027
+            protocol: TCP
+            targetPort: 1027
+      - name: ccae-reporter-coordinator
+        spec:
+          type: ClusterIP
+          selector:
+            app: mindie-motor-coordinator
+          ports:
+          - name: observability
+            port: 1027
+            protocol: TCP
+            targetPort: 1027
+      workload:
+        apiVersion: apps/v1
+        kind: Deployment
+      metadata: {}
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app: mindie-motor-ccae-reporter
+        template:
+          metadata:
+            labels:
+              app: mindie-motor-ccae-reporter
+              deploy-name: mindie-motor-ccae-reporter
+          spec:
+            terminationGracePeriodSeconds: 5
+            automountServiceAccountToken: false
+            securityContext:
+              fsGroup: 1001
+            containers:
+            - image: mindie:1.0.0-aarch64-800I-A2
+              imagePullPolicy: IfNotPresent
+              name: mindie-motor-ccae-reporter
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+                seccompProfile:
+                  type: Unconfined
+              env:
+              - name: POD_IP
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.podIP
+              - name: HOST_IP
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.hostIP
+              - name: CONFIGMAP_PATH
+                value: /mnt/configmap
+              - name: CONFIG_PATH
+                value: /usr/local/Ascend/Motor/conf
+              - name: ROLE
+                value: ccae_reporter
+              command: ["/bin/bash", "-c", "source /mnt/configmap/boot.sh;"]
+              resources:
+                requests:
+                  memory: "2Gi"
+                  cpu: "4"
+                limits:
+                  memory: "4Gi"
+                  cpu: "8"
+              volumeMounts:
+              - name: motor-config
+                mountPath: /mnt/configmap
+              - name: coredump
+                mountPath: /var/coredump
+            volumes:
+            - name: motor-config
+              configMap:
+                name: motor-config
+                defaultMode: 360
+            - name: coredump
+              hostPath:
+                path: /var/coredump
+                type: DirectoryOrCreate

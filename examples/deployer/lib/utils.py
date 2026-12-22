@@ -24,6 +24,7 @@ import uuid
 
 import lib.constant as C
 from lib.runtime_env import model_engine_section, resolve_model_name
+from lib.ccae import ccae_reporter_enabled as ccae_reporter_enabled  # pylint: disable=useless-import-alias
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -497,6 +498,8 @@ def get_deploy_paths():
         "mf_store_output_yaml": os.path.join(out_root, 'mindie_motor_mf_store.yaml'),
         "storage_pvc_input_yaml": os.path.join(C.DEPLOY_YAML_ROOT_PATH, 'storage_pvc_template.yaml'),
         "storage_pvc_output_yaml": os.path.join(out_root, 'mindie_motor_storage_pvc.yaml'),
+        "ccae_reporter_input_yaml": os.path.join(C.DEPLOY_YAML_ROOT_PATH, 'ccae_reporter_template.yaml'),
+        "ccae_reporter_output_yaml": os.path.join(out_root, 'mindie_motor_ccae_reporter.yaml'),
     }
 
 
