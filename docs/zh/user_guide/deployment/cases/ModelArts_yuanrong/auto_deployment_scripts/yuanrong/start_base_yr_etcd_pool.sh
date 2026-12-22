@@ -52,18 +52,18 @@ CHECK_INTERVAL_S="${CHECK_INTERVAL_S:-10}"
 elapsed_s=0
 while ((elapsed_s <= MAX_WAIT_S)); do
     if etcdctl --endpoints="${ETCD_K8S_SERVICE}" endpoint health >/dev/null 2>&1; then
-    echo "etcd is ready: ${master_ip}"
-    break
+        echo "etcd is ready: ${ETCD_K8S_SERVICE}"
+        break
     fi
 
     if ((elapsed_s >= MAX_WAIT_S)); then
-    echo "etcd not ready after ${MAX_WAIT_S}s: ${ETCD_K8S_SERVICE}" >&2
-    exit 1
+        echo "etcd not ready after ${MAX_WAIT_S}s: ${ETCD_K8S_SERVICE}" >&2
+        exit 1
     fi
 
     sleep_s=$((MAX_WAIT_S - elapsed_s))
     if ((sleep_s > CHECK_INTERVAL_S)); then
-    sleep_s="${CHECK_INTERVAL_S}"
+        sleep_s="${CHECK_INTERVAL_S}"
     fi
     echo "waiting for etcd... elapsed ${elapsed_s}s, max ${MAX_WAIT_S}s, next check in ${sleep_s}s"
     sleep "${sleep_s}"

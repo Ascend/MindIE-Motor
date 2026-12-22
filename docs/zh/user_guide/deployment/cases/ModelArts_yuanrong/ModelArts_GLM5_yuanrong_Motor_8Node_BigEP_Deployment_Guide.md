@@ -401,18 +401,13 @@ sleep 36000000
 
 #### 安装包准备
 
-从以下地址下载元戎whl安装包进行离线安装：
+部署脚本使用元戎 0.8.1（Python 3.11，AArch64）。请先查看目标环境的内存页大小：
 
 ```bash
-# 查看目标环境的pagesize:
 getconf PAGESIZE
-
-# 如果pagesize为4kB，则下载whl包
-wget https://gitcode.com/openeuler/yuanrong-datasystem/releases/download/V0.8.0/openyuanrong_datasystem-0.8.0-cp310-cp310-manylinux_2_34_aarch64.whl
-
-# 如果pagesize为64kB，请联系元戎支持人员获取软件包
-
 ```
+
+请联系元戎支持人员获取与目标环境页大小匹配的 `openyuanrong_datasystem-0.8.1-cp311-cp311-manylinux_2_35_aarch64.whl`，并将其放入 `$SCRIPT_PATH/yuanrong/install_packages/` 目录。
 
 如果采用ETCD单实例模式进行部署，需要提前下载ETCD
 v3.5.10版本，建议从quay.io下载镜像：
@@ -423,7 +418,7 @@ docker pull quay.io/coreos/etcd:v3.5.10
 
 #### 部署方案一(ETCD单实例模式)
 
-多节点部署前，请确认主节点能通过 `$SCRIPT_PATH/yuanrong/start_etcd.sh` 找到启动脚本，并在所有节点上将 `ETCD_K8S_SERVICE` 设为主节点的 ETCD 地址（默认端口为 `12379`）。仓库中的示例使用相对路径调用 `start_etcd.sh`，且仅在主节点上设置该地址。
+单实例模式下，只有主节点启动 ETCD。所有节点均使用全局 Rank Table 中第一个节点的 IP 和端口 `12379` 进行健康检查并连接 ETCD。
 
 启动命令为 `bash $SCRIPT_PATH/yuanrong/start_base_yr_etcd_singleton.sh`。以下为 `start_base_yr_etcd_singleton.sh` 的脚本示例。
 
@@ -465,13 +460,12 @@ cd /vllm-workspace/vllm && git am $SCRIPT_PATH/yuanrong/install_packages/0001-fi
 cp $SCRIPT_PATH/yuanrong/install_packages/etcd-v3.5.10-linux-arm64/etcd /usr/local/bin/
 cp $SCRIPT_PATH/yuanrong/install_packages/etcd-v3.5.10-linux-arm64/etcdctl /usr/local/bin/
 
-ETCD_K8S_SERVICE=""
+ETCD_PORT=12379
+ETCD_K8S_SERVICE="${master_ip}:${ETCD_PORT}"
 
-# 部署ETCD单实例, 仅master节点安装
+# 仅主节点启动 ETCD，所有节点连接同一地址
 if [ "${master_ip}" == "${host_IP}" ]; then
-    ETCD_PORT=12379
-    bash start_etcd.sh "${ETCD_PORT}"
-    ETCD_K8S_SERVICE="${host_IP}:${ETCD_PORT}"
+    bash "$SCRIPT_PATH/yuanrong/start_etcd.sh" "${ETCD_PORT}"
 fi
 
 # 等待ETCD启动成功
@@ -480,28 +474,28 @@ CHECK_INTERVAL_S="${CHECK_INTERVAL_S:-10}"
 elapsed_s=0
 while ((elapsed_s <= MAX_WAIT_S)); do
     if etcdctl --endpoints="${ETCD_K8S_SERVICE}" endpoint health >/dev/null 2>&1; then
-    echo "etcd is ready: ${master_ip}"
-    break
+        echo "etcd is ready: ${ETCD_K8S_SERVICE}"
+        break
     fi
 
     if ((elapsed_s >= MAX_WAIT_S)); then
-    echo "etcd not ready after ${MAX_WAIT_S}s: ${ETCD_ADDR}" >&2
-    exit 1
+        echo "etcd not ready after ${MAX_WAIT_S}s: ${ETCD_K8S_SERVICE}" >&2
+        exit 1
     fi
 
-    sleep_s=$(MAX_WAIT_S - elapsed_s)
+    sleep_s=$((MAX_WAIT_S - elapsed_s))
     if ((sleep_s > CHECK_INTERVAL_S)); then
-    sleep_s="${CHECK_INTERVAL_S}"
+        sleep_s="${CHECK_INTERVAL_S}"
     fi
     echo "waiting for etcd... elapsed ${elapsed_s}s, max ${MAX_WAIT_S}s, next check in ${sleep_s}s"
     sleep "${sleep_s}"
-elapsed_s=$((elapsed_s + sleep_s))
+    elapsed_s=$((elapsed_s + sleep_s))
 done
 
 # 启动元戎worker
-pip install $SCRIPT_PATH/yuanrong/install_packages/openyuanrong_datasystem-0.8.0-cp310-cp310-manylinux_2_34_aarch64.whl
+pip install $SCRIPT_PATH/yuanrong/install_packages/openyuanrong_datasystem-0.8.1-cp311-cp311-manylinux_2_35_aarch64.whl
 cd $SCRIPT_PATH/yuanrong
-bash start_yr_worker.sh ${ETCD_K8S_SERVICE}
+bash start_yr_worker.sh "${ETCD_K8S_SERVICE}"
 ```
 
 start_etcd.sh内容如下：
@@ -634,28 +628,28 @@ CHECK_INTERVAL_S="${CHECK_INTERVAL_S:-10}"
 elapsed_s=0
 while ((elapsed_s <= MAX_WAIT_S)); do
     if etcdctl --endpoints="${ETCD_K8S_SERVICE}" endpoint health >/dev/null 2>&1; then
-    echo "etcd is ready: ${master_ip}"
-    break
+        echo "etcd is ready: ${ETCD_K8S_SERVICE}"
+        break
     fi
 
     if ((elapsed_s >= MAX_WAIT_S)); then
-    echo "etcd not ready after ${MAX_WAIT_S}s: ${ETCD_ADDR}" >&2
-    exit 1
+        echo "etcd not ready after ${MAX_WAIT_S}s: ${ETCD_K8S_SERVICE}" >&2
+        exit 1
     fi
 
-    sleep_s=$(MAX_WAIT_S - elapsed_s)
+    sleep_s=$((MAX_WAIT_S - elapsed_s))
     if ((sleep_s > CHECK_INTERVAL_S)); then
-    sleep_s="${CHECK_INTERVAL_S}"
+        sleep_s="${CHECK_INTERVAL_S}"
     fi
     echo "waiting for etcd... elapsed ${elapsed_s}s, max ${MAX_WAIT_S}s, next check in ${sleep_s}s"
     sleep "${sleep_s}"
-    elapsed_s=$(elapsed_s + sleep_s)
+    elapsed_s=$((elapsed_s + sleep_s))
 done
 
 # 启动元戎worker
-pip install $SCRIPT_PATH/yuanrong/install_packages/openyuanrong_datasystem-0.8.0-cp310-cp310-manylinux_2_34_aarch64.whl
+pip install $SCRIPT_PATH/yuanrong/install_packages/openyuanrong_datasystem-0.8.1-cp311-cp311-manylinux_2_35_aarch64.whl
 cd $SCRIPT_PATH/yuanrong
-bash start_yr_worker.sh ${ETCD_K8S_SERVICE}
+bash start_yr_worker.sh "${ETCD_K8S_SERVICE}"
 ```
 
 start_yr_worker.sh内容如下：
@@ -1570,8 +1564,8 @@ logging.basicConfig(format='%(asctime)s [%(levelname)s][%(filename)s:%(lineno)d]
 if __name__ == "__main__":
     # check yuanrong
     try:
-        ret = subprocess.run(["bash", "/workspace/scripts/health_check/yr_liveness_check.sh"])
-        if ret.returncode == 1:
+        ret = subprocess.run(["/bin/bash", "/workspace/scripts/health_check/yr_liveness_check.sh"])
+        if ret.returncode != 0:
             logging.error(f"yuanrong check fail !")
             sys.exit(1)
     except Exception as e:

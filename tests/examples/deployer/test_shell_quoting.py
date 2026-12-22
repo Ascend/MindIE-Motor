@@ -245,3 +245,20 @@ kill() { printf '%s\\0' "$@" > "$KILL_CAPTURE"; }
     assert argv == [(tmp_path / "config map[1]/prestop.py").as_posix(), "--max-wait", "0"]
     assert kill_capture.exists(), "PreStop exited without sending SIGTERM to NodeManager"
     assert kill_capture.read_bytes().decode().split("\0")[:-1] == ["-TERM", "424242"]
+
+
+@pytest.mark.parametrize(
+    ("host_ip", "etcd_args"),
+    [("10.0.0.1", ["/workspace/scripts/yuanrong/start_etcd.sh", "12379"]), ("10.0.0.2", [])],
+)
+def test_yuanrong_worker_uses_master_etcd_endpoint(tmp_path, host_ip, etcd_args):
+    case = SOURCE_ROOT / "docs/zh/user_guide/deployment/cases/ModelArts_yuanrong"
+    script = (case / "auto_deployment_scripts/yuanrong/start_base_yr_etcd_singleton.sh").read_text(encoding="utf-8")
+    setup = script[script.index("ETCD_PORT=") : script.index("MAX_WAIT_S=")]
+    capture = 'bash() { printf "%s\\0" "$@" >> "$CAPTURE"; }\n'
+    worker = next(line for line in script.splitlines() if line.startswith("bash start_yr_worker.sh"))
+    result, argv = run_shell(
+        tmp_path, capture + setup + worker, master_ip="10.0.0.1", host_IP=host_ip, SCRIPT_PATH="/workspace/scripts"
+    )
+    assert result.returncode == 0, result.stderr
+    assert argv == etcd_args + ["start_yr_worker.sh", "10.0.0.1:12379"]

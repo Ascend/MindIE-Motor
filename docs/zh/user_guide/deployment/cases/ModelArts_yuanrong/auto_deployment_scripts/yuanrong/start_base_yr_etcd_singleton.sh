@@ -45,13 +45,12 @@ cd /vllm-workspace/vllm && git am $SCRIPT_PATH/yuanrong/install_packages/0001-fi
 cp $SCRIPT_PATH/yuanrong/install_packages/etcd-v3.5.10-linux-arm64/etcd /usr/local/bin/
 cp $SCRIPT_PATH/yuanrong/install_packages/etcd-v3.5.10-linux-arm64/etcdctl /usr/local/bin/
 
-ETCD_K8S_SERVICE=""
+ETCD_PORT=12379
+ETCD_K8S_SERVICE="${master_ip}:${ETCD_PORT}"
 
-# 部署ETCD单实例, 仅master节点安装
+# 仅主节点启动 ETCD，所有节点连接同一地址
 if [ "${master_ip}" == "${host_IP}" ]; then
-    ETCD_PORT=12379
-    bash start_etcd.sh "${ETCD_PORT}"
-    ETCD_K8S_SERVICE="${host_IP}:${ETCD_PORT}"
+    bash "$SCRIPT_PATH/yuanrong/start_etcd.sh" "${ETCD_PORT}"
 fi
 
 # 等待ETCD启动成功
@@ -60,27 +59,25 @@ CHECK_INTERVAL_S="${CHECK_INTERVAL_S:-10}"
 elapsed_s=0
 while ((elapsed_s <= MAX_WAIT_S)); do
     if etcdctl --endpoints="${ETCD_K8S_SERVICE}" endpoint health >/dev/null 2>&1; then
-    echo "etcd is ready: ${master_ip}"
-    break
+        echo "etcd is ready: ${ETCD_K8S_SERVICE}"
+        break
     fi
 
     if ((elapsed_s >= MAX_WAIT_S)); then
-    echo "etcd not ready after ${MAX_WAIT_S}s: ${ETCD_ADDR}" >&2
-    exit 1
+        echo "etcd not ready after ${MAX_WAIT_S}s: ${ETCD_K8S_SERVICE}" >&2
+        exit 1
     fi
 
     sleep_s=$((MAX_WAIT_S - elapsed_s))
     if ((sleep_s > CHECK_INTERVAL_S)); then
-    sleep_s="${CHECK_INTERVAL_S}"
+        sleep_s="${CHECK_INTERVAL_S}"
     fi
     echo "waiting for etcd... elapsed ${elapsed_s}s, max ${MAX_WAIT_S}s, next check in ${sleep_s}s"
     sleep "${sleep_s}"
-    echo "etcd not ready after ${MAX_WAIT_S}s: ${ETCD_K8S_SERVICE}" >&2
-...
     elapsed_s=$((elapsed_s + sleep_s))
 done
 
 # 启动元戎worker
 pip install $SCRIPT_PATH/yuanrong/install_packages/openyuanrong_datasystem-0.8.1-cp311-cp311-manylinux_2_35_aarch64.whl
 cd $SCRIPT_PATH/yuanrong
-bash start_yr_worker.sh ${ETCD_K8S_SERVICE}
+bash start_yr_worker.sh "${ETCD_K8S_SERVICE}"
