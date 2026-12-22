@@ -91,6 +91,10 @@
 
 RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用的Role须使用相同的scheduler，且不能配置Role依赖。完整前置条件和限制参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。
 
+## 自定义 Pod 创建标签、资源和调度策略等内容
+
+如果要自定义 YAML 配置模板中的 Pod 标签、资源申请、调度策略等内容，可以直接修改 `user_config.json` 文件中的 `template_spec` 字段。示例见[组件级模板覆盖（templateSpec）](../../configuration/config_reference.md#template-spec)。
+
 ## 服务部署与验证
 
 以下部署与验证命令在 Kubernetes 集群的 master 节点执行；组件写入的日志、诊断文件和缓存需到对应组件所在节点查看。

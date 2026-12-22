@@ -301,6 +301,10 @@ motor_engine_union_config字段用于配置PD混部原生引擎。其结构与PD
 >[!NOTE] 说明
 >启用KV Cache亲和调度时，Coordinator会从motor_engine_union_config.engine_config.kv-events-config字段中自动合并prefill_kv_event_config，无需再配置 motor_engine_prefill_config字段。同时需在user_config.json配置文件根节点中配置 kv_conductor_config字段（其中至少包含http_server_port参数）。
 
+### 自定义 Pod 创建标签、资源和调度策略等内容
+
+如果要自定义 YAML 配置模板中的 Pod 标签、资源申请、调度策略等内容，可以直接修改 `user_config.json` 文件中的 `template_spec` 字段。示例见[组件级模板覆盖（templateSpec）](../../configuration/config_reference.md#template-spec)。
+
 ### 配置env.json文件
 
 PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/qwen3_8b/A3/env.json文件进行配置，PD混部原生引擎的环境变量配置在motor_engine_union_env字段中，配置示例如下所示。

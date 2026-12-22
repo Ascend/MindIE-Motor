@@ -461,3 +461,7 @@ Ascend 950PR&950DT系列产品分为PR、DT两类，两者的内存存在差异�
 **关闭特性**
 
 改用非MultiConnector的单一connector，并删除`engine_config.kv_transfer_config`中的MultiConnector池化配置块；同时删除顶层`kv_cache_store_config`。
+
+### 自定义 Pod 创建标签、资源和调度策略等内容
+
+如果要自定义 YAML 配置模板中的 Pod 标签、资源申请、调度策略等内容，可以直接修改 `user_config.json` 文件中的 `template_spec` 字段。示例见[组件级模板覆盖（templateSpec）](../../configuration/config_reference.md#template-spec)。
