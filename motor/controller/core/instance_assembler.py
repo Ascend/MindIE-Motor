@@ -755,7 +755,9 @@ class InstanceAssembler(ThreadSafeSingleton):
             mismatches.append("role")
         if sorted(set(instance.dispatch_capabilities)) != sorted(set(msg.dispatch_capabilities)):
             mismatches.append("dispatch_capabilities")
-        if instance.ft_capability != ft_capability:
+        # An omitted ft_capability is an idempotent replay, not a topology change:
+        # keep the capability snapshot learned at the first adoption.
+        if msg.ft_capability is not None and instance.ft_capability != ft_capability:
             mismatches.append("ft_capability")
         if instance.parallel_config != msg.parallel_config:
             mismatches.append("parallel_config")
@@ -1082,10 +1084,15 @@ class InstanceAssembler(ThreadSafeSingleton):
             logger.warning("Failed to persist adopted instance state to ETCD")
 
     def _eval_register_status(self, job_name: str) -> RegisterStatus:
-        # Any managed instance owns the job_name. Matching only ACTIVE entries would
-        # let a retry create a second instance while the first is INITIAL/INACTIVE/PAUSED.
-        if InstanceManager().has_live_instance_by_job_name(job_name):
-            return RegisterStatus.ASSEMBLED
+        # Adopted instances own the job_name in every live state: duplicating one
+        # would race the external launcher. Native registration keeps the
+        # historical ACTIVE-only check so an INACTIVE/PAUSED native instance can
+        # still be reassembled by its NodeManager.
+        for instance in InstanceManager().get_instances():
+            if instance.job_name != job_name or instance.status == InsStatus.DELETED:
+                continue
+            if instance.status == InsStatus.ACTIVE or instance.has_external_agent():
+                return RegisterStatus.ASSEMBLED
 
         # Then check if instance is still being assembled locally
         if job_name in self.instances:

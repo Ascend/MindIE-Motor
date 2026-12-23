@@ -802,7 +802,13 @@ class DpScaleUpStrategy(_EngineFtStrategyBase):
                 instance_id,
                 recyclable,
             )
-            PodLifecycle.stop_recyclable_pods(instance, recyclable)
+            failed = PodLifecycle.stop_recyclable_pods(instance, recyclable)
+            if failed:
+                self._fail(
+                    store.get_or_create(instance_id),
+                    "failed to stop recyclable pods: %s" % sorted(failed),
+                )
+                return False
             self._owned_transition(
                 store,
                 instance_id,

@@ -664,19 +664,6 @@ class InstanceManager(ThreadSafeSingleton):
                     return True
             return False
 
-    def has_live_instance_by_job_name(self, job_name: str) -> bool:
-        """Check for a job_name that is managed and not yet DELETED.
-
-        A job_name maps to one logical instance. Matching only ACTIVE entries
-        would let a registration create a second instance while the first is
-        INITIAL/INACTIVE/PAUSED.
-        """
-        with self.ins_lock:
-            return any(
-                instance.job_name == job_name and instance.status != InsStatus.DELETED
-                for instance in self.instances.values()
-            )
-
     def has_active_instance_by_job_name(self, job_name: str) -> bool:
         """Check if active instance exists by job name"""
         with self.ins_lock:

@@ -873,11 +873,11 @@ def test_register_already_assembled_instance(instance_assembler, test_config):
     # Now instance should be removed from assembler
     assert job_name not in instance_assembler.instances
 
-    # Now try to register again - should return -1 since instance is fully managed
-    with patch.object(InstanceManager(), 'has_live_instance_by_job_name', return_value=True):
-        msg = create_register_msg(job_name, "127.0.0.3", test_config)
-        result = instance_assembler.register(msg)
-        assert result == -1
+    # Now try to register again - should return -1 since the instance is fully managed (ACTIVE)
+    InstanceManager().get_instance_by_job_name(job_name).update_instance_status(InsStatus.ACTIVE)
+    msg = create_register_msg(job_name, "127.0.0.3", test_config)
+    result = instance_assembler.register(msg)
+    assert result == -1
 
 
 def test_reregister_new_instance(instance_assembler, test_config):
@@ -935,17 +935,19 @@ def test_reregister_already_assembled_instance(instance_assembler, test_config):
     assert job_name not in instance_assembler.instances
 
     # Try to reregister again
-    with patch.object(InstanceManager(), 'has_live_instance_by_job_name', return_value=True):
-        msg3 = create_reregister_msg(job_name, "127.0.0.3", instance_id=0, config=test_config, endpoints=endpoints)
-        result3 = instance_assembler.reregister(msg3)
-        assert result3 == -1
+    InstanceManager().get_instance_by_job_name(job_name).update_instance_status(InsStatus.ACTIVE)
+    msg3 = create_reregister_msg(job_name, "127.0.0.3", instance_id=0, config=test_config, endpoints=endpoints)
+    result3 = instance_assembler.reregister(msg3)
+    assert result3 == -1
 
 
 def test_eval_register_status(instance_assembler, test_config):
     """Test _eval_register_status for different scenarios"""
     job_name_new = "test_new"
     job_name_assembling = "test_assembling"
-    job_name_assembled = "test_assembled"
+    job_name_active = "test_active"
+    job_name_adopted = "test_adopted"
+    job_name_inactive_native = "test_inactive_native"
 
     # Test NOT_REGISTERED
     status = instance_assembler._eval_register_status(job_name_new)
@@ -957,10 +959,35 @@ def test_eval_register_status(instance_assembler, test_config):
     status = instance_assembler._eval_register_status(job_name_assembling)
     assert status == RegisterStatus.ASSEMBLING
 
-    # Test ASSEMBLED (any live managed instance owns the job_name, not only ACTIVE)
-    with patch.object(InstanceManager(), 'has_live_instance_by_job_name', return_value=True):
-        status = instance_assembler._eval_register_status(job_name_assembled)
-        assert status == RegisterStatus.ASSEMBLED
+    # ACTIVE native instance owns the job_name
+    active = Instance(job_name=job_name_active, model_name="test_model", id=101, role=test_config["role"])
+    active.status = InsStatus.ACTIVE
+    InstanceManager().add_instance(active)
+    assert instance_assembler._eval_register_status(job_name_active) == RegisterStatus.ASSEMBLED
+
+    # Adopted instance owns the job_name in every live state
+    adopted = Instance(
+        job_name=job_name_adopted,
+        model_name="test_model",
+        id=102,
+        role=test_config["role"],
+        status=InsStatus.INITIAL,
+    )
+    adopted.add_node_mgr("127.0.0.10", "8088", agent_type="external")
+    InstanceManager().add_instance(adopted)
+    assert instance_assembler._eval_register_status(job_name_adopted) == RegisterStatus.ASSEMBLED
+
+    # Native INACTIVE instance keeps the historical reassembly path
+    native_inactive = Instance(
+        job_name=job_name_inactive_native,
+        model_name="test_model",
+        id=103,
+        role=test_config["role"],
+        status=InsStatus.INACTIVE,
+    )
+    native_inactive.add_node_mgr("127.0.0.11", "8088")
+    InstanceManager().add_instance(native_inactive)
+    assert instance_assembler._eval_register_status(job_name_inactive_native) == RegisterStatus.NOT_REGISTERED
 
 
 def test_assembly_incomplete_instance(instance_assembler, test_config):
@@ -3908,6 +3935,30 @@ def _assemble_managed(instance_assembler, job_name: str):
     with patch.object(instance_assembler, "_filter_abnormal_endpoints"):
         instance_assembler._assemble_instance(metadata)
     return InstanceManager().get_instance_by_job_name(job_name)
+
+
+def test_adopt_readopt_inherits_ft_capability_when_omitted(instance_assembler, test_config):
+    """A minimal idempotent replay must not turn an FT-enabled adopt into a 409."""
+    job, pod = "adopt-ft-inherit", test_config["pod_ip1"]
+    parallel_config = ParallelConfig(dp_size=2, tp_size=2)
+    ft_capability = FtCapabilitySnapshot(enabled=True, scale_down_supported=True, external_lb=True)
+    _adopt(
+        instance_assembler,
+        job,
+        pod,
+        test_config,
+        parallel_config=parallel_config,
+        agent_capabilities=["status", "engine_ft"],
+        ft_capability=ft_capability,
+        endpoints=[AdoptEndpointSpec(id=0, business_port="8080"), AdoptEndpointSpec(id=1, business_port="8084")],
+    )
+    instance = _assemble_managed(instance_assembler, job)
+    instance.update_instance_status(InsStatus.ACTIVE)
+
+    again = _adopt(instance_assembler, job, pod, test_config, parallel_config=parallel_config)
+
+    assert again.already_managed is True
+    assert instance.ft_capability == ft_capability
 
 
 def test_adopt_active_readopt_preserves_runtime_state(instance_assembler, test_config):
