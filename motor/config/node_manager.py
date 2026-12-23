@@ -29,6 +29,7 @@ from motor.common.resources.dispatch import (
 )
 from motor.config.resolver import ConfigResolver
 from motor.config.tls_config import TLSConfig
+from motor.config.validators import validate_log_level, validate_port, validate_positive
 from motor.common.utils.env import Env
 from motor.common.utils.patch_check import safe_open
 from motor.common.logger import get_logger
@@ -858,8 +859,8 @@ class NodeManagerConfig:
             port = int(value)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"{field_name} must be an integer port") from exc
-        if not 1 <= port <= 65535:
-            raise ValueError(f"{field_name} must be in range 1-65535")
+        if error := validate_port(port, field_name):
+            raise ValueError(error)
         return port
 
     @classmethod
@@ -1171,19 +1172,19 @@ class NodeManagerConfig:
         errors = []
 
         # Validate API configuration
-        if self.api_config.node_manager_port <= 0 or self.api_config.node_manager_port > 65535:
-            errors.append("node_manager_port must be in range 1-65535")
+        if error := validate_port(self.api_config.node_manager_port, "node_manager_port"):
+            errors.append(error)
 
         # Validate network configuration
-        if self.endpoint_config.base_port < 0 or self.endpoint_config.base_port > 65535:
-            errors.append("base_port must be in range 0-65535")
+        if error := validate_port(self.endpoint_config.base_port, "base_port", allow_zero=True):
+            errors.append(error)
 
-        if self.endpoint_config.endpoint_num < 0:
-            errors.append("endpoint_num cannot be negative")
+        if error := validate_positive(self.endpoint_config.endpoint_num, "endpoint_num", allow_zero=True):
+            errors.append(error)
 
         # Validate device configuration
-        if self.basic_config.heartbeat_interval_seconds <= 0:
-            errors.append("heartbeat_interval_seconds must be greater than 0")
+        if error := validate_positive(self.basic_config.heartbeat_interval_seconds, "heartbeat_interval_seconds"):
+            errors.append(error)
 
         threshold = self.basic_config.heartbeat_fault_report_threshold
         if isinstance(threshold, bool) or not isinstance(threshold, int) or threshold < 1:
@@ -1209,12 +1210,11 @@ class NodeManagerConfig:
             errors.append("cache_root must be an absolute path when specified")
 
         # Validate logging configuration
-        valid_log_levels = ["DEBUG", "INFO", "WARNING", "ERROR"]
-        if self.logging_config.log_level.upper() not in valid_log_levels:
-            errors.append(f"log_level must be one of: {', '.join(valid_log_levels)}")
+        if error := validate_log_level(self.logging_config.log_level):
+            errors.append(error)
 
-        if self.logging_config.log_max_line_length <= 0:
-            errors.append("log_max_line_length must be greater than 0")
+        if error := validate_positive(self.logging_config.log_max_line_length, "log_max_line_length"):
+            errors.append(error)
 
         # Validate fault tolerance configuration
         ft_config = self.fault_tolerance_config

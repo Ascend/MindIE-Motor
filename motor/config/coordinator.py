@@ -54,6 +54,7 @@ from motor.config.port_allocator_config import PortAllocatorConfig
 from motor.config.resolver import ConfigResolver, normalize_keys
 from motor.config.standby import StandbyConfig
 from motor.config.tls_config import TLSConfig
+from motor.config.validators import validate_log_level, validate_port, validate_positive
 
 FILE_ENCODING = "utf-8"
 
@@ -1524,15 +1525,15 @@ class CoordinatorConfig:
                 self.rate_limit_config.skip_paths.remove("/agent-status")
 
         # Validate logging configuration
-        valid_log_levels = ["DEBUG", "INFO", "WARNING", "ERROR"]
-        if self.logging_config.log_level.upper() not in valid_log_levels:
-            self._errors.append(f"log_level must be one of: {', '.join(valid_log_levels)}")
+        if error := validate_log_level(self.logging_config.log_level):
+            self._errors.append(error)
 
         self._validate_positive_number(self.logging_config.log_max_line_length, "log_max_line_length")
 
         timeout = self.count_tokens_config.timeout_seconds
         self._validate_positive_number(timeout, "count_tokens_config.timeout_seconds")
-        if isinstance(timeout, float) and not math.isfinite(timeout):
+        if isinstance(timeout, float) and timeout == -math.inf:
+            # Negative infinity has historically produced both the range and finite-value errors.
             self._errors.append("count_tokens_config.timeout_seconds must be finite")
         max_inflight = self.count_tokens_config.max_inflight
         if isinstance(max_inflight, bool) or not isinstance(max_inflight, int) or max_inflight <= 0:
@@ -1957,8 +1958,7 @@ class CoordinatorConfig:
         if self.circuit_config.base_timeout_s > self.circuit_config.max_timeout_s:
             self._errors.append("circuit_config.base_timeout_s must be <= circuit_config.max_timeout_s")
 
-        # Note: TLS certificate file validation is handled by the TLS configuration's check_files flag
-        # and is performed during TLS handshake, not during configuration validation
+        # CertUtil checks certificate paths and files when creating an SSL context.
 
         # Validate API key configuration
         if self.api_key_config.enable_api_key:
@@ -2232,13 +2232,8 @@ class CoordinatorConfig:
 
     def _validate_positive_number(self, value: float | int, field_name: str, allow_zero: bool = False) -> None:
         """Validate that a number is positive (optionally allow zero)"""
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            self._errors.append(f"{field_name} must be a number, got {type(value).__name__}")
-            return
-        if allow_zero and value < 0:
-            self._errors.append(f"{field_name} cannot be negative")
-        elif not allow_zero and value <= 0:
-            self._errors.append(f"{field_name} must be greater than 0")
+        if error := validate_positive(value, field_name, allow_zero=allow_zero):
+            self._errors.append(error)
 
     def _validate_capacity_planning(self) -> None:
         """Validate capacity_planning ranges at load time.
@@ -2288,8 +2283,8 @@ class CoordinatorConfig:
 
     def _validate_port_range(self, port: int, field_name: str) -> None:
         """Validate that a port number is in valid range (1-65535)"""
-        if not (1 <= port <= 65535):
-            self._errors.append(f"{field_name} must be in range 1-65535")
+        if error := validate_port(port, field_name):
+            self._errors.append(error)
 
     def _validate_ip_or_hostname(self, value: str, field_name: str) -> None:
         """Validate that a string is a valid IP address or hostname"""

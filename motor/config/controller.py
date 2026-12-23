@@ -18,6 +18,7 @@ from motor.config.port_allocator_config import PortAllocatorConfig
 from motor.config.log_config import LoggingConfig
 from motor.config.standby import StandbyConfig
 from motor.config.tls_config import TLSConfig
+from motor.config.validators import validate_log_level, validate_port, validate_positive
 from motor.config.config_utils import (
     ConfigKey,
     apply_config_path_metadata,
@@ -372,46 +373,55 @@ class ControllerConfig:
         errors = []
 
         # Validate logging configuration
-        valid_log_levels = ["DEBUG", "INFO", "WARNING", "ERROR"]
-        if self.logging_config.log_level.upper() not in valid_log_levels:
-            errors.append(f"log_level must be one of: {', '.join(valid_log_levels)}")
+        if error := validate_log_level(self.logging_config.log_level):
+            errors.append(error)
 
-        if self.logging_config.log_max_line_length <= 0:
-            errors.append("log_max_line_length must be greater than 0")
+        if error := validate_positive(self.logging_config.log_max_line_length, "log_max_line_length"):
+            errors.append(error)
 
         # Validate API configuration
-        if not (1 <= self.api_config.controller_api_port <= 65535):
-            errors.append("controller_api_port must be in range 1-65535")
+        if error := validate_port(self.api_config.controller_api_port, "controller_api_port"):
+            errors.append(error)
 
         # Validate instance configuration
-        if self.instance_config.instance_assemble_timeout <= 0:
-            errors.append("instance_assemble_timeout must be greater than 0")
+        if error := validate_positive(self.instance_config.instance_assemble_timeout, "instance_assemble_timeout"):
+            errors.append(error)
 
-        if self.instance_config.instance_heartbeat_timeout <= 0:
-            errors.append("instance_heartbeat_timeout must be greater than 0")
+        if error := validate_positive(self.instance_config.instance_heartbeat_timeout, "instance_heartbeat_timeout"):
+            errors.append(error)
 
-        if self.instance_config.instance_expired_timeout <= 0:
-            errors.append("instance_expired_timeout must be greater than 0")
+        if error := validate_positive(self.instance_config.instance_expired_timeout, "instance_expired_timeout"):
+            errors.append(error)
 
-        if self.instance_config.instance_assembler_check_interval <= 0:
-            errors.append("instance_assembler_check_interval must be greater than 0")
+        if error := validate_positive(
+            self.instance_config.instance_assembler_check_interval, "instance_assembler_check_interval"
+        ):
+            errors.append(error)
 
-        if self.instance_config.instance_manager_check_interval <= 0:
-            errors.append("instance_manager_check_interval must be greater than 0")
+        if error := validate_positive(
+            self.instance_config.instance_manager_check_interval, "instance_manager_check_interval"
+        ):
+            errors.append(error)
 
-        if self.instance_config.send_cmd_retry_times < 0:
-            errors.append("send_cmd_retry_times cannot be negative")
+        if error := validate_positive(
+            self.instance_config.send_cmd_retry_times, "send_cmd_retry_times", allow_zero=True
+        ):
+            errors.append(error)
 
         # Validate event configuration
-        if self.event_config.event_consumer_sleep_interval <= 0:
-            errors.append("event_consumer_sleep_interval must be greater than 0")
+        if error := validate_positive(self.event_config.event_consumer_sleep_interval, "event_consumer_sleep_interval"):
+            errors.append(error)
 
-        if self.event_config.coordinator_heartbeat_interval <= 0:
-            errors.append("coordinator_heartbeat_interval must be greater than 0")
+        if error := validate_positive(
+            self.event_config.coordinator_heartbeat_interval, "coordinator_heartbeat_interval"
+        ):
+            errors.append(error)
 
         # Validate fault tolerance configuration
-        if self.fault_tolerance_config.strategy_center_check_interval <= 0:
-            errors.append("strategy_center_check_interval must be greater than 0")
+        if error := validate_positive(
+            self.fault_tolerance_config.strategy_center_check_interval, "strategy_center_check_interval"
+        ):
+            errors.append(error)
 
         if not (1 <= self.fault_tolerance_config.scale_p2d_d_instance_reinit_wait_timeout <= 600):
             errors.append("scale_p2d_d_instance_reinit_wait_timeout must be in range 1-600")
@@ -468,22 +478,24 @@ class ControllerConfig:
         if isinstance(window, bool) or not isinstance(window, int) or (window != 0 and not 5 <= window <= 120):
             errors.append("instance_circuit_breaker_window must be 0 or an integer between 5 and 120 minutes")
         # Validate standby configuration
-        if self.standby_config.master_standby_check_interval <= 0:
-            errors.append("master_standby_check_interval must be greater than 0")
+        if error := validate_positive(
+            self.standby_config.master_standby_check_interval, "master_standby_check_interval"
+        ):
+            errors.append(error)
 
         # Validate daemon configuration
-        if self.daemon_loop_interval <= 0:
-            errors.append("daemon_loop_interval must be greater than 0")
+        if error := validate_positive(self.daemon_loop_interval, "daemon_loop_interval"):
+            errors.append(error)
 
         # Validate ETCD configuration
-        if not (1 <= self.etcd_config.etcd_port <= 65535):
-            errors.append("etcd_port must be in range 1-65535")
+        if error := validate_port(self.etcd_config.etcd_port, "etcd_port"):
+            errors.append(error)
 
-        if self.etcd_config.etcd_timeout <= 0:
-            errors.append("etcd_timeout must be greater than 0")
+        if error := validate_positive(self.etcd_config.etcd_timeout, "etcd_timeout"):
+            errors.append(error)
 
-        if not (1 <= self.api_config.observability_api_port <= 65535):
-            errors.append("observability_api_port must be in range 1-65535")
+        if error := validate_port(self.api_config.observability_api_port, "observability_api_port"):
+            errors.append(error)
 
         if not isinstance(self.observability_config.normalize_http_errors, bool):
             errors.append("observability_config.normalize_http_errors must be a boolean")

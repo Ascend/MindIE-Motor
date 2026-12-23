@@ -22,6 +22,7 @@ from cryptography.x509.oid import ExtensionOID
 from motor.common.http.password_utils import clear_passwd, PasswordDecryptor
 from motor.common.logger import get_logger
 from motor.config.tls_config import TLSConfig
+from motor.config.validators import validate_tls_config
 
 CryptoX509 = crypto.X509
 
@@ -732,8 +733,8 @@ class CertUtil:
         crl_file = tls_config.crl_file
         try:
             # Check if file paths are empty or non-existent
-            if not cert_file or not key_file or not ca_file:
-                logger.error("Certificate files cannot be empty")
+            if error := validate_tls_config(cert_file, key_file, ca_file=ca_file):
+                logger.error("%s", error)
                 return None
 
             if not os.path.exists(cert_file) or not os.path.exists(key_file) or not os.path.exists(ca_file):
@@ -800,8 +801,8 @@ class CertUtil:
         """
         try:
             # Check if file paths are empty or non-existent
-            if not cert_file or not key_file:
-                logger.error("Certificate files cannot be empty")
+            if error := validate_tls_config(cert_file, key_file, require_ca=False):
+                logger.error("%s", error)
                 return None
 
             if not os.path.exists(cert_file) or not os.path.exists(key_file):
