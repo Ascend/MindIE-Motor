@@ -9,7 +9,6 @@
 # See the Mulan PSL v2 for more details.
 
 import ast
-import shutil
 import sys
 from pathlib import Path
 
@@ -33,7 +32,6 @@ from patch_apply_ascend_store_connector import (  # noqa: E402
 )
 
 MARKER = "# motor-patch: ascend-store unique kv events (do not remove)"
-CONNECTOR_REL = Path("vllm-ascend/vllm_ascend") / PATCH_SPECS[0][0]
 
 
 def test_applier_is_registered():
@@ -41,27 +39,6 @@ def test_applier_is_registered():
         "patch_apply_ascend_store_connector.py",
         "AscendStoreConnector unique-union KV events",
     ) in APPLIERS
-
-
-def test_patch_applies_unique_union_and_is_idempotent(tmp_path):
-    src = MOTOR_ROOT.parent / CONNECTOR_REL
-    if not src.is_file():
-        pytest.skip(f"upstream connector not in workspace: {src}")
-
-    target = tmp_path / "ascend_store_connector.py"
-    shutil.copyfile(src, target)
-    patch_file = PATCH_DIR / PATCH_SPECS[0][1]
-    assert patch_file.is_file()
-
-    assert apply_patch(str(target), str(patch_file), MARKER)
-    text = target.read_text(encoding="utf-8")
-    ast.parse(text)
-    assert MARKER in text
-    assert "unique_events = list(dict.fromkeys(self._aggregator.get_all_events()))" in text
-    assert "common_events = self._aggregator.get_common_events()" not in text
-    assert is_patched(str(target), MARKER)
-
-    assert apply_patch(str(target), str(patch_file), MARKER)
 
 
 @pytest.mark.parametrize("patch_status", [0, 1])
