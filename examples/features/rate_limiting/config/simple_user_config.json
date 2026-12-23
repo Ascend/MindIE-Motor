@@ -1,0 +1,25 @@
+{
+  "version": "v2.0",
+  "motor_coordinator_config": {
+    "rate_limit_config": {
+      "enable_rate_limit": true,
+      "provider": "simple",
+      "max_requests": 1000,
+      "window_size": 60,
+      "scope": "global",
+      "skip_paths": [
+        "/liveness",
+        "/readiness",
+        "/metrics",
+        "/agent-status",
+        "/docs",
+        "/redoc",
+        "/openapi.json"
+      ],
+      "error_message": "too many requests, please try again later",
+      "error_status_code": 429,
+      "max_request_body_size": 0,
+      "priority_reserve_ratio": 0.0
+    }
+  }
+}

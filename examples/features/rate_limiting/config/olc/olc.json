@@ -1,0 +1,80 @@
+{
+  "domain": "coordinator",
+  "rules": [
+    {
+      "group": {
+        "priority": 50,
+        "enabled": true,
+        "name": "completions_quota_group",
+        "tags": [
+          {
+            "tag": "URL",
+            "match": "equal",
+            "values": [
+              "/v1/completions",
+              "/v1/chat/completions"
+            ]
+          }
+        ]
+      },
+      "flow": {
+        "name": "completions_quota",
+        "enabled": true,
+        "flowControlMode": "quota",
+        "timeUnit": "second",
+        "timeInterval": 60,
+        "rateLimit": 1000,
+        "burstLimit": 1000
+      }
+    },
+    {
+      "group": {
+        "priority": 50,
+        "enabled": true,
+        "name": "completions_concurrent_group",
+        "tags": [
+          {
+            "tag": "URL",
+            "match": "equal",
+            "values": [
+              "/v1/completions",
+              "/v1/chat/completions"
+            ]
+          }
+        ]
+      },
+      "flow": {
+        "name": "completions_concurrent",
+        "enabled": true,
+        "flowControlMode": "concurrent",
+        "rateLimit": 50
+      }
+    },
+    {
+      "group": {
+        "priority": 30,
+        "enabled": true,
+        "name": "models_responses_quota_group",
+        "tags": [
+          {
+            "tag": "URL",
+            "match": "equal",
+            "values": [
+              "/v1/models",
+              "/v1/responses"
+            ]
+          }
+        ]
+      },
+      "flow": {
+        "name": "models_responses_quota",
+        "enabled": true,
+        "flowControlMode": "quota",
+        "timeUnit": "second",
+        "timeInterval": 60,
+        "rateLimit": 200,
+        "burstLimit": 200
+      }
+    }
+  ]
+}
