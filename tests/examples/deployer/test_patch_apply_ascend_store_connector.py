@@ -20,6 +20,7 @@ sys.path.insert(0, str(PATCH_DIR))
 
 from patch_apply import APPLIERS  # noqa: E402
 from patch_apply_ascend_store_connector import (  # noqa: E402
+    CONNECTOR_SPEC,
     CONNECTOR_SPEC_V032,
     CPU_EVENT_SPEC_V030,
     CPU_EVENT_SPEC_V032,
@@ -29,6 +30,7 @@ from patch_apply_ascend_store_connector import (  # noqa: E402
     apply_patch,
     is_patched,
     patch_specs_for_version,
+    should_apply_patch,
 )
 
 MARKER = "# motor-patch: ascend-store unique kv events (do not remove)"
@@ -187,10 +189,20 @@ def test_old_cpu_patch_marker_is_not_accepted_as_fixed(tmp_path):
         assert not is_patched(str(target), CPU_EVENT_SPEC_V030[2])
 
 
-def test_v030_is_skipped_entirely():
-    # AscendStore patches for 0.30.0 came from !1184 and are not applied.
-    assert "0.30.0" not in TARGET_VLLM_VERSIONS
+@pytest.mark.parametrize("version", ["0.30.0", "0.30.0+empty"])
+def test_v030_release_only_applies_connector(monkeypatch, version):
+    monkeypatch.setattr("patch_apply_ascend_store_connector.md.version", lambda _: version)
+    assert should_apply_patch()
+    assert patch_specs_for_version(version) == [CONNECTOR_SPEC]
     assert patch_specs_for_version("0.25.1+empty") == PATCH_SPECS
+
+
+@pytest.mark.parametrize(
+    "version", ["0.30.0rc1", "0.30.0rc2", "0.30.0-rc1", "0.30.0-rc2+empty", "0.30.0.1", "0.30.0+vendor.1"]
+)
+def test_v030_other_builds_are_skipped(monkeypatch, version):
+    monkeypatch.setattr("patch_apply_ascend_store_connector.md.version", lambda _: version)
+    assert not should_apply_patch()
 
 
 def test_v032_is_supported_and_selects_version_dir_patches():

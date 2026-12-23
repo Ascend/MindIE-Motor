@@ -27,8 +27,8 @@ except ImportError:  # noqa: PERF203
 
 # AscendStoreConnector unique-union KV events: one version-agnostic patch
 # applies across supported vLLM bases (the aggregate() method is stable).
-# 0.30.0 is intentionally omitted: its AscendStore patches (from !1184) were
-# written against v0.30.0rc2 and fail on release images; skip entirely.
+# The 0.30.0 release supports the connector patch only. The CPU grain
+# patch was written for rc2 and does not apply to the release.
 # 0.32.0 selects dedicated patches below (also patches metadata.py).
 TARGET_VLLM_VERSIONS = (
     "0.20.2",
@@ -39,6 +39,7 @@ TARGET_VLLM_VERSIONS = (
     "0.25.0",
     "0.25.1",
     "0.26.0",
+    "0.30.0",
     "0.32.0",
 )
 
@@ -79,13 +80,17 @@ PATCH_SPECS = [CONNECTOR_SPEC, CPU_EVENT_SPEC]
 # 0.32.0 lists metadata before kv_transfer because the latter imports
 # infer_cache_family_ratio from metadata.
 VERSION_PATCH_SPECS = {
+    "0.30.0": [CONNECTOR_SPEC],
     "0.32.0": [METADATA_SPEC_V032, CONNECTOR_SPEC_V032, CPU_EVENT_SPEC_V032],
 }
 
 
 def normalize_vllm_version(version: str) -> str:
-    """Strip local/build suffixes such as ``0.30.0+empty`` or ``0.30.0-rc1``."""
-    return version.split("+")[0].split("-")[0]
+    """Only the two verified 0.30.0 builds may select the connector patch."""
+    base = version.partition("+")[0].partition("-")[0]
+    if base == "0.30.0" and version not in ("0.30.0", "0.30.0+empty"):
+        return version
+    return base
 
 
 def patch_specs_for_version(version: str) -> list[tuple[str, str, str]]:
