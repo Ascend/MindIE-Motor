@@ -1,11 +1,10 @@
 # 在 vLLM Ascend 镜像中启用 Coordinator
 
-Coordinator 接收客户端请求，并将推理分发到 Prefill（P）和 Decode（D）实例。以下两种启动方式均使用 2 个 Prefill 和 2 个 Decode（2P2D），四个实例分别部署在四台主机上，HTTP 推理端口均为 `7100`。Coordinator 的推理入口为 `192.0.2.10:8000`。
+Coordinator 接收客户端请求，并将推理分发到 Prefill（P）和 Decode（D）实例。以下示例使用 2 个 Prefill 和 2 个 Decode（2P2D），四个实例分别部署在四台主机上，HTTP 推理端口均为 `7100`。Coordinator 的推理入口为 `192.0.2.10:8000`。
 
 | 目标 | 需要准备 |
 | --- | --- |
 | [基础负载均衡](#基础负载均衡) | P、D 的 HTTP 推理地址 |
-| [启用 Prefill KV 亲和](#启用-prefill-kv-亲和) | P、D 的 HTTP 推理地址、Prefill 的 KV 事件端口和 `coordinator.json` |
 
 以下命令使用镜像中的独立包 `mindie-motor-coord`。该包不在公开 PyPI 发布，直接执行 `python3 -m pip install mindie-motor-coord` 会因找不到发行包而失败；其它环境请从内部索引或随版本提供的离线 wheel 安装，例如 `python3 -m pip install /path/to/mindie_motor_coord-*.whl`。示例使用模型服务名 `qwen`，部署时将 `192.0.2.10` 替换为 Coordinator 容器的本机 IP，并按实际环境填写模型名和各引擎的 IP、端口。
 
@@ -16,7 +15,7 @@ Coordinator 接收客户端请求，并将推理分发到 Prefill（P）和 Deco
 **2. 启动 Coordinator。** 在 Coordinator 容器中执行以下命令。每个 `--prefill` 或 `--decode` 注册一个实例。
 
 ```bash
-python3 -m motor.coord \
+python3 -m coord \
   --host 192.0.2.10 \
   --port 8000 \
   --prefill '192.0.2.11:7100' \
@@ -24,6 +23,8 @@ python3 -m motor.coord \
   --decode '192.0.2.21:7100' \
   --decode '192.0.2.22:7100'
 ```
+
+> 如需调整请求超时时间或实例熔断策略，可参考[附录示例](#基础负载均衡配置参数)创建 `coordinator.json`，并在上述启动命令末尾追加 `--config ./coordinator.json`。
 
 看到 `Coordinator ready with 4 registered instances` 表示四个实例均已注册。保持 Coordinator 进程运行。完整选项见附录中的[Coordinator 命令行参数](#coordinator-命令行参数)。
 
@@ -46,79 +47,6 @@ curl 'http://192.0.2.10:8000/v1/completions' \
 ```
 
 响应中的 `choices[0].text` 包含生成文本，即表示推理成功。
-
-## 启用 Prefill KV 亲和
-
-当多个 Prefill 提供同一模型时，Coordinator 可以优先把请求发给已缓存相同前缀的 Prefill。Render 负责分词，KV Conductor 跟踪各 Prefill 的缓存，Decode 继续使用负载均衡。
-
-**1. 检查 Coordinator 版本。** 在 Coordinator 容器中执行 `python3 -m motor.coord --help`，确认输出包含 `--config FILE`。如果缺少该选项，先更新到支持该选项的独立包或镜像。
-
-**2. 在两个 Prefill 上启用 KV 事件。** 将以下参数追加到每个 Prefill 原有的 `vllm serve` 命令，再启动引擎。确认 KV Conductor 能访问两台 Prefill 主机的 `28557` 端口。两个 Decode 均按原有方式启动。
-
-```bash
-  --block-size 128 \
-  --enable-prefix-caching \
-  --kv-events-config '{
-    "enable_kv_cache_events": true,
-    "publisher": "zmq",
-    "endpoint": "tcp://*:28557",
-    "topic": "kv-events"
-  }'
-```
-
-**3. 准备 `coordinator.json`。** 可以在 Coordinator 容器的当前目录新建 `coordinator.json`，粘贴下方的完整示例，也可以直接编辑随包提供的同名文件。随包文件的路径见 `python3 -m motor.coord --help` 中的 `--config FILE` 说明。
-
-```json
-{
-  "render_config": {
-    "enable": true,
-    "backend": "rust",
-    "endpoint": {
-      "host": "127.0.0.1",
-      "port": 8100
-    },
-    "launch_args": {
-      "model": "/models/Qwen",
-      "served_model_name": "qwen"
-    }
-  },
-  "scheduler_config": {
-    "prefill_scheduler_type": "kv_cache_affinity",
-    "decode_scheduler_type": "load_balance",
-    "kv_conductor_config": {
-      "conductor_service": "127.0.0.1",
-      "http_server_port": 13333,
-      "store_backend": "Mooncake",
-      "engine_type": "vLLM",
-      "model_path": "/models/Qwen",
-      "block_size": 128,
-      "npu_endpoint": "tcp://*:28557"
-    }
-  }
-}
-```
-
-各字段的用途见附录中的[`coordinator.json` 示例字段](#coordinatorjson-示例字段)。
-
-> 示例中的 Rust Render 仅支持纯文本输入，使用默认启用多模态的 GLM 模型典配时，请将 `render_config.backend` 设为 `python`。[vLLM v0.34.0 Rust Render 说明](https://github.com/vllm-project/vllm/blob/v0.34.0/rust/README.md#engine-free-renderer)
-
-**4. 加载配置并注册实例。** 在步骤 3 保存的 `coordinator.json` 所在目录执行以下命令。
-
-```bash
-python3 -m motor.coord \
-  --host 192.0.2.10 \
-  --port 8000 \
-  --config ./coordinator.json \
-  --prefill '192.0.2.11:7100' \
-  --prefill '192.0.2.12:7100' \
-  --decode '192.0.2.21:7100' \
-  --decode '192.0.2.22:7100'
-```
-
-**5. 验证 KV 亲和。** 看到 `Coordinator ready with 4 registered instances` 后，在同一容器另开终端，向 `http://192.0.2.10:8000/v1/completions` 发送两次具有相同长前缀的请求。
-
-- 第一次使用尚未缓存的前缀，长度至少覆盖两个缓存块（本例为 256 个 token）。请求完成后，在 Coordinator 的 Prefill 调度日志中记下选中的 `instance` 和 `endpoint`。
-- 第二次保留相同前缀。查看该请求的 Prefill 调度日志，`policy=kv_cache_affinity` 表示已使用亲和策略。`matched` 大于零，且 `instance` 和 `endpoint` 与第一次相同，表示本次选中了持有该前缀缓存的 Prefill。
 
 ## 附录
 
@@ -145,6 +73,8 @@ python3 -m motor.coord \
 | `-h`、`--help` | 否 | — | 显示当前安装版本支持的参数并退出。 |
 
 ### `coordinator.json` 示例字段
+
+以下以 Prefill KV 亲和为例。
 
 **Render 分词服务（`render_config`）**
 
@@ -173,3 +103,46 @@ python3 -m motor.coord \
 | `npu_endpoint` | KV Conductor 订阅 Prefill 缓存事件的地址模板。保留 `*`，Coordinator 会填入各 Prefill 的 IP。端口填写 Prefill 的 `--kv-events-config` 中配置的发布端口。 |
 
 本例中，两台 Prefill 都在本机的 `28557` 端口发布事件。因此只需配置一次 `tcp://*:28557`，KV Conductor 就会分别连接 `tcp://192.0.2.11:28557` 和 `tcp://192.0.2.12:28557`。
+
+### 基础负载均衡配置参数
+
+如需自定义配置，可在执行启动命令的目录中创建 `coordinator.json`。以下示例关闭实例熔断，其余字段使用内置默认值，可按需省略。
+
+```json
+{
+  "inference_workers_config": {
+    "num_workers": 4
+  },
+  "scheduler_config": {
+    "prefill_scheduler_type": "load_balance",
+    "decode_scheduler_type": "load_balance"
+  },
+  "render_config": {
+    "enable": false
+  },
+  "exception_config": {
+    "first_token_timeout": 600,
+    "decode_first_token_timeout": 480,
+    "infer_timeout": 3600,
+    "connect_timeout": 5
+  },
+  "circuit_config": {
+    "enable": false
+  }
+}
+```
+
+| 配置项 | 字段 | 类型与取值 | 内置默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `inference_workers_config` | `num_workers` | 正整数 | `4` | 处理推理请求的进程数。 |
+| `scheduler_config` | `prefill_scheduler_type` | 字符串 | `load_balance` | 按负载选择 Prefill 实例。 |
+| `scheduler_config` | `decode_scheduler_type` | 字符串 | `load_balance` | 按负载选择 Decode 实例。 |
+| `render_config` | `enable` | 布尔值 | `false` | 是否启用 Render 分词服务。基础负载均衡可保持关闭。 |
+| `exception_config` | `first_token_timeout` | 正整数，秒 | `600` | 等待 Prefill 返回结果的超时时间。 |
+| `exception_config` | `decode_first_token_timeout` | 正整数，秒 | `480` | 默认 `cpcd` 模式下，从 Prefill 完成到收到 Decode 首个完整流式事件的最长时间。非流式请求不受此项限制。 |
+| `exception_config` | `infer_timeout` | 正整数，秒 | `3600` | 整个推理请求的超时时间，覆盖 P、D 两个阶段。非流式 Decode 也使用该值。 |
+| `exception_config` | `connect_timeout` | 非负数，秒 | `5` | 与实例建立 TCP 连接的超时时间。设为 `0` 时沿用当前阶段的超时时间。 |
+| `circuit_config` | `enable` | 布尔值 | `true` | 默认开启实例熔断，本例设为 `false`。关闭熔断后，单个请求仍受超时限制。以下三个参数仅在开启熔断时生效。 |
+| `circuit_config` | `failure_threshold` | 正整数 | `3` | 同一实例连续失败达到该次数时触发熔断，暂停向该实例分发请求。 |
+| `circuit_config` | `base_timeout_s` | 正数，秒 | `30` | 首次熔断到首次恢复探测的等待时间。探测失败后等待时间翻倍。 |
+| `circuit_config` | `max_timeout_s` | 正数，秒 | `300` | 熔断后等待探测的时间上限，须大于或等于 `base_timeout_s`。 |
