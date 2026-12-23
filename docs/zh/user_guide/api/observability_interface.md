@@ -283,33 +283,49 @@ curl -X GET "http://{IP}:{Port}/observability/alarms?source_id={source_id}"
 }
 ```
 
-**输出说明**
+**成功响应（HTTP 200）**
+
+表中的 `data.alarms.<字段>` 表示内层数组中每条记录的字段，例如第一条记录的类别为 `data.alarms[0][0].category`。
 
 | 参数 | 类型 | 说明 |
 | --- | --- | --- |
-| data.total | integer | 告警分组数量。 |
-| data.alarms | array | 告警列表。每个元素为一组告警记录。 |
-| category | integer | 告警类别：`1` 告警，`2` 清除，`3` 事件，`4` 级别变化，`5` 确认，`6` 取消确认，`7` 其他变化。 |
-| cleared | integer | 清除状态：`0` 未清除，`1` 已清除。 |
-| clearCategory | integer | 清除类型：`1` 自动清除，`2` 手动清除。 |
-| occurUtc | integer | 告警 UTC 发生时间，单位为毫秒。 |
-| occurTime | integer | 告警本地发生时间，单位为毫秒。 |
-| nativeMeDn | string | 本地管理对象标识，默认来自环境变量 `SERVICE_ID`。 |
-| originSystem | string | 告警源系统，默认来自环境变量 `ENGINE_TYPE`。 |
-| originSystemName | string | 告警源系统名称，默认来自环境变量 `ENGINE_TYPE`。 |
-| originSystemType | string | 告警源系统类型，默认来自环境变量 `ENGINE_TYPE`。 |
-| location | string | 告警位置。 |
-| moi | string | 管理对象实例。 |
-| eventType | integer | 事件类型，例如 `1` 表示通信类事件。 |
-| alarmId | string | 告警 ID。 |
-| alarmName | string | 告警名称。 |
-| severity | integer | 告警级别：`1` 紧急，`2` 重要，`3` 次要，`4` 警告。 |
-| probableCause | string | 可能原因。 |
-| reasonId | integer | 原因 ID。 |
-| serviceAffectedType | integer | 服务影响状态：`0` 不影响，`1` 影响。 |
-| additionalInformation | string | 附加信息，输出时会追加 `pod id={nativeMeDn}`。 |
-| instanceId | string | 告警关联的实例 ID；不关联具体实例时为空字符串。 |
-| pInstanceId | string | 精度异常告警关联的 Prefill 实例 ID；无 Prefill 实例或非精度异常告警时为空字符串。 |
+| `code` | integer | 成功时为 `200`。 |
+| `message` | string | 成功时为 `Success`。 |
+| `data.total` | integer | `data.alarms` 的外层数组长度，表示本次返回的记录组数。每组的记录数取该组内层数组的长度。<ul><li>`0`：本次未返回指定 `source_id` 下待消费的告警、清除或事件等记录。</li><li>`1`：本次返回一组上述记录。</li></ul> |
+| `data.alarms` | array | 指定来源待消费的记录。当前一次查询最多返回一组，空队列返回 `[]`。 |
+| `data.alarms.category` | integer | 告警类别。<ul><li>`1`：告警。</li><li>`2`：清除。</li><li>`3`：事件。</li><li>`4`：级别变化。</li><li>`5`：确认。</li><li>`6`：取消确认。</li><li>`7`：其他变化。</li></ul> |
+| `data.alarms.cleared` | integer | 清除状态。<ul><li>`0`：未清除。</li><li>`1`：已清除。</li></ul> |
+| `data.alarms.clearCategory` | integer | 清除类型。<ul><li>`1`：自动清除。</li><li>`2`：手动清除。</li></ul> |
+| `data.alarms.occurUtc` | integer | 记录发生时间，Unix 时间戳，单位为毫秒。 |
+| `data.alarms.occurTime` | integer | 同样是以 UTC 纪元计算的毫秒时间戳。两字段分别取样，转为本地时间时由消费方应用时区。 |
+| `data.alarms.nativeMeDn` | string | 本地管理对象标识。通常取 `SERVICE_ID`，变量未设置时为 `Unknown`。精度告警另有取值规则，见对应告警说明。 |
+| `data.alarms.originSystem` | string | 告警源系统，默认来自环境变量 `ENGINE_TYPE`。 |
+| `data.alarms.originSystemName` | string | 告警源系统名称，默认来自环境变量 `ENGINE_TYPE`。 |
+| `data.alarms.originSystemType` | string | 告警源系统类型，默认来自环境变量 `ENGINE_TYPE`。 |
+| `data.alarms.location` | string | 告警位置。 |
+| `data.alarms.moi` | string | 管理对象实例标识。各记录的拼接字段见下文。精度告警以此关联产生与清除记录。 |
+| `data.alarms.eventType` | integer | 本页记录使用的事件类型。<ul><li>`3`：处理错误。</li><li>`4`：业务质量。</li><li>`15`：状态改变。</li></ul> |
+| `data.alarms.alarmId` | string | 告警 ID。 |
+| `data.alarms.alarmName` | string | 告警名称。 |
+| `data.alarms.severity` | integer | 告警级别。<ul><li>`1`：紧急。</li><li>`2`：重要。</li><li>`3`：次要。</li><li>`4`：警告。</li></ul> |
+| `data.alarms.probableCause` | string | 记录类型预置的可能原因文本，可列出多个候选原因。 |
+| `data.alarms.reasonId` | integer | 本次记录使用的原因码，按 `alarmId` 查下文对应含义。部分类型保留默认值 `0`。 |
+| `data.alarms.serviceAffectedType` | integer | 服务影响状态。<ul><li>`0`：不影响。</li><li>`1`：影响。</li></ul> |
+| `data.alarms.additionalInformation` | string | 附加信息，输出时会追加 `pod id={nativeMeDn}`。 |
+| `data.alarms.instanceId` | string | 告警关联的实例 ID；不关联具体实例时为空字符串。 |
+| `data.alarms.pInstanceId` | string | 精度异常告警关联的 Prefill 实例 ID；无 Prefill 实例或非精度异常告警时为空字符串。 |
+
+**失败响应（HTTP 500）**
+
+观测开关关闭或查询接口处理异常时，返回以下字段。
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `detail.code` | integer | 内部错误码 `500`。 |
+| `detail.message` | string | 失败原因。<ul><li>观测开关关闭时为 `Observability is not enabled.`。</li><li>查询接口处理异常时以 `Internal server error:` 开头，后接一个空格和错误详情。</li></ul> |
+| `detail.data` | object | 空对象 `{}`。 |
+
+查询结果为空时仍返回 HTTP `200`，`data.total` 为 `0`，`data.alarms` 为 `[]`。
 
 ### 告警参考
 
@@ -331,6 +347,21 @@ Controller / Coordinator
 > - `0xFC001001` 当前仅保留数据模型，`0xFC001006` 当前保留数据模型和接收解析能力；MindIE Motor 主流程不主动生成这两类记录。
 
 以下按记录分别说明其解释、属性、参数、系统影响、可能原因、处理步骤和清除方式。告警名称、属性和触发条件均以当前实现为准。
+
+下表给出每个 ID 的上报属性。清除记录的 `category` 和 `cleared` 见各节的清除说明。预留类型列出模型默认值。
+
+| ID | `category` | `cleared` | `eventType` | `severity` | `serviceAffectedType` | 定义 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `0xFC001000` | 3 | 1 | 15 | 4 | 0 | [主备切换事件](../../../../motor/common/alarm/master_to_slave_event.py) |
+| `0xFC001001` | 4 | 0 | 15 | 2 | 1 | [服务降级记录](../../../../motor/common/alarm/service_level_degradation.py) |
+| `0xFC001002` | 1 | 0 | 15 | 1 | 1 | [实例异常告警](../../../../motor/common/alarm/instance_exception_alarm.py) |
+| `0xFC001003` | 3 | 1 | 15 | 2 | 1 | [Endpoint 异常事件](../../../../motor/common/alarm/server_exception_event.py) |
+| `0xFC001004` | 1 | 0 | 4 | 1 | 1 | [Coordinator 异常告警](../../../../motor/common/alarm/coordinator_exception_alarm.py) |
+| `0xFC001005` | 3 | 1 | 15 | 2 | 1 | [请求拥塞事件](../../../../motor/common/alarm/req_congestion_event.py) |
+| `0xFC001006` | 1 | 0 | 15 | 1 | 1 | [集群连接异常告警](../../../../motor/common/alarm/cluster_connection_alarm.py) |
+| `0xFC001007` | 3 | 1 | 15 | 4 | 0 | [ScaleP2D 恢复事件](../../../../motor/common/alarm/scale_p2d_event.py) |
+| `0xFC001008` | 3 | 1 | 15 | 4 | 0 | [主备切换事件](../../../../motor/common/alarm/master_to_slave_event.py) |
+| `0xFC001009` | 1 | 0 | 3 | 2 | 1 | [精度异常告警](../../../../motor/common/alarm/precision_issue_alarm.py) |
 
 #### 0xFC001000 Controller Master To Slave Alarm
 
@@ -389,7 +420,7 @@ Controller主备模式发生主备切换，备Controller获取主角色并启动
 | --- | --- | --- |
 | 原因 | reasonId=0 | 当前数据模型默认值。 |
 | 原因 | probableCause | 预留原因为硬件或软件故障导致实例数量减少。 |
-| 定位信息、MOI、附加信息 | - | 当前数据模型未填充场景参数，由后续实际记录产生方提供。 |
+| 定位信息、MOI、附加信息 | - | 模型的 `location`、`moi` 和原始附加信息均为空字符串。序列化时仍追加通用 `pod id`。 |
 
 **对系统的影响**
 
@@ -427,7 +458,7 @@ Endpoint 心跳超时或状态异常时还可能伴随 `0xFC001003` 事件。
 
 | 类别 | 参数名称 | 参数含义 |
 | --- | --- | --- |
-| 定位信息、MOI、附加信息 | service name | 组件名称 `controller`。 |
+| 定位信息、MOI、附加信息 | servicename | 组件名称 `controller`。 |
 | 定位信息、MOI、附加信息 | inst_type | 当前固定输出 `p_inst_type or d_inst_type`。 |
 | 定位信息、MOI、附加信息 | inst_id | 异常实例的 `job_name`。 |
 | 定位信息、MOI、附加信息 | service ip | Controller 所在 Pod 的 `POD_IP`。 |
@@ -563,9 +594,11 @@ Prefill 和 Decode 两类角色均重新具备可用实例时自动生成 `categ
 | --- | --- | --- |
 | 定位信息、MOI | service name | 组件名称 `Coordinator`。 |
 | 定位信息、MOI | service ip | Coordinator 所在 Pod 的 `POD_IP`。 |
-| 附加信息 | 当前请求数、`max_requests` 和阈值 | 标识本次记录为达到 85% 的拥塞状态或低于 75% 的恢复状态。 |
+| 附加信息 | 当前请求数 | 上报文案中的数量为已用令牌容量，即 `max_requests - 可用令牌数`。 |
+| 附加信息 | max_requests | 限流器的配置容量，用于计算拥塞和恢复阈值。 |
+| 附加信息 | 85% 或 75% | 已用容量达到 `int(max_requests * 0.85)` 时上报拥塞，低于 `int(max_requests * 0.75)` 时上报恢复。 |
 | 附加信息 | pod id | 环境变量 `SERVICE_ID`。 |
-| 原因 | reasonId=1 | Coordinator 正在处理的请求发生拥塞。 |
+| 原因 | reasonId=1 | 拥塞和恢复事件都使用此原因码，通过 `additionalInformation` 的阈值文案区分。 |
 
 **对系统的影响**
 
@@ -649,6 +682,7 @@ ScaleP2D 故障恢复策略成功恢复 Decode 实例后，Controller 上报此�
 | 定位信息、MOI、附加信息 | d instance id | 已恢复的 Decode 实例 ID。 |
 | 定位信息、MOI、附加信息 | d instance job name | 已恢复的 Decode 实例 Job 名称。 |
 | 定位信息、MOI、附加信息 | killed p instance ids | 恢复过程中终止的 Prefill 实例 ID 列表。 |
+| 附加信息 | pod id | 发出恢复事件的 Controller 的 `SERVICE_ID`，未配置时为 `Unknown`。 |
 | 响应字段 | instanceId | 已恢复的 Decode 实例 ID。 |
 | 原因 | reasonId=1 | Decode 实例已由 ScaleP2D 策略恢复。 |
 
@@ -726,17 +760,17 @@ Coordinator主备模式发生主备切换，备Coordinator获取主角色并启�
 
 | 类别 | 参数名称 | 参数含义 |
 | --- | --- | --- |
-| 定位信息 | service name | 组件名称 `Coordinator`。 |
-| 定位信息 | service ip | Coordinator 所在 Pod 的 `POD_IP`。 |
+| 定位信息、MOI | service name | 组件名称 `Coordinator`。 |
+| 定位信息、MOI | service ip | 定位信息取生成记录的 Coordinator Pod 的 `POD_IP`。Controller 生成的清除记录保留原定位信息，所有清除记录均复用原 MOI。 |
 | MOI | instanceId | Decode 实例 ID。告警与清除记录必须使用完全相同的 MOI。本告警不带 Prefill。 |
 | 附加信息 | precision_issue_count | 本轮 Runtime Guard 计数增量。 |
 | 附加信息 | probe_failure_count | 本轮拨测失败次数。 |
 | 附加信息 | abnormal_ports | 本轮出现新增的 Decode endpoint 业务端口。 |
-| 附加信息 | p_instance_id | 空。 |
+| 附加信息 | p_instance_id | 本链路不携带 Prefill，序列化后输出 `p_instance_id=`。 |
 | 附加信息 | d_instance_id | Decode 实例 ID。 |
 | 附加信息 | pod id | 依次取非空的 `SERVICE_ID`、`sys_id` 或模型 ID。 |
 | 响应字段 | instanceId | Decode 实例 ID。 |
-| 响应字段 | pInstanceId | Prefill 实例 ID；无 Prefill 实例时为空字符串。 |
+| 响应字段 | pInstanceId | 本链路不携带 Prefill，此字段为空字符串。 |
 | 原因 | reasonId=0 | 当前实现保留 `Record` 的默认值。 |
 
 **对系统的影响**
@@ -756,7 +790,7 @@ Decode endpoint 上的 Runtime Guard 计数相对上次已确认值增加。
 
 **告警清除**
 
-清除记录必须复用原告警的 MOI。自动恢复、CCAE 精度控制以及连续正常检测三种清除路径详见[精度检测故障恢复特性](../../design/fault_tolerance/precision_detection.md#告警与清除)。
+清除记录必须复用原告警的 MOI。自动恢复、外部精度恢复及连续无新增计数的清除路径详见[精度检测故障恢复特性](../../design/fault_tolerance/precision_detection.md#告警与清除)。
 
 如需将上述记录上报到 CCAE，可部署 CCAE Reporter。Reporter 的配置、启动方式和北向接口关系请参见下文“对接 CCAE 前端平台”。
 
