@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 # Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 # MindIE is licensed under Mulan PSL v2.
 # You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -32,16 +30,21 @@ class CompressedRotatingFileHandler(RotatingFileHandler):
     3. Limit the total size of the compressed files
     """
 
-    def __init__(self, filename, maxBytes=10 * 1024 * 1024, backupCount=10,
-                 encoding='utf-8', compress=True, compress_level=6,
-                 max_total_size=200 * 1024 * 1024,
-                 timestamp_format='%Y-%m-%d_%H-%M-%S',
-                 time_zone_info=timezone.utc,
-                 keep_uncompressed_count=2,
-                 cleanup_interval=1800):
-
-        super().__init__(filename, maxBytes=maxBytes, backupCount=backupCount,
-                         encoding=encoding)
+    def __init__(
+        self,
+        filename,
+        maxBytes=10 * 1024 * 1024,
+        backupCount=10,
+        encoding='utf-8',
+        compress=True,
+        compress_level=6,
+        max_total_size=200 * 1024 * 1024,
+        timestamp_format='%Y-%m-%d_%H-%M-%S',
+        time_zone_info=timezone.utc,
+        keep_uncompressed_count=2,
+        cleanup_interval=1800,
+    ):
+        super().__init__(filename, maxBytes=maxBytes, backupCount=backupCount, encoding=encoding)
 
         self.backup_count = backupCount
         self.compress = compress
@@ -63,7 +66,7 @@ class CompressedRotatingFileHandler(RotatingFileHandler):
         self._perform_cleanup()
 
     def doRollover(self):
-        """do rollover """
+        """do rollover"""
         with self.lock:
             # 1. perform standard rollover
             super().doRollover()
@@ -100,7 +103,7 @@ class CompressedRotatingFileHandler(RotatingFileHandler):
                     try:
                         os.remove(file_path)
                     except Exception as e:
-                        logging.error("Failed to compress %s", file_path, e)
+                        logging.error("Failed to remove %s: %s", file_path, e)
 
         # call super close
         super().close()
@@ -124,7 +127,7 @@ class CompressedRotatingFileHandler(RotatingFileHandler):
                 time.sleep(2)
                 self._process_compress_queue()
             except Exception as e:
-                logging.error("Failed to compress", e)
+                logging.error("Failed to compress logs: %s", e)
 
     def _cleanup_worker(self):
         """cleanup worker thread"""
@@ -140,7 +143,7 @@ class CompressedRotatingFileHandler(RotatingFileHandler):
 
                     self._process_cleanup_queue()
             except Exception as e:
-                logging.error("Failed to cleanup", e)
+                logging.error("Failed to clean up logs: %s", e)
 
     def _get_compressed_filename(self, file_path):
         # get dir_name and log file name
@@ -184,7 +187,7 @@ class CompressedRotatingFileHandler(RotatingFileHandler):
                 return None
 
         except Exception as e:
-            logging.error("Failed to compress %s", file_path, e)
+            logging.error("Failed to compress %s: %s", file_path, e)
             return None
 
     def _process_compress_queue(self):
@@ -214,7 +217,7 @@ class CompressedRotatingFileHandler(RotatingFileHandler):
                     os.remove(file_path)
                     logging.debug("Successful to cleanup %s, size: %.2f MB", file_path, file_size / 1024 / 1024)
             except Exception as e:
-                logging.error("Failed to cleanup %s", file_path, e)
+                logging.error("Failed to remove %s: %s", file_path, e)
 
     def _get_all_related_files(self):
         dir_name = os.path.dirname(self.baseFilename)
@@ -239,12 +242,14 @@ class CompressedRotatingFileHandler(RotatingFileHandler):
                     if file_path.endswith('.gz'):
                         compressed = True
 
-                    files.append({
-                        'path': file_path,
-                        FILE_ATTRIBUTE_SIZE: stat.st_size,
-                        FILE_ATTRIBUTE_CREATE_TIME: stat.st_mtime,
-                        'compressed': compressed
-                    })
+                    files.append(
+                        {
+                            'path': file_path,
+                            FILE_ATTRIBUTE_SIZE: stat.st_size,
+                            FILE_ATTRIBUTE_CREATE_TIME: stat.st_mtime,
+                            'compressed': compressed,
+                        }
+                    )
             except OSError:
                 continue
 
@@ -256,8 +261,9 @@ class CompressedRotatingFileHandler(RotatingFileHandler):
 
             # Calculate the current total size
             total_size = sum(f[FILE_ATTRIBUTE_SIZE] for f in all_files)
-            logging.debug("Performing cleanup, total size: %.2f MB, files count: %d", total_size / 1024 / 1024,
-                          len(all_files))
+            logging.debug(
+                "Performing cleanup, total size: %.2f MB, files count: %d", total_size / 1024 / 1024, len(all_files)
+            )
 
             # If the total size does not exceed the limit, no cleaning will be performed.
             if total_size <= self.max_total_size and len(all_files) <= self.backup_count:
@@ -272,7 +278,7 @@ class CompressedRotatingFileHandler(RotatingFileHandler):
 
             if uncompressed_files:
                 uncompressed_files.sort(key=lambda x: x[FILE_ATTRIBUTE_CREATE_TIME], reverse=True)
-                keep_files.extend(uncompressed_files[:self.keep_uncompressed_count])
+                keep_files.extend(uncompressed_files[: self.keep_uncompressed_count])
 
             # Calculate the number of files that need to be cleaned up
             cleanup_candidates = []
@@ -283,8 +289,10 @@ class CompressedRotatingFileHandler(RotatingFileHandler):
                     continue
 
                 # If adding this file still exceeds the limit, then it should be placed in the cleanup queue.
-                if current_total + file_info[FILE_ATTRIBUTE_SIZE] > self.max_total_size or len(
-                        keep_files) >= self.backup_count:
+                if (
+                    current_total + file_info[FILE_ATTRIBUTE_SIZE] > self.max_total_size
+                    or len(keep_files) >= self.backup_count
+                ):
                     cleanup_candidates.append(file_info)
                 else:
                     current_total += file_info[FILE_ATTRIBUTE_SIZE]
