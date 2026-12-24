@@ -16,16 +16,18 @@ import httpx
 
 from motor.common.http.http_client import AsyncSafeHTTPSClient
 from motor.common.logger import get_logger
-from motor.node_manager.core.services.native_engine.virtual_inference.ai_cube import (
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.ai_cube import (
     get_ai_cube_usage,
     is_ai_cube_usage_watch_supported,
 )
 from motor.common.utils.net import format_address
-from motor.node_manager.core.services.native_engine.virtual_inference.requesters import (
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.requesters import (
     VllmCompletionsRequester,
     VllmMetricsRequester,
 )
-from motor.node_manager.core.services.native_engine.virtual_inference.spec import VirtualInferenceSpec
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.spec import (
+    VirtualInferenceSpec,
+)
 
 logger = get_logger(__name__)
 

@@ -286,12 +286,16 @@ class VLLMConfig:
         # Default: keep health probes and metrics scraping out of the api-server access
         # log. A user-set value in engine_config wins; accept vLLM's native dash style too.
         if "disable-access-log-for-endpoints" not in flattened and "disable_access_log_for_endpoints" not in flattened:
-            flattened["disable_access_log_for_endpoints"] = DEFAULT_ACCESS_LOG_EXCLUDED_ENDPOINTS
+            excluded_endpoints = DEFAULT_ACCESS_LOG_EXCLUDED_ENDPOINTS
+            health_check_config = deploy_config.health_check_config
+            if health_check_config.enable_virtual_inference and health_check_config.use_native_health_generate:
+                excluded_endpoints += ",/health_generate"
+            flattened["disable_access_log_for_endpoints"] = excluded_endpoints
             logger.info(
                 "Motor default: suppress vLLM uvicorn access logs for %s to avoid "
                 "health-probe / metrics-scraping log spam; override via engine_config "
                 "disable_access_log_for_endpoints",
-                DEFAULT_ACCESS_LOG_EXCLUDED_ENDPOINTS,
+                excluded_endpoints,
             )
 
         model_config = deploy_config.model_config

@@ -11,18 +11,31 @@
 from motor.node_manager.core.services.native_engine.backends.base import NativeEngineBackend
 from motor.node_manager.core.services.native_engine.backends.sglang.backend import SGLangBackend
 from motor.node_manager.core.services.native_engine.backends.vllm.backend import VllmBackend
+from motor.node_manager.core.services.native_engine.health_check.base import EngineHealthCheck
+from motor.node_manager.core.services.native_engine.health_check.sglang.health_check import SGLangHealthCheck
+from motor.node_manager.core.services.native_engine.health_check.vllm.health_check import VllmHealthCheck
 
 
-_BACKENDS: dict[str, NativeEngineBackend] = {
-    VllmBackend.engine_type: VllmBackend(),
-    SGLangBackend.engine_type: SGLangBackend(),
+_ENGINES: dict[str, tuple[type[NativeEngineBackend], type[EngineHealthCheck]]] = {
+    VllmBackend.engine_type: (VllmBackend, VllmHealthCheck),
+    SGLangBackend.engine_type: (SGLangBackend, SGLangHealthCheck),
 }
 
 
-def get_backend(engine_type: str | None) -> NativeEngineBackend:
-    """Return the stateless backend for the configured native engine type."""
-    normalized = str(engine_type or "").strip().lower()
-    backend = _BACKENDS.get(normalized)
-    if backend is None:
+def _get_engine(engine_type: str | None) -> tuple[type[NativeEngineBackend], type[EngineHealthCheck]]:
+    engine = _ENGINES.get(str(engine_type or "").strip().lower())
+    if engine is None:
         raise ValueError(f"Unsupported engine type: {engine_type}")
-    return backend
+    return engine
+
+
+def get_backend(engine_type: str | None) -> NativeEngineBackend:
+    """Create a backend for the configured native engine type."""
+    backend_cls, _ = _get_engine(engine_type)
+    return backend_cls()
+
+
+def get_health_check(engine_type: str | None) -> EngineHealthCheck:
+    """Create a health check for one process supervisor."""
+    _, health_check_cls = _get_engine(engine_type)
+    return health_check_cls()

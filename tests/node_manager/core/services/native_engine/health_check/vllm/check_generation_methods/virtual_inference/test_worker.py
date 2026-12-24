@@ -17,8 +17,15 @@ import pytest
 
 from motor.common.resources.dispatch import DispatchProfile
 from motor.common.resources.instance import PDRole
-from motor.node_manager.core.services.native_engine.virtual_inference.spec import VirtualInferenceSpec
-from motor.node_manager.core.services.native_engine.virtual_inference.worker import VirtualInferenceWorker
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference import (
+    worker as worker_module,
+)
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.spec import (
+    VirtualInferenceSpec,
+)
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.worker import (
+    VirtualInferenceWorker,
+)
 
 # pylint: disable=redefined-outer-name
 
@@ -131,8 +138,8 @@ async def test_send_virtual_request_error_raises(
 # ------------------------------------------------------------------
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.is_ai_cube_usage_watch_supported")
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.threading.Thread")
+@mock.patch(f"{worker_module.__name__}.is_ai_cube_usage_watch_supported")
+@mock.patch(f"{worker_module.__name__}.threading.Thread")
 def test_start_launches_loop_and_sampler_threads(mock_thread, mock_support, worker):
     mock_support.return_value = True
     mock_thread_instance = mock.MagicMock()
@@ -148,8 +155,8 @@ def test_start_launches_loop_and_sampler_threads(mock_thread, mock_support, work
     assert mock_thread_instance.start.call_count == 2
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.is_ai_cube_usage_watch_supported")
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.threading.Thread")
+@mock.patch(f"{worker_module.__name__}.is_ai_cube_usage_watch_supported")
+@mock.patch(f"{worker_module.__name__}.threading.Thread")
 def test_start_disabled_worker_skips_threads(mock_thread, mock_support):
     worker = VirtualInferenceWorker(_make_spec(enabled=False))
 
@@ -159,8 +166,8 @@ def test_start_disabled_worker_skips_threads(mock_thread, mock_support):
     mock_support.assert_not_called()
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.is_ai_cube_usage_watch_supported")
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.threading.Thread")
+@mock.patch(f"{worker_module.__name__}.is_ai_cube_usage_watch_supported")
+@mock.patch(f"{worker_module.__name__}.threading.Thread")
 def test_start_skips_threads_when_hdk_unsupported(mock_thread, mock_support, worker):
     mock_support.return_value = False
 
@@ -213,7 +220,7 @@ def test_stop_is_idempotent(worker):
     worker.stop()
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.is_ai_cube_usage_watch_supported")
+@mock.patch(f"{worker_module.__name__}.is_ai_cube_usage_watch_supported")
 def test_ai_cube_worker_stops_on_shutdown_event(mock_support, worker):
     """stop() must wake the AI Cube sampler that is blocked in condition.wait."""
     mock_support.return_value = True
@@ -259,7 +266,7 @@ async def test_warmup_and_periodic_timeouts_are_independent(options, expected):
     await worker._run_virtual_warmup()
 
     with mock.patch(
-        "motor.node_manager.core.services.native_engine.virtual_inference.worker.asyncio.sleep",
+        f"{worker_module.__name__}.asyncio.sleep",
         side_effect=asyncio.CancelledError,
     ):
         with _patched_health_check_loop(worker):
@@ -280,8 +287,8 @@ async def test_health_check_loop_stops_after_warmup_failure(worker):
     mock_trigger.assert_not_called()
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.threading.Thread")
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.asyncio.sleep")
+@mock.patch(f"{worker_module.__name__}.threading.Thread")
+@mock.patch(f"{worker_module.__name__}.asyncio.sleep")
 async def test_health_check_loop_internal_error_does_not_mark_abnormal(mock_sleep, mock_thread, worker):
     with mock.patch.object(worker, "_send_virtual_request_safe", new=mock.AsyncMock(return_value=True)):
         assert await worker._run_virtual_warmup() is True
@@ -300,8 +307,8 @@ async def test_health_check_loop_internal_error_does_not_mark_abnormal(mock_slee
     mock_sleep.assert_called_once()
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.threading.Thread")
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.asyncio.sleep")
+@mock.patch(f"{worker_module.__name__}.threading.Thread")
+@mock.patch(f"{worker_module.__name__}.asyncio.sleep")
 async def test_health_check_loop_exits_after_max_failure_count(mock_sleep, mock_thread, worker):
     worker = VirtualInferenceWorker(_make_spec(npu_usage_threshold=10, max_failure_count=1))
     with mock.patch.object(worker, "_send_virtual_request_safe", new=mock.AsyncMock(return_value=True)):
@@ -326,8 +333,8 @@ async def test_health_check_loop_exits_after_max_failure_count(mock_sleep, mock_
     assert len(request_calls) == 1
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.threading.Thread")
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.asyncio.sleep")
+@mock.patch(f"{worker_module.__name__}.threading.Thread")
+@mock.patch(f"{worker_module.__name__}.asyncio.sleep")
 @pytest.mark.parametrize("capacity_waiting", [1.0, None], ids=["capacity_blocked", "metrics_unavailable"])
 async def test_health_check_loop_skips_low_usage_failure_when_capacity_not_proven_zero(
     mock_sleep, mock_thread, capacity_waiting
@@ -358,8 +365,8 @@ async def test_health_check_loop_skips_low_usage_failure_when_capacity_not_prove
     assert not worker.is_abnormal()
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.threading.Thread")
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.asyncio.sleep")
+@mock.patch(f"{worker_module.__name__}.threading.Thread")
+@mock.patch(f"{worker_module.__name__}.asyncio.sleep")
 async def test_health_check_loop_resets_failure_count_on_success(mock_sleep, mock_thread, worker):
     with mock.patch.object(worker, "_send_virtual_request_safe", new=mock.AsyncMock(return_value=True)):
         assert await worker._run_virtual_warmup() is True
@@ -384,8 +391,8 @@ async def test_health_check_loop_resets_failure_count_on_success(mock_sleep, moc
     assert not worker.is_abnormal()
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.threading.Thread")
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.asyncio.sleep")
+@mock.patch(f"{worker_module.__name__}.threading.Thread")
+@mock.patch(f"{worker_module.__name__}.asyncio.sleep")
 async def test_health_check_loop_skips_failure_count_when_ai_cube_unavailable(mock_sleep, mock_thread, worker):
     worker = VirtualInferenceWorker(_make_spec(max_failure_count=1))
     with mock.patch.object(worker, "_send_virtual_request_safe", new=mock.AsyncMock(return_value=True)):
@@ -404,8 +411,8 @@ async def test_health_check_loop_skips_failure_count_when_ai_cube_unavailable(mo
     assert worker.failure_count == 0
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.threading.Thread")
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.asyncio.sleep")
+@mock.patch(f"{worker_module.__name__}.threading.Thread")
+@mock.patch(f"{worker_module.__name__}.asyncio.sleep")
 @pytest.mark.parametrize(
     "spec_kwargs, initial_sleep, ai_cube_usage, expected_sleep",
     [
@@ -437,8 +444,8 @@ async def test_health_check_loop_ai_cube_adjusts_sleep(
     assert worker.sim_sleep == expected_sleep
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.threading.Thread")
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.asyncio.sleep")
+@mock.patch(f"{worker_module.__name__}.threading.Thread")
+@mock.patch(f"{worker_module.__name__}.asyncio.sleep")
 async def test_health_check_loop_exits_on_stop_event(mock_sleep, mock_thread, worker):
     with mock.patch.object(worker, "_send_virtual_request_safe", new=mock.AsyncMock(return_value=True)):
         assert await worker._run_virtual_warmup() is True
@@ -463,7 +470,7 @@ async def test_health_check_loop_exits_on_stop_event(mock_sleep, mock_thread, wo
 # ------------------------------------------------------------------
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.get_ai_cube_usage")
+@mock.patch(f"{worker_module.__name__}.get_ai_cube_usage")
 def test_sample_ai_cube_usage_stops_after_first_error(mock_get_ai_cube, worker):
     mock_get_ai_cube.side_effect = RuntimeError("AI Cube usage not found in npu-smi watch output (timeout)")
 
@@ -474,8 +481,8 @@ def test_sample_ai_cube_usage_stops_after_first_error(mock_get_ai_cube, worker):
     mock_get_ai_cube.assert_called_once()
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.time.sleep")
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.get_ai_cube_usage")
+@mock.patch(f"{worker_module.__name__}.time.sleep")
+@mock.patch(f"{worker_module.__name__}.get_ai_cube_usage")
 def test_sample_ai_cube_usage_reports_zero_when_idle(mock_get_ai_cube, _mock_sleep, worker):
     mock_get_ai_cube.return_value = 0
 
@@ -486,7 +493,7 @@ def test_sample_ai_cube_usage_reports_zero_when_idle(mock_get_ai_cube, _mock_sle
     assert mock_get_ai_cube.call_count >= 1
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.get_ai_cube_usage")
+@mock.patch(f"{worker_module.__name__}.get_ai_cube_usage")
 def test_read_ai_cube_sample_ignores_stale_generation(mock_get_ai_cube, worker):
     with worker._shared_data_lock:
         worker._max_ai_cube_usage = 42
@@ -499,7 +506,7 @@ def test_read_ai_cube_sample_ignores_stale_generation(mock_get_ai_cube, worker):
     assert available is False
 
 
-@mock.patch("motor.node_manager.core.services.native_engine.virtual_inference.worker.get_ai_cube_usage")
+@mock.patch(f"{worker_module.__name__}.get_ai_cube_usage")
 def test_read_ai_cube_sample_available_with_partial_sample(mock_get_ai_cube, worker):
     with worker._shared_data_lock:
         worker._max_ai_cube_usage = 15
@@ -551,7 +558,7 @@ def _patched_health_check_loop(worker, sample_finished=True):
         return func(*args, **kwargs)
 
     return mock.patch(
-        "motor.node_manager.core.services.native_engine.virtual_inference.worker.asyncio.to_thread",
+        f"{worker_module.__name__}.asyncio.to_thread",
         fake_to_thread,
     )
 

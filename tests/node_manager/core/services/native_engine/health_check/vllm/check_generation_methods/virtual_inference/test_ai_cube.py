@@ -15,7 +15,10 @@ import subprocess
 
 import pytest
 
-from motor.node_manager.core.services.native_engine.virtual_inference.ai_cube import (
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference import (
+    ai_cube,
+)
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.ai_cube import (
     _parse_usage_from_line,
     _read_first_ai_cube_usage_from_watch,
     get_ai_cube_usage,
@@ -51,7 +54,7 @@ def test_get_ai_cube_usage_watch_success(output, expected):
     mock_ctx.__exit__.return_value = False
 
     with mock.patch(
-        "motor.node_manager.core.services.native_engine.virtual_inference.ai_cube.subprocess.Popen",
+        f"{ai_cube.__name__}.subprocess.Popen",
         return_value=mock_ctx,
     ) as mock_popen:
         with (
@@ -89,7 +92,8 @@ def test_read_first_ai_cube_usage_does_not_lose_buffered_data_row():
 
     try:
         with mock.patch(
-            "motor.node_manager.core.services.native_engine.virtual_inference.ai_cube._WATCH_READ_TIMEOUT_SEC", 0.05
+            f"{ai_cube.__name__}._WATCH_READ_TIMEOUT_SEC",
+            0.05,
         ):
             assert _read_first_ai_cube_usage_from_watch(proc) == 37
     finally:
@@ -108,7 +112,7 @@ def test_is_ai_cube_usage_watch_supported_rejects_when_help_missing_u_metric(cap
     mock_result.stderr = ""
 
     with mock.patch(
-        "motor.node_manager.core.services.native_engine.virtual_inference.ai_cube.subprocess.run",
+        f"{ai_cube.__name__}.subprocess.run",
         return_value=mock_result,
     ):
         assert is_ai_cube_usage_watch_supported() is False
@@ -122,7 +126,7 @@ def test_is_ai_cube_usage_watch_supported_accepts_when_help_lists_u_metric(caplo
     mock_result.stderr = ""
 
     with mock.patch(
-        "motor.node_manager.core.services.native_engine.virtual_inference.ai_cube.subprocess.run",
+        f"{ai_cube.__name__}.subprocess.run",
         return_value=mock_result,
     ):
         assert is_ai_cube_usage_watch_supported() is True
@@ -131,7 +135,7 @@ def test_is_ai_cube_usage_watch_supported_accepts_when_help_lists_u_metric(caplo
 
 def test_is_ai_cube_usage_watch_supported_rejects_on_command_failure(caplog):
     with mock.patch(
-        "motor.node_manager.core.services.native_engine.virtual_inference.ai_cube.subprocess.run",
+        f"{ai_cube.__name__}.subprocess.run",
         side_effect=OSError("npu-smi not found"),
     ):
         assert is_ai_cube_usage_watch_supported() is False
@@ -140,7 +144,7 @@ def test_is_ai_cube_usage_watch_supported_rejects_on_command_failure(caplog):
 
 def test_get_ai_cube_usage_npu_smi_failure():
     with mock.patch(
-        "motor.node_manager.core.services.native_engine.virtual_inference.ai_cube.subprocess.Popen",
+        f"{ai_cube.__name__}.subprocess.Popen",
         side_effect=OSError("npu-smi not found"),
     ):
         with pytest.raises(RuntimeError) as cm:

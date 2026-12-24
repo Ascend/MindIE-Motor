@@ -76,7 +76,7 @@ class BaseNativeEngineBackend:
                 env=context.environment,
             ),
             probe=ProbeSpec(
-                path="/snapshot/health" if endpoint_config.snapshot_metadata is not None else "/health",
+                snapshot=context.snapshot_metadata is not None,
                 timeout_seconds=float(health_config.health_collector_timeout),
                 startup_timeout_seconds=float(health_config.startup_timeout),
                 max_attempts=health_config.health_collector_timeout_retry_attempts,

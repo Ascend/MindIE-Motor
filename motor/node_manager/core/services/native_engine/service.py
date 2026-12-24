@@ -12,7 +12,6 @@ import os
 import threading
 import time
 
-from motor.common.resources.dispatch import classify_vllm_dispatch_profile
 from motor.common.resources.endpoint import Endpoint
 from motor.common.resources.instance import PDRole
 from motor.common.logger import get_logger
@@ -29,7 +28,7 @@ from motor.node_manager.core.services.native_engine.ascend_device_ids import (
     select_a5_docker_physical_device_ids,
 )
 from motor.node_manager.core.services.native_engine.backends.base import SERVICE_ENGINE_LOG_PATH_ENV
-from motor.node_manager.core.services.native_engine.factory import get_backend
+from motor.node_manager.core.services.native_engine.factory import get_backend, get_health_check
 from motor.node_manager.core.services.native_engine.models import LaunchContext, LaunchSpec, RuntimeState
 from motor.node_manager.core.services.native_engine.startup_acceleration import (
     VLLM_CACHE_ROOT_ENV,
@@ -39,14 +38,6 @@ from motor.node_manager.core.services.native_engine.startup_acceleration import 
     inspect_startup_plan_profiles,
 )
 from motor.node_manager.core.services.native_engine.supervisor import ProcessSupervisor
-from motor.node_manager.core.services.native_engine.virtual_inference import (
-    ASCEND_GLOBAL_LOG_LEVEL_ENV,
-    ASCEND_GLOBAL_LOG_LEVEL_ERROR,
-    VirtualInferenceSpec,
-    VirtualInferenceWorker,
-    is_error_ascend_global_log_level,
-    should_enable_vllm_virtual_inference,
-)
 from motor.node_manager.core.services.registry import SERVICE_ENGINE, register_service
 
 logger = get_logger(__name__)
@@ -121,16 +112,10 @@ class NativeEngineService:
         self.enable_dp_scale_up = enable_dp_scale_up
         self.kv_cache_store_config = kv_cache_store_config
         self.backend = get_backend(self.engine_type)
-        self.supervisor = ProcessSupervisor()
+        self.supervisor = ProcessSupervisor(get_health_check(self.engine_type))
         # Serializes pull/stop so a completed stop() cannot be followed by a late monitor install.
         self._pull_lock = threading.RLock()
-        # Monitor slot only; worker.start()/stop() run outside this lock (may block).
-        self._monitor_lock = threading.Lock()
-        self._virtual_monitor: VirtualInferenceWorker | None = None
-        self._virtual_specs: dict[int, VirtualInferenceSpec] = {}
-
-        # Number of engine relaunches performed in this container's lifetime;
-        # used to label the log separators between successive engine launches.
+        # Zero identifies the initial launch for generation checks.
         self._restart_count = 0
 
     def reconfigure(
@@ -165,7 +150,7 @@ class NativeEngineService:
                 config.kv_cache_store_config if config.fault_tolerance_config.enable_kv_migration else None
             )
             self.backend = get_backend(self.engine_type)
-            self._virtual_specs = {}
+            self.supervisor.health_check = get_health_check(self.engine_type)
 
     def pull(
         self,
@@ -204,8 +189,7 @@ class NativeEngineService:
         node_rank: int,
     ) -> list[int]:
         started_endpoint_ids: list[int] = []
-        desired_spec: VirtualInferenceSpec | None = None
-        virtual_specs: dict[int, VirtualInferenceSpec] = {}
+        launches: list[tuple[LaunchContext, LaunchSpec]] = []
         try:
             base_env = os.environ.copy()
             engine_config_overrides = {}
@@ -318,6 +302,7 @@ class NativeEngineService:
                     headless=endpoint.headless,
                     snapshot_metadata=self.snapshot_metadata,
                     engine_config_overrides=engine_config_overrides,
+                    is_relaunch=self._restart_count > 0,
                 )
                 launch_spec = self.backend.prepare(context)
                 cmd = list(launch_spec.command.argv)
@@ -326,58 +311,40 @@ class NativeEngineService:
                 if started:
                     started_endpoint_ids.append(endpoint.id)
 
-                # Spec build is optional; failure disables virtual inference but keeps the engine.
-                try:
-                    spec = self._build_virtual_spec(endpoint, context, launch_spec, active_dp_master_rank=endpoint.id)
-                except Exception:  # pylint: disable=broad-except
-                    logger.exception(
-                        "Failed to build virtual inference spec for endpoint %s; "
-                        "virtual inference disabled but engine remains started",
-                        endpoint.id,
-                    )
-                    spec = None
-                if spec is not None:
-                    virtual_specs[endpoint.id] = spec
-                    if endpoint.id == 0:
-                        desired_spec = spec
+                launches.append((context, launch_spec))
 
         except Exception as e:
             self.rollback_pull(started_endpoint_ids)
             raise RuntimeError("Failed to pull engine: %s" % e) from e
 
-        self._virtual_specs = virtual_specs
-        self._reconcile_virtual_monitor(desired_spec)
+        self.supervisor.health_check.configure(launches)
         return started_endpoint_ids
 
     def rollback_pull(self, started_endpoint_ids: list[int]) -> None:
         """Stop only the endpoints created by this start attempt."""
         with self._pull_lock:
-            rolled_back_endpoint_ids: list[int] = []
             for endpoint_id in reversed(started_endpoint_ids):
                 try:
                     self.supervisor.stop(endpoint_id)
-                    rolled_back_endpoint_ids.append(endpoint_id)
                 except Exception:  # pylint: disable=broad-except
                     logger.exception("Failed to stop engine endpoint %s during pull rollback", endpoint_id)
-            # Keep the monitor when the target engine may still be alive (different launch spec, non-DP0 rollback).
-            self._clear_virtual_monitor_if_target_stopped(rolled_back_endpoint_ids)
-            for endpoint_id in rolled_back_endpoint_ids:
-                self._virtual_specs.pop(endpoint_id, None)
 
-    def promote_virtual_inference_target(self, dp_master_rank: int) -> None:
-        """Move virtual inference to the committed DP master, if it is local."""
+    def set_scale_down_lease(self, lease_sec: float) -> None:
+        """Apply or renew the scale-down lease. Zero releases it."""
+        self.supervisor.health_check.pause_generation_checks(lease_sec)
+
+    def commit_scale_down(self, retired_endpoint_ids: list[int], dp_master_rank: int | None) -> None:
+        """Apply committed rank changes even if retired API processes are still alive."""
         with self._pull_lock:
-            desired_spec = self._virtual_specs.get(dp_master_rank)
-            self._reconcile_virtual_monitor(desired_spec)
-            if desired_spec is None:
-                logger.info("DP master rank %d is not a local virtual inference target", dp_master_rank)
-                return
-            logger.info("Virtual inference target promoted to DP master rank %d", dp_master_rank)
+            health_check = self.supervisor.health_check
+            for endpoint_id in retired_endpoint_ids:
+                health_check.on_endpoint_removed(endpoint_id)
+            if dp_master_rank is not None:
+                health_check.promote(dp_master_rank)
 
     def stop(self) -> list[int]:
         """Stop virtual inference monitor, then all native process groups (serialized with pull via _pull_lock)."""
         with self._pull_lock:
-            self._clear_virtual_monitor()
             return self.supervisor.stop_all()
 
     def kill_workers(self, endpoint_ids: list[int] | None = None) -> dict[str, list[int]]:
@@ -387,25 +354,16 @@ class NativeEngineService:
     def pid_list(self) -> list[int]:
         return self.supervisor.pid_list()
 
-    def rebind_endpoints_after_restore(self, endpoints: list[Endpoint]) -> dict[int, int]:
-        """Remap supervisor runtime keys to start_cmd endpoint ids after host snapshot restore."""
-        return self.supervisor.rebind_endpoint_ids([endpoint.id for endpoint in endpoints])
+    def rebind_endpoints_after_restore(self, endpoints: list[Endpoint], instance_id: int) -> dict[int, int]:
+        """Use the same local process mapping for runtime and generation checks."""
+        targets = {ep.id: (ep.ip, int(ep.business_port)) for ep in endpoints if not ep.headless}
+        with self._pull_lock:
+            mapping = self.supervisor.rebind_endpoint_ids([ep.id for ep in endpoints])
+            self.supervisor.health_check.rebind_endpoints(mapping, targets, instance_id)
+            return mapping
 
     def runtime_state(self, endpoint: Endpoint, instance_id: int) -> RuntimeState:
-        state = self.supervisor.state(endpoint.id, endpoint.ip, int(endpoint.business_port))
-        with self._monitor_lock:
-            worker = self._virtual_monitor
-            if worker is None or not self._endpoint_matches_monitor(worker, endpoint, instance_id):
-                return state
-        if state != RuntimeState.READY:
-            return state
-        worker.start()  # Outside monitor lock; may block on subprocess check or thread spawn.
-        with self._monitor_lock:
-            if self._virtual_monitor is not worker:
-                return state  # Monitor replaced/cleared during start(); ignore stale abnormal state.
-            if worker.is_abnormal():
-                return RuntimeState.UNHEALTHY  # Degrades state only; never kills or restarts the engine.
-            return state
+        return self.supervisor.runtime_state(endpoint.id, endpoint.ip, int(endpoint.business_port), instance_id)
 
     def metrics_target(self, endpoint: Endpoint) -> str | None:
         """Return the native metrics URL for a routable local endpoint."""
@@ -437,6 +395,7 @@ class NativeEngineService:
         """
         logger.info("Restarting native engines for instance %d (stop -> pull)", instance_id)
         self.stop()
+        self._restart_count += 1
         self._log_restart_separator(instance_id)
         self.pull(pd_role_info, endpoints_info, instance_id, master_dp_ip, d2d_peer_ips, node_rank)
 
@@ -448,7 +407,6 @@ class NativeEngineService:
         between the old engines' stop and the new engines' pull) makes each
         relaunch clearly delimited and greppable: ``[ENGINE RELAUNCH #N]``.
         """
-        self._restart_count += 1
         banner = (
             "\n"
             f"{'=' * 24} [ENGINE RELAUNCH #{self._restart_count}] "
@@ -502,156 +460,6 @@ class NativeEngineService:
             return []
         logger.warning("Engine PIDs %s died", [pid for pid, _ in dead])
         return dead
-
-    def _build_virtual_spec(
-        self,
-        endpoint: Endpoint,
-        context: LaunchContext,
-        launch_spec: LaunchSpec,
-        active_dp_master_rank: int = 0,
-    ) -> VirtualInferenceSpec | None:
-        """Build a vLLM virtual inference spec, including standby candidates used after DP scale-down."""
-        if self.engine_type != "vllm":
-            return None
-        deploy_config = launch_spec.deploy_config
-        if deploy_config is None:
-            return None
-        health_config = deploy_config.health_check_config
-
-        if not should_enable_vllm_virtual_inference(
-            enable_virtual_inference=health_config.enable_virtual_inference,
-            dp_rank=context.dp_rank,
-            headless=context.headless,
-            npu_usage_threshold=health_config.npu_usage_threshold,
-            active_dp_master_rank=active_dp_master_rank,
-        ):
-            return None
-
-        # Gate on final engine launch env (launch_spec.command.env), not NodeManager os.environ.
-        raw_log_level = launch_spec.command.env.get(ASCEND_GLOBAL_LOG_LEVEL_ENV)
-        if not is_error_ascend_global_log_level(raw_log_level):
-            logger.warning(
-                "Virtual inference requires ASCEND_GLOBAL_LOG_LEVEL=%s (ERROR); "
-                "got %r from final engine launch env. "
-                "Not creating vLLM virtual inference monitor.",
-                ASCEND_GLOBAL_LOG_LEVEL_ERROR,
-                raw_log_level,
-            )
-            return None
-
-        profile = classify_vllm_dispatch_profile(
-            deploy_config.engine_config,
-            explicit_profile=deploy_config.dispatch_profile,
-        )
-        return VirtualInferenceSpec(
-            instance_id=context.instance_id,
-            endpoint_id=endpoint.id,
-            host=endpoint.ip,
-            port=int(endpoint.business_port),
-            role=context.role,
-            engine_type=self.engine_type,
-            model_name=deploy_config.model_config.model_name,
-            dispatch_profile=profile,
-            tls_config=deploy_config.infer_tls_config,
-            enabled=True,
-            npu_usage_threshold=health_config.npu_usage_threshold,
-            max_failure_count=health_config.max_failure_count,
-            warmup_timeout_seconds=health_config.virtual_inference_warmup_timeout,
-            request_timeout_seconds=float(health_config.virtual_inference_timeout),
-        )
-
-    def _reconcile_virtual_monitor(self, desired_spec: VirtualInferenceSpec | None) -> None:
-        """Reconcile the single monitor to desired_spec (full spec equality; CAS install after unlocked build)."""
-        if desired_spec is None:
-            self._stop_detached(self._detach_virtual_monitor())
-            return
-
-        with self._monitor_lock:
-            expected_current = self._virtual_monitor
-            if expected_current is not None and expected_current.spec == desired_spec:
-                return
-
-        # Worker build failure must not roll back the engine; detach only if still expected.
-        try:
-            worker = VirtualInferenceWorker(desired_spec)
-        except Exception:  # pylint: disable=broad-except
-            logger.exception(
-                "Failed to build virtual inference worker for endpoint %s; "
-                "virtual inference disabled but engine remains started",
-                desired_spec.endpoint_id,
-            )
-            self._stop_detached(self._detach_virtual_monitor_if_current(expected_current))
-            return
-
-        if self._install_virtual_monitor_if_current(expected_current, worker):
-            if expected_current is not None:
-                self._stop_worker(expected_current)
-        else:
-            self._stop_worker(worker)  # CAS failed: discard candidate, never overwrite newer monitor.
-
-    def _detach_virtual_monitor(self) -> VirtualInferenceWorker | None:
-        """Atomically clear and return the currently installed monitor worker."""
-        with self._monitor_lock:
-            worker = self._virtual_monitor
-            self._virtual_monitor = None
-        return worker
-
-    def _detach_virtual_monitor_if_current(
-        self, expected: VirtualInferenceWorker | None
-    ) -> VirtualInferenceWorker | None:
-        """Clear the monitor only if it is still ``expected``; return it or None."""
-        with self._monitor_lock:
-            if self._virtual_monitor is not expected:
-                return None
-            self._virtual_monitor = None
-            return expected
-
-    def _install_virtual_monitor_if_current(
-        self, expected: VirtualInferenceWorker | None, new_worker: VirtualInferenceWorker
-    ) -> bool:
-        """Install ``new_worker`` only if the current monitor is still ``expected``."""
-        with self._monitor_lock:
-            if self._virtual_monitor is not expected:
-                return False
-            self._virtual_monitor = new_worker
-            return True
-
-    def _clear_virtual_monitor(self) -> None:
-        """Clear the monitor and stop the detached worker outside the lock."""
-        self._stop_detached(self._detach_virtual_monitor())
-
-    def _clear_virtual_monitor_if_target_stopped(self, rolled_back_endpoint_ids: list[int]) -> None:
-        """Clear the monitor only when this pull stopped its target endpoint (process killed)."""
-        with self._monitor_lock:
-            worker = self._virtual_monitor
-            if worker is None or worker.spec.identity.endpoint_id not in rolled_back_endpoint_ids:
-                return
-            self._virtual_monitor = None
-        self._stop_worker(worker)
-
-    def _stop_detached(self, worker: VirtualInferenceWorker | None) -> None:
-        if worker is not None:
-            self._stop_worker(worker)
-
-    def _stop_worker(self, worker: VirtualInferenceWorker) -> None:
-        try:
-            worker.stop()
-        except Exception:  # pylint: disable=broad-except
-            logger.exception(
-                "Failed to stop virtual inference worker for endpoint %s",
-                worker.spec.endpoint_id,
-            )
-
-    @staticmethod
-    def _endpoint_matches_monitor(worker: VirtualInferenceWorker, endpoint: Endpoint, instance_id: int) -> bool:
-        """Return whether a runtime probe refers to the current monitor target."""
-        identity = worker.spec.identity
-        return (
-            identity.instance_id == instance_id
-            and identity.endpoint_id == endpoint.id
-            and identity.host == endpoint.ip
-            and identity.port == int(endpoint.business_port)
-        )
 
     def _endpoint_visible_device_ids(self, env: dict, index: int, device_size: int, docker_role_ids: list[str]) -> str:
         """Cards for one engine process.

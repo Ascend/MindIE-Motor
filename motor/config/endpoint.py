@@ -150,9 +150,14 @@ class HealthCheckConfig:
     # Motor virtual inference (vLLM DP0 only); SGLang uses native generative GET /health instead.
     enable_virtual_inference: bool = False
     max_failure_count: int = 6
-    # Per-request timeout for vLLM POST /v1/completions virtual inference probes.
+    # All native vLLM probes and periodic Motor virtual requests use this timeout.
     virtual_inference_timeout: float = 5.0
+    # Only the first Motor virtual request uses a separate warmup timeout.
     virtual_inference_warmup_timeout: float = 300.0
+    # Opt in only on vLLM deployments that support GET /health_generate.
+    use_native_health_generate: bool = False
+    # Ignore native probe timeouts for this many seconds from the first timeout per rank.
+    health_generate_grace_seconds: float = 120.0
 
     @staticmethod
     def _as_positive_int(name: str, value: Any) -> int:
@@ -174,6 +179,11 @@ class HealthCheckConfig:
         return value
 
     def __post_init__(self):
+        if not isinstance(self.use_native_health_generate, bool):
+            raise ValueError("use_native_health_generate must be a boolean")
+        grace = self.health_generate_grace_seconds
+        if isinstance(grace, bool) or not isinstance(grace, (int, float)) or not 0 <= grace < float("inf"):
+            raise ValueError("health_generate_grace_seconds must be a finite non-negative number")
         self.health_collector_timeout = self._as_positive_int("health_collector_timeout", self.health_collector_timeout)
         self.health_collector_timeout_retry_attempts = self._as_positive_int(
             "health_collector_timeout_retry_attempts", self.health_collector_timeout_retry_attempts

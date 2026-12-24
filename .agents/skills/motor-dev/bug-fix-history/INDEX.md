@@ -51,6 +51,7 @@
 
 | 日期 | 模块 | 案例 | 文件 | 关键词 |
 |------|------|------|------|--------|
+| 2026-12-17 | node_manager | 原生探测线程启动异常中断健康检查 | [native-probe-init.md](node_manager/native-probe-init.md) | health_generate, initialization, DP rank |
 | 2026-12-15 | kv_conductor | PD 共享 L2 池场景 Decode 节点事件被 no_target_worker 丢弃且重启后中心池不补注 | [decode-node-pool-events-dropped.md](kv_conductor/decode-node-pool-events-dropped.md) | ROLE_D, hbm_ip_index, no_target_worker, memcache-pool, re_register_interval_sec |
 | 2026-12-15 | kv_conductor | ZMQ 订阅 DONTWAIT 空转、Tokio 512 死锁、LINGER 泄漏与写锁护航 | [zmq-subscriber-scaling-and-linger.md](kv_conductor/zmq-subscriber-scaling-and-linger.md) | DONTWAIT, spawn_blocking, zmq::Context, ZMQ_LINGER, replay_semaphore |
 | 2026-12-15 | kv_conductor | evict_pending_blocks 导致 HBM 淘汰误杀在途 offload 及多 DP 幽灵 CPU 块 | [evict-pending-blocks-ghost.md](kv_conductor/evict-pending-blocks-ghost.md) | evict_pending_blocks, offload_pool_state, ghost block, HBM eviction, multi-DP |

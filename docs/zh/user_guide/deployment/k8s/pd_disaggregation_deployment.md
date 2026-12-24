@@ -330,7 +330,7 @@ NodeManager负责原生引擎的就绪探测、进程监管和虚推健康探测
 
 - **就绪探测**：轮询原生引擎业务端口的`/health`，在startup_timeout窗口内保持STARTING，成功后才允许调度。
 - **进程存活**：监管原生引擎进程组，主进程或工作进程异常退出时触发实例恢复。
-- **vLLM虚推**：对DP0实例发送轻量级推理请求，并结合AI Cube利用率识别静默故障；达到失败阈值后降级状态，但不直接终止进程。
+- **vLLM虚推**：在当前 DP Master 上默认使用轻量推理请求和 AI Cube 采样，开启 `use_native_health_generate` 后由每个非 headless DP Rank 独立探测引擎原生 `GET /health_generate`；达到失败阈值后降级状态，但不直接终止进程。
 - **SGLang健康探测**：使用SGLang原生生成式`GET /health`，不创建Motor虚推monitor。
 - **软件故障**：引擎提供`/fault_tolerance/status`时，可由EngineFtManager补充软件故障上报。
 
@@ -354,7 +354,7 @@ NodeManager负责原生引擎的就绪探测、进程监管和虚推健康探测
 
 **日志级别限制**
 
-vLLM虚推仅允许在最终引擎环境ASCEND_GLOBAL_LOG_LEVEL=3（未配置时默认为ERROR）时开启。该特性详细文档请参考[虚拟推理健康探测](../../features/fault_tolerance/sim_inference.md)。
+vLLM 兼容模式虚推仅允许在最终引擎环境ASCEND_GLOBAL_LOG_LEVEL=3（未配置时默认为ERROR）时开启。该特性详细文档请参考[虚拟推理健康探测](../../features/fault_tolerance/sim_inference.md)。
 
 ### KV Cache亲和性调度
 

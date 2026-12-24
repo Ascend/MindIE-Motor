@@ -60,7 +60,7 @@ Controller 调用 `POST /node-manager/start` 后，处理流程为：
 5. `Daemon.pull_engine()` 为每个 endpoint 拉起一个原生引擎进程组（`vllm serve` / SGLang），并启动 `Daemon` 持有的 `EngineFtManager`（仅在故障容忍功能开启时生效）。
 6. 更新 `HeartbeatManager` 中的 endpoint，并启动状态轮询和心跳线程。
 
-从宿主机侧快照恢复时，第 5 步不会再次拉起引擎，而是更新恢复元数据、endpoint 和恢复状态。
+从宿主机侧快照恢复时，第 5 步不会再次拉起引擎。Node Manager 在恢复心跳前，按本地进程对应关系更新探测目标的实例 ID、端点 ID、IP 和业务端口，并按更新后的配置重建原生探测监控器。
 
 ### 停止与重调度
 
@@ -140,11 +140,19 @@ Node Manager API 默认监听 `api_config.pod_ip:api_config.node_manager_port`�
 - 更新 endpoint 时使用 generation 标记，避免旧探测结果覆盖 Controller 新下发的数据。
 - 手动设置的 `PAUSED` 状态不会被轮询结果覆盖。
 
-#### 虚拟推理
+#### 引擎健康检查
 
-启用虚推时（见 [虚推健康探测](../../user_guide/features/fault_tolerance/sim_inference.md)），`NativeEngineService` 每个实例维护**单个**虚推 monitor，**仅对 vLLM** 初始绑定 DP0，并在 DP 缩容提交后迁移到新的 DP Master（`TargetIdentity` 不可变，含 instance/endpoint/host/port/engine_type；`VirtualInferenceSpec` 含 role/model/TLS/阈值/超时）。Node Manager 在 pull 时保留本地 endpoint 的候选 spec；收到携带新 master rank 的 finalize 后，master 所在节点安装新 monitor，其他节点清理旧 monitor。SGLang 不创建 Motor 虚推 monitor/worker：由自身在 `GET /health` 中执行生成式健康检查（拉起时强制 `SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=true`），NodeManager/`ProcessSupervisor` 仅做现有 `/health` 心跳。`runtime_state(endpoint, instance_id)` 在 target 身份匹配且首次观察到原生 `/health` `READY` 后幂等启动 `VirtualInferenceWorker`（`motor/node_manager/core/services/native_engine/virtual_inference/`，由 Node Manager 直接执行，不依赖 Engine Server）：
+`native_engine/health_check/base.py` 的抽象基类 `EngineHealthCheck` 同时定义心跳健康与[虚推健康](../../user_guide/features/fault_tolerance/sim_inference.md)。各引擎的健康检查类实现 `heartbeat_path()`、`check_heartbeat()` 和 `check_generation()`。`NativeEngineService` 通过 `get_backend()` 和 `get_health_check()` 分别获取启动后端和健康检查对象，将后者注入 `ProcessSupervisor`。健康检查类根据 `ProbeSpec.snapshot` 选择心跳路径。`ProcessSupervisor` 负责心跳超时重试、启动宽限期及运行态合并，主动停止时通知健康检查对象释放资源。进程意外退出时，PID 上报不等待虚推线程退出。原生探测会收到取消通知，旧版虚推沿用原有生命周期，在回滚、停机、目标切换或重新配置时清理。
 
-- 虚推模块负责 vLLM 虚推请求（`POST /v1/completions`）、AI Cube 利用率采样与连续失败计数；`ProcessSupervisor` 仍只负责进程与 `/health`。
+- `health_check/vllm/health_check.py` 中的 `VllmHealthCheck` 使用 `GET /health` 检查心跳，快照场景使用 `GET /snapshot/health`。`enable_virtual_inference=false` 时不创建独立虚推监控。
+- 开启虚推后，默认使用 `health_check/vllm/check_generation_methods/virtual_inference/worker.py` 中的 `VirtualInferenceWorker`，结合 `POST /v1/completions`、AI Cube 采样和容量排队指标判断异常。
+- 同时开启 `use_native_health_generate` 时，使用 `health_check/vllm/check_generation_methods/health_generate.py` 中独立的 `NativeGenerationMonitor` 调用 `GET /health_generate`。每次启动引擎时都重新初始化原生监控器。若探测配置、监控器、线程或 HTTP 客户端初始化失败，NodeManager 记录 WARNING，本次启动期间该端点只执行基础心跳，不切换到旧版虚推。下次启动时仍尝试初始化。
+- `health_check/sglang/health_check.py` 中的 `SGLangHealthCheck` 忽略上述两个开关。`SGLangBackend` 启动时强制设置 `SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=true`。每轮通过一次 `GET /health` 完成心跳和生成式检查，无需独立监控。
+
+`NativeEngineService` 在 pull 成功后调用 `health_check.configure()`。`VllmHealthCheck` 按本地 DP Rank 保存候选配置，原生模式为每个非 headless 端点独立维护监控。只有兼容模式维护单个监控，初始绑定 DP0，随后跟随 DP Master 迁移。目标首次就绪后，`ProcessSupervisor.runtime_state()` 调用 `check_generation()`，由 `VllmHealthCheck` 启动监控并读取异常状态。
+
+DP 缩容时，`Daemon` 通过 `NativeEngineService.set_scale_down_lease(lease_sec)` 设置或续订租约，提交或回滚后传入 0 解除租约。租约期间仅暂停 vLLM 原生生成式探测。提交时，`commit_scale_down(retired_endpoint_ids, dp_master_rank)` 持有 `_pull_lock`，先处理本地 Rank 退役，再处理 DP Master 变更。即使本地没有 Rank 退役，也会处理切主。
+
 - `runtime_state()` 合并二者：虚推标记 abnormal 时，`READY` 降级为 `UNHEALTHY`，心跳照常上报 `ABNORMAL`，连续异常达到阈值后向 Controller 上报故障。
 - 虚推**只改变状态，不终止进程、不重启引擎**；`stop()` 与无有效 target 的 pull 会可靠清理 monitor 及其虚推线程、HTTP client。启动回滚仅在**本轮真正停止 monitor 目标进程**时清理该 monitor；若目标引擎仍存活（如 start 报 "different launch spec" 或仅非 DP0 endpoint 被回滚）则保留原 monitor 继续服务（`stop()` 与 `pull()` 通过 `_pull_lock` 串行）。
 
@@ -260,7 +268,7 @@ services/
     startup_acceleration.py ← vLLM启动加速环境变量、引擎覆盖项和StartPlan DFX预检查
     models.py         ← LaunchContext、LaunchSpec、ProbeSpec 和 RuntimeState
     supervisor.py     ← 公共进程组、健康探测和状态管理
-    factory.py        ← 按 engine_type 选择 Backend
+    factory.py        ← 按 engine_type 创建 Backend 和 HealthCheck 实例
     config_factory.py ← 延迟加载引擎配置转换器
     backends/
       base.py         ← NativeEngineBackend 和 IConfig 接口
@@ -313,7 +321,7 @@ vLLM 和 SGLang 是 `NativeEngineService` 的引擎 Backend，不是独立的 Da
 
 1. 在 `native_engine/backends/<engine>/` 中实现 `backend.py` 和 `config.py`。
 2. Backend 只负责引擎差异化的配置转换、启动命令、角色校验和探针规格。
-3. 在 `native_engine/factory.py` 注册 Backend，在 `native_engine/config_factory.py` 注册配置转换器。
+3. 在 `native_engine/factory.py` 注册 Backend 和 HealthCheck 的实现类，在 `native_engine/config_factory.py` 注册配置转换器。
 4. 进程启动、进程组清理、健康探测和状态机继续复用公共 `ProcessSupervisor`。
 
 不要在引擎 Backend 中直接调用 `subprocess.Popen`，也不要为每个引擎复制停止和探测状态机。

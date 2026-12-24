@@ -25,6 +25,9 @@ from motor.config.node_manager import NodeManagerConfig
 from motor.common.resources.endpoint import Endpoint
 from motor.common.resources.instance import PDRole, ParallelConfig
 from motor.node_manager.core.services.native_engine.models import CommandSpec, LaunchSpec, ProbeSpec, RuntimeState
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.health_generate import (
+    NativeGenerationSpec,
+)
 
 
 def _recording_backend():
@@ -43,7 +46,7 @@ def _recording_backend():
                 ),
                 env=context.environment,
             ),
-            probe=ProbeSpec(path="/health", timeout_seconds=5, startup_timeout_seconds=1800),
+            probe=ProbeSpec(timeout_seconds=5, startup_timeout_seconds=1800),
         )
 
     backend.prepare.side_effect = prepare
@@ -761,14 +764,75 @@ def test_stale_engine_ft_finalize_cannot_release_new_transaction(daemon):
     assert not daemon.is_heartbeat_arbitration_frozen()
 
 
-def test_engine_ft_commit_promotes_virtual_inference_to_new_master(daemon):
+def test_restore_rebinds_probes_with_the_original_process_mapping_after_retry(daemon, endpoints):
     engine = daemon._services[SERVICE_ENGINE]
-    engine.promote_virtual_inference_target = MagicMock()
+    with patch("motor.node_manager.core.services.native_engine.supervisor.subprocess.Popen") as popen:
+        popen.return_value.poll.return_value = None
+        engine.pull(PDRole.ROLE_U, endpoints[:2], 1, "127.0.0.1")
+    endpoints[2].headless = True
+    invalid = endpoints[1].model_copy(update={"business_port": "invalid"})
+    with pytest.raises(ValueError):
+        daemon.rebind_engine_endpoints_after_restore([endpoints[2], invalid], 7)
+    with patch.object(engine.supervisor.health_check, "rebind_endpoints") as rebind:
+        mapping = daemon.rebind_engine_endpoints_after_restore([endpoints[2], endpoints[1]], 7)
+    assert mapping == {0: 1, 1: 2}
+    rebind.assert_called_once_with(mapping, {1: (endpoints[1].ip, 8002)}, 7)
+
+
+def test_engine_ft_commit_forwards_master_without_local_retirements(daemon):
+    engine = daemon._services[SERVICE_ENGINE]
+    with patch.object(engine.supervisor.health_check, "promote") as promote:
+        daemon.guard_engine_ft_transaction("request", 60)
+        daemon.finalize_engine_ft_transaction("request", [], True, 0)
+    promote.assert_called_once_with(0)
+
+
+def test_engine_ft_commit_failure_releases_scale_down_lease(daemon):
+    engine = daemon._services[SERVICE_ENGINE]
     daemon.guard_engine_ft_transaction("request", 60)
+    with (
+        patch.object(engine, "commit_scale_down", side_effect=RuntimeError("commit failed")),
+        patch.object(engine, "set_scale_down_lease") as set_lease,
+        pytest.raises(RuntimeError, match="commit failed"),
+    ):
+        daemon.finalize_engine_ft_transaction("request", [], True, 1)
+    set_lease.assert_called_once_with(0)
+    assert not daemon.is_heartbeat_arbitration_frozen()
 
-    daemon.finalize_engine_ft_transaction("request", [], True, 1)
 
-    engine.promote_virtual_inference_target.assert_called_once_with(1)
+@pytest.mark.parametrize("dp_master_rank", [None, 1])
+def test_ft_finalize_cancels_only_committed_native_probes(daemon, dp_master_rank):
+    health_check = daemon._services[SERVICE_ENGINE].supervisor.health_check
+    retired, active = MagicMock(paused_until=0.0), MagicMock(paused_until=0.0)
+    for rank, monitor in enumerate((retired, active)):
+        health_check._generation_check_specs[rank] = MagicMock(spec=NativeGenerationSpec)
+        health_check._native_monitors[rank] = monitor
+
+    daemon._engine_ft_manager = MagicMock()
+    with (
+        patch("motor.node_manager.core.daemon.HeartbeatManager"),
+        patch(type(health_check).__module__ + ".monotonic", return_value=100.0) as clock,
+    ):
+        daemon.guard_engine_ft_transaction("abort", 60)
+        assert retired.paused_until == active.paused_until == 160
+        clock.return_value = 105
+        daemon.guard_engine_ft_transaction("abort", 10)
+        assert retired.paused_until == active.paused_until == 160
+        daemon.guard_engine_ft_transaction("abort", 60)
+        assert retired.paused_until == active.paused_until == 165
+        daemon.finalize_engine_ft_transaction("abort", [0], False, dp_master_rank)
+        retired.cancel.assert_not_called()
+        assert retired.paused_until == active.paused_until == 105
+        daemon.guard_engine_ft_transaction("commit", 60)
+        clock.return_value = 110
+        daemon.finalize_engine_ft_transaction("commit", [0], True, dp_master_rank)
+
+    assert retired.paused_until == 165
+    assert active.paused_until == 110
+    retired.cancel.assert_called_once()
+    active.cancel.assert_not_called()
+    assert health_check._native_monitors == {1: active}
+    assert set(health_check._generation_check_specs) == {1}
 
 
 def test_commit_retired_endpoint_updates_monitors_and_filters_pid_death(daemon):
@@ -777,6 +841,7 @@ def test_commit_retired_endpoint_updates_monitors_and_filters_pid_death(daemon):
     daemon._instance_id = 7
     with (
         patch("motor.node_manager.core.daemon.HeartbeatManager") as heartbeat_cls,
+        patch.object(daemon._services[SERVICE_ENGINE], "commit_scale_down") as commit,
         patch.object(daemon, "_report_engine_death", return_value=True) as report_death,
     ):
         daemon.commit_retired_endpoints([1])
@@ -786,6 +851,7 @@ def test_commit_retired_endpoint_updates_monitors_and_filters_pid_death(daemon):
     heartbeat_cls.return_value.validate_retire_endpoints.assert_called_once_with([1])
     reporter.validate_retire_endpoints.assert_called_once_with([1])
     reporter.retire_endpoints.assert_called_once_with([1])
+    commit.assert_called_once_with([1], None)
     report_death.assert_called_once_with(0, "Engine process died")
 
 

@@ -228,6 +228,19 @@ def route_mocks():
         yield mock_hb_cls, mock_daemon_cls
 
 
+def test_restore_rebinds_generation_targets_with_new_instance(client, route_mocks):
+    heartbeat, daemon_cls = route_mocks
+    payload = {"job_name": "vllm", "role": "both", "instance_id": 7, "endpoints": [], "master_dp_ip": "127.0.0.1"}
+    with (
+        patch("motor.node_manager.api_server.node_manager_api.RegisterManager"),
+        patch("motor.node_manager.api_server.node_manager_api.is_restored_from_host_side_snapshot", return_value=True),
+    ):
+        result = client.post("/node-manager/start", json=payload)
+    assert result.status_code == 200
+    daemon_cls.return_value.rebind_engine_endpoints_after_restore.assert_called_once_with([], 7)
+    heartbeat.return_value.set_started_after_restore.assert_called_once_with(True)
+
+
 @pytest.mark.parametrize("provider_exits", [False, True])
 def test_cold_start_starts_heartbeat_only_after_provider_launch(client, route_mocks, provider_exits):
     heartbeat, daemon_cls = route_mocks
@@ -267,7 +280,7 @@ def test_start_restores_snapshot_without_pulling_engine(client, route_mocks, mon
     monkeypatch.setattr(node_manager_api, "RegisterManager", MagicMock)
     monkeypatch.setattr(node_manager_api, "is_restored_from_host_side_snapshot", lambda: True)
     assert client.post("/node-manager/start", json=START_PAYLOAD).status_code == 200
-    daemon_cls.return_value.rebind_engine_endpoints_after_restore.assert_called_once_with([])
+    daemon_cls.return_value.rebind_engine_endpoints_after_restore.assert_called_once_with([], 42)
     hb_cls.return_value.set_started_after_restore.assert_called_once_with(True)
     daemon_cls.return_value.pull_engine.assert_not_called()
 

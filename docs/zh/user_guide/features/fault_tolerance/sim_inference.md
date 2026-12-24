@@ -2,9 +2,34 @@
 
 ## 特性介绍
 
-虚拟推理用于定时主动向推理面发送轻量请求，结合NPU AI Cube利用率判断推理引擎是否可用（引擎进程存活、`/health`正常但实际无法推理的场景，如NPU卡死、驱动异常等静默故障）。
+虚拟推理用于检测引擎进程仍然存活但无法推理的故障。SGLang 始终使用生成式 `GET /health`。vLLM 默认关闭虚推，开启后可选 Motor 虚推或引擎原生检查。
 
-原生拉起（Native Launch）路径下，虚拟推理由 NodeManager 直接执行（motor/node_manager/core/services/native_engine/virtual_inference/），不再依赖 Engine Server 的 mgmt 面：
+### vLLM 原生生成式健康检查
+
+在 Prefill、Decode 或 Union 的引擎配置中同时开启两个开关。需要 vLLM 提供 `/health_generate`（如 0.35.0），具体探测能力取决于引擎实现。vLLM 0.35.0 的 MoE 多 DP 模式仅检查各 Rank 的 EngineCore 主循环能否响应，即使空闲时返回 200，也不能证明执行过模型前向计算。
+
+```json
+{
+  "health_check_config": {
+    "enable_virtual_inference": true,
+    "use_native_health_generate": true
+  }
+}
+```
+
+- vLLM 基础心跳仍为 `GET /health`，快照场景仍为 `GET /snapshot/health`。NodeManager 在每个非 headless DP Rank 首次就绪后，向该 Rank 的业务端口独立发起探测。各 Rank 分别维护宽限期、失败计数和健康状态。切换 DP Master 不重置探测，缩容时仅停止已移除 Rank 的探测。
+- 虚推线程调用 `GET /health_generate`，每轮结束后休眠 3 秒。所有请求（含首个请求）的 `timeout_s` 均使用 `virtual_inference_timeout`（默认 5 秒），HTTP 客户端额外预留 1 秒。不会阻塞基础心跳。
+- 如果 `/health_generate` 返回 404 或 405，NodeManager 记录一条包含 Rank 和 HTTP 状态码的 WARNING，随后停止该 Rank 的原生探测，保留基础心跳，不切换到 Motor 虚推。重建探测线程后才会再次请求该接口。
+- 每个 Rank 按探测总次数每 60 次记录一次日志。非 200 响应（含休眠）和请求异常立即记录，不重置探测计数。同一次探测只记录一条日志。首次超时触发宽限期时，NodeManager 会打印包含宽限时长的 WARNING。原生模式默认过滤 vLLM 的 `/health_generate` 访问日志，显式配置的 `disable_access_log_for_endpoints` 优先。
+- 503 且 `reason=sleeping` 时跳过并清零失败计数。宽限期内收到的客户端超时、HTTP 408、504 和 503（`reason=probe_timeout`）不增加也不清零失败计数。
+- 扩容时，若 HTTP 503 的 `error` 包含 `currently scaling`，首次收到该响应后的 30 秒内保留当前失败计数。此后仍收到该响应则按失败处理。收到 HTTP 200 后，下次扩容可重新计时。扩容保护独立于首次超时宽限期。
+- DP 缩容保护生效期间，NodeManager 暂停向本地各 Rank 发送原生探测，基础心跳照常执行。已发出的探测若跨过缩容保护起点才超时，不计失败，也不触发首次超时宽限期。缩容提交、回滚或保护到期后，在役 Rank 自动恢复探测。
+- 其他探测失败按连续次数累计。达到 `max_failure_count` 后标记异常并继续探测。收到 HTTP 200 后，清除异常并将失败计数归零。快恢期间的故障上报沿用已有的心跳仲裁保护。
+- 原生模式不发送 completions 请求，不采样 AI Cube，不查询容量排队指标，不依赖 HDK 采样及日志级别限制。
+
+### vLLM Motor 虚推（兼容模式）
+
+仅设置 `enable_virtual_inference=true` 时保留原有行为。
 
 - NodeManager 每个实例维护单个虚拟推理 monitor（仅 vLLM），初始绑定 DP0，DP 缩容提交后自动迁移到新的 DP Master；周期性探测原生引擎 GET /health，首次观察到当前 target READY 后幂等启动虚拟推理循环。
 - 虚拟推理请求直接发往 vLLM 引擎推理面 POST /v1/completions。
@@ -64,8 +89,8 @@
 | 部署场景 | <ul><li>PD分离服务部署</li><li>PD混部服务部署</li></ul>   |
 | 引擎 | 支持vLLM、SGLang引擎   |
 | 特性互斥 | 无 |
-| 软件依赖 | HDK 26.0.RC1及以后版本，依赖`npu-smi info watch -s u`提供AI Cube Usage指标。 |
-| 其他限制 | `ASCEND_GLOBAL_LOG_LEVEL`日志级别必须设置为ERROR。 |
+| Motor 虚推软件依赖 | HDK 26.0.RC1及以后版本，依赖`npu-smi info watch -s u`提供AI Cube Usage指标。 |
+| Motor 虚推限制 | `ASCEND_GLOBAL_LOG_LEVEL`日志级别必须设置为ERROR。 |
 
 ## 特性使用
 
@@ -99,23 +124,25 @@
 
    | 配置项 | 类型  | 取值范围 | 必填/选填 | 默认值 | 说明 |
    | --- | ---| --- | ---| ------ | --- |
-   | enable_virtual_inference | bool  | true / false | 选填 | false  | Motor主动虚拟推理开关。仅关闭/开启vLLM的Motor虚拟推理；false不会关闭SGLang原生生成式`/health`（拉起时env恒为true）。仅DP rank 0、非headless的vLLM endpoint生效。另需最终引擎环境`ASCEND_GLOBAL_LOG_LEVEL`为ERROR（未设置默认ERROR）；显式非ERROR时NodeManager不创建monitor并warning |
+   | enable_virtual_inference | bool | true / false | 选填 | false | vLLM 虚推总开关，不影响 SGLang。 |
+   | use_native_health_generate | bool | true / false | 选填 | false | 开启 vLLM 虚推后，选择原生生成式虚推（true）或 Motor 虚推（false）。 |
+   | health_generate_grace_seconds | number | ≥ 0 | 选填 | 120 | 单位为秒。每个 Rank 首次探测超时时开始计时，忽略该次及宽限期内的后续超时。探测成功不会重置或延长宽限期。每个监控器只触发一次，设为 0 可关闭。首次启动按此配置执行。同一 NodeManager 重拉引擎时，若引擎环境中的 `TRITON_CACHE_AUTOTUNING` 为 `1`（vLLM 默认值），则跳过宽限期，首次超时即计入失败次数。设为 `0` 时仍保留宽限期。 |
    | npu_usage_threshold | int   | 1–100 | 选填 | 3 | AI Cube利用率阈值（%）；仅vLLM Motor虚拟推理使用   |
-   | max_failure_count | int   | ≥ 1 | 选填 | 6  | 连续虚拟推理失败次数上限；仅vLLM Motor虚拟推理使用  |
-   | virtual_inference_warmup_timeout | float | > 0 | 选填 | 300.0 | vLLM Motor 首次虚推请求的客户端超时（秒）。 |
-   | virtual_inference_timeout | float | > 0  | 选填 | 5.0    | 周期性主动虚拟推理请求的客户端超时（秒），必须为正数，仅对vLLM Motor虚拟推理生效。配置保留兼容，SGLang忽略该字段                                                                                                                               |
+   | max_failure_count | int   | ≥ 1 | 选填 | 6  | 连续虚拟推理失败次数上限，两种 vLLM 模式共用  |
+   | virtual_inference_warmup_timeout | float | > 0 | 选填 | 300.0 | 仅用于 Motor 首次虚推请求的超时（秒）。 |
+   | virtual_inference_timeout | float | > 0  | 选填 | 5.0    | Motor 周期虚推超时（秒），也是所有原生探测请求的 `timeout_s`。 |
    | health_collector_timeout                | int   | > 0          | 选填      | 5      | 推理面`GET /health`探测超时（秒）；vLLM与SGLang心跳均使用 |
    | health_collector_timeout_retry_attempts | int   | ≥ 1         | 选填      | 3      | 推理面`GET /health`超时重试次数（含首次，仅超时触发）；vLLM与SGLang心跳均使用 |
 
    完整字段说明请参见[user_config.json配置文件全量参数说明](../../configuration/config_reference.md#health_check_config)。
-2. 原生拉起路径下虚拟推理由NodeManager执行并启动。
+2. 验证 Motor 兼容模式的启动日志。
    配置启用后，NodeManager 在检测到 vLLM 引擎 `/health` 首次 READY 后幂等启动虚拟推理循环。
    在 NodeManager 容器/Pod 日志中，出现以下关键字表示虚拟推理已正常启动。
 
    ```output
    AI Cube usage check thread started for endpoint 0
    Virtual inference started for endpoint 0, first virtual request warmup timeout is 300.0s, ...
-   Virtual inference warmup in progress for endpoint 0, request timeout is 180 seconds
+   Virtual inference warmup in progress for endpoint 0, request timeout is 300 seconds
    Virtual inference warmup completed successfully for endpoint 0
    ```
 
@@ -128,7 +155,7 @@
    ERROR: Engine death reported to Controller: endpoint_id=0 (ABNORMAL)
    ```
 
-### 验证特性
+### 验证 Motor 兼容模式
 
 #### 验证方法一：检查AI Cube利用率
 

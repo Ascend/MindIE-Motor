@@ -16,13 +16,15 @@ import pytest
 
 from motor.common.resources.dispatch import DispatchProfile
 from motor.common.resources.instance import PDRole
-from motor.node_manager.core.services.native_engine.virtual_inference.requesters import (
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.requesters import (
     VllmCompletionsRequester,
     VllmMetricsRequester,
     generate_request_id,
     parse_capacity_waiting_requests,
 )
-from motor.node_manager.core.services.native_engine.virtual_inference.spec import VirtualInferenceSpec
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.spec import (
+    VirtualInferenceSpec,
+)
 
 # pylint: disable=redefined-outer-name
 

@@ -462,14 +462,21 @@ def test_mooncake_connector_uses_deployment_pcp_sizes(pcp_size, inline_pcp):
     assert extra["prefill"]["pp_layer_partition"] == "41,37"
 
 
-def test_access_log_endpoints_excluded_by_default():
+@pytest.mark.parametrize(
+    "virtual_inference, native_probe, expected_suffix",
+    [(False, False, ""), (True, False, ""), (False, True, ""), (True, True, ",/health_generate")],
+)
+def test_access_log_endpoints_excluded_by_default(virtual_inference, native_probe, expected_suffix):
     """Health, metrics, and FT polling are excluded from access logs by default."""
     endpoint_config = _make_endpoint_config()
+    health_check_config = endpoint_config.deploy_config.health_check_config
+    health_check_config.enable_virtual_inference = virtual_inference
+    health_check_config.use_native_health_generate = native_probe
     config = VLLMConfig(endpoint_config=endpoint_config)
     config.initialize()
     flattened = config._flatten_config()
 
-    expected = "/health,/metrics,/snapshot/health,/fault_tolerance/status,/v1/fault_tolerance/status"
+    expected = "/health,/metrics,/snapshot/health,/fault_tolerance/status,/v1/fault_tolerance/status" + expected_suffix
     assert flattened["disable_access_log_for_endpoints"] == expected
     cli_args = config.get_cli_args()
     assert cli_args[cli_args.index("--disable-access-log-for-endpoints") + 1] == expected
@@ -478,6 +485,8 @@ def test_access_log_endpoints_excluded_by_default():
 def test_access_log_endpoints_user_override_wins():
     """A user-set access-log exclusion list overrides the default."""
     endpoint_config = _make_endpoint_config()
+    endpoint_config.deploy_config.health_check_config.enable_virtual_inference = True
+    endpoint_config.deploy_config.health_check_config.use_native_health_generate = True
     endpoint_config.deploy_config.engine_config.set("disable_access_log_for_endpoints", "/ping")
     config = VLLMConfig(endpoint_config=endpoint_config)
     config.initialize()

@@ -16,6 +16,7 @@ import pytest
 
 from motor.common.resources.instance import PDRole
 from motor.config.endpoint import DeployConfig, EndpointConfig, EngineConfig, ModelConfig, ParallelConfig
+from motor.config.endpoint import HealthCheckConfig
 from motor.config.tls_config import TLSConfig
 from motor.node_manager.core.services.native_engine.backends.base import build_endpoint_config
 from motor.node_manager.core.services.native_engine.backends.sglang.backend import (
@@ -25,8 +26,10 @@ from motor.node_manager.core.services.native_engine.backends.sglang.backend impo
 )
 from motor.node_manager.core.services.native_engine.backends.vllm import backend as vllm_backend
 from motor.node_manager.core.services.native_engine.backends.vllm.backend import VllmBackend
-from motor.node_manager.core.services.native_engine.factory import get_backend
-from motor.node_manager.core.services.native_engine.models import LaunchContext
+from motor.node_manager.core.services.native_engine.factory import get_backend, get_health_check
+from motor.node_manager.core.services.native_engine.health_check.base import EngineHealthCheck
+from motor.node_manager.core.services.native_engine.models import LaunchContext, RuntimeState
+from motor.node_manager.core.services.native_engine.supervisor import ProcessSupervisor
 
 
 def _context(
@@ -137,7 +140,7 @@ def test_backend_prepares_command_and_probe_from_one_endpoint_config():
 
     build_endpoint.assert_called_once_with(context, "vllm")
     assert launch_spec.command.argv == ("vllm", "serve", "--model", "/models/glm-test")
-    assert launch_spec.probe.path == "/health"
+    assert not launch_spec.probe.snapshot
     native_config.get_cli_args.assert_called_once_with()
 
 
@@ -305,13 +308,13 @@ def test_sglang_generation_env_true_even_with_non_error_log_level():
     spec = _sglang_prepare(env={"ASCEND_GLOBAL_LOG_LEVEL": "1"})
 
     assert spec.command.env["SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION"] == "true"
-    assert spec.probe.path == "/health"
+    assert not spec.probe.snapshot
 
 
 def test_sglang_backend_probe_stays_lightweight_health():
     spec = _sglang_prepare()
 
-    assert spec.probe.path == "/health"
+    assert not spec.probe.snapshot
 
 
 def test_sglang_backend_pins_generation_env_when_deploy_config_missing():
@@ -324,7 +327,7 @@ def test_sglang_backend_pins_generation_env_when_deploy_config_missing():
             argv=("python3", "-m", "sglang.launch_server"),
             env={"SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION": "false", "KEEP": "1"},
         ),
-        probe=ProbeSpec(path="/health", timeout_seconds=5.0, startup_timeout_seconds=1800.0),
+        probe=ProbeSpec(timeout_seconds=5.0, startup_timeout_seconds=1800.0),
         deploy_config=None,
     )
     backend = SGLangBackend()
@@ -337,7 +340,7 @@ def test_sglang_backend_pins_generation_env_when_deploy_config_missing():
     assert spec.deploy_config is None
     assert spec.command.env["SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION"] == "true"
     assert spec.command.env["KEEP"] == "1"
-    assert spec.probe.path == "/health"
+    assert not spec.probe.snapshot
 
 
 # ------------------------------------------------------------------
@@ -382,9 +385,19 @@ def test_vllm_backend_does_not_inject_sglang_zbal_bootstrap_url():
     assert SGLANG_ZBAL_BOOTSTRAP_URL_ENV not in spec.command.env
 
 
-def test_get_backend_rejects_unknown_engine():
+@pytest.mark.parametrize("factory", [get_backend, get_health_check])
+def test_factory_rejects_unknown_engine(factory):
     with pytest.raises(ValueError, match="Unsupported engine type"):
-        get_backend("unknown")
+        factory("unknown")
+
+
+@pytest.mark.parametrize("factory", [get_backend, get_health_check])
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+def test_factory_creates_new_instance_per_call(factory, engine):
+    first = factory(f" {engine.upper()} ")
+    second = factory(engine)
+    assert type(first) is type(second)
+    assert first is not second
 
 
 def testbuild_endpoint_config_maps_launch_context_without_cli_globals():
@@ -486,7 +499,7 @@ def test_backend_builds_native_health_probe_from_engine_config():
 
     probe = _prepare_with_config(VllmBackend(), context, endpoint).probe
 
-    assert probe.path == "/health"
+    assert not probe.snapshot
     assert probe.timeout_seconds == 7
     assert probe.max_attempts == 4
     assert probe.startup_timeout_seconds == 900
@@ -502,25 +515,27 @@ def test_vllm_backend_uses_snapshot_health_probe():
         connector="MooncakeConnectorV1",
     )
     endpoint.snapshot_metadata = context.snapshot_metadata
+    endpoint.deploy_config.health_check_config = HealthCheckConfig(
+        enable_virtual_inference=True, use_native_health_generate=True
+    )
 
     probe = _prepare_with_config(VllmBackend(), context, endpoint).probe
 
-    assert probe.path == "/snapshot/health"
+    assert probe.snapshot
+    assert get_health_check("vllm").heartbeat_path(probe) == "/snapshot/health"
 
 
 def test_headless_backend_uses_process_only_probe():
     context = _context(headless=True)
     endpoint = _endpoint(engine_type="vllm", role="prefill", connector="MooncakeConnectorV1")
-    endpoint.deploy_config.health_check_config = SimpleNamespace(
-        health_collector_timeout=5,
-        health_collector_timeout_retry_attempts=3,
-        startup_timeout=1800,
+    endpoint.deploy_config.health_check_config = HealthCheckConfig(
+        enable_virtual_inference=True, use_native_health_generate=True
     )
-    endpoint.deploy_config.infer_tls_config = None
-
-    probe = _prepare_with_config(VllmBackend(), context, endpoint).probe
-
-    assert probe.process_only is True
+    launch = _prepare_with_config(VllmBackend(), context, endpoint)
+    assert launch.probe.process_only
+    checks = get_health_check("vllm")
+    checks.configure([(context, launch)])
+    assert not checks._generation_check_specs
 
 
 @pytest.fixture
@@ -626,3 +641,53 @@ def test_sglang_profiler_defaults_and_explicit_paths(engine_root, profiler_path)
 def test_sglang_rejects_invalid_log_paths(engine_root, profiler_path):
     with pytest.raises(ValueError, match="SERVICE_ENGINE_LOG_PATH|SGLANG_TORCH_PROFILER_DIR"):
         _sglang_prepare(env={"SERVICE_ENGINE_LOG_PATH": engine_root, "SGLANG_TORCH_PROFILER_DIR": profiler_path})
+
+
+def test_native_generation_flag_requires_explicit_boolean():
+    assert not HealthCheckConfig().use_native_health_generate
+    assert HealthCheckConfig().health_generate_grace_seconds == 120.0
+    assert HealthCheckConfig(health_generate_grace_seconds=0).health_generate_grace_seconds == 0
+    for invalid in (True, -1, float("inf"), float("nan"), "120"):
+        with pytest.raises(ValueError, match="health_generate_grace_seconds"):
+            HealthCheckConfig(health_generate_grace_seconds=invalid)
+    with pytest.raises(ValueError, match="use_native_health_generate"):
+        HealthCheckConfig.from_dict({"use_native_health_generate": "false"})
+
+
+@pytest.mark.parametrize("engine", ["sglang", "vllm"])
+def test_backend_heartbeat_and_generation_share_only_sglang_request(engine):
+    context = _context(role=PDRole.ROLE_D, dp_rank=0)
+    endpoint = _endpoint(engine_type=engine, role="decode", connector="MooncakeConnectorV1")
+    endpoint.deploy_config.health_check_config = HealthCheckConfig(
+        enable_virtual_inference=True, use_native_health_generate=True
+    )
+    backend = get_backend(engine)
+    assert not hasattr(backend, "health_check")
+    health_check = get_health_check(engine)
+    assert isinstance(health_check, EngineHealthCheck)
+    launch = _prepare_with_config(backend, context, endpoint)
+    supervisor = ProcessSupervisor(health_check)
+    with (
+        patch("motor.node_manager.core.services.native_engine.supervisor.subprocess.Popen") as popen,
+        patch("motor.node_manager.core.services.native_engine.supervisor.SafeHTTPSClient") as http,
+        patch(
+            "motor.node_manager.core.services.native_engine.health_check.vllm.health_check.NativeGenerationMonitor"
+        ) as native,
+    ):
+        popen.return_value.poll.return_value = None
+        native.return_value.spec = SimpleNamespace(
+            instance_id=context.instance_id, endpoint_id=0, host=context.host, port=context.business_port
+        )
+        native.return_value.is_abnormal.return_value = False
+        supervisor.start(0, launch.command, launch.probe)
+        health_check.configure([(context, launch)])
+        native.return_value.start.assert_not_called()
+        assert (
+            supervisor.runtime_state(0, context.host, context.business_port, context.instance_id) == RuntimeState.READY
+        )
+        http.return_value.__enter__.return_value.do_get.assert_called_once_with("/health")
+        if engine == "sglang":
+            native.assert_not_called()
+            assert launch.command.env["SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION"] == "true"
+        else:
+            native.return_value.start.assert_called_once()

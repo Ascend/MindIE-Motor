@@ -416,17 +416,19 @@ class Daemon(ThreadSafeSingleton):
         """Return the single owner of engine FT polling, cache and commands."""
         return self._engine_ft_manager
 
-    def commit_retired_endpoints(self, endpoint_ids: list[int]) -> None:
-        """Commit local DP retirement across heartbeat and fault detection."""
-        if not endpoint_ids:
-            return
-        heartbeat_manager = HeartbeatManager()
-        heartbeat_manager.validate_retire_endpoints(endpoint_ids)
-        self._engine_ft_manager.validate_retire_endpoints(endpoint_ids)
-        heartbeat_manager.retire_endpoints(endpoint_ids)
-        self._engine_ft_manager.retire_endpoints(endpoint_ids)
-        with self._retired_endpoint_lock:
-            self._retired_endpoint_ids.update(endpoint_ids)
+    def commit_retired_endpoints(self, endpoint_ids: list[int], dp_master_rank: int | None = None) -> None:
+        """The DP master can change even when all retired ranks belong to other nodes."""
+        if endpoint_ids:
+            heartbeat_manager = HeartbeatManager()
+            heartbeat_manager.validate_retire_endpoints(endpoint_ids)
+            self._engine_ft_manager.validate_retire_endpoints(endpoint_ids)
+            heartbeat_manager.retire_endpoints(endpoint_ids)
+            self._engine_ft_manager.retire_endpoints(endpoint_ids)
+            with self._retired_endpoint_lock:
+                self._retired_endpoint_ids.update(endpoint_ids)
+        engine = self._services.get(SERVICE_ENGINE)
+        if engine is not None and (endpoint_ids or dp_master_rank is not None):
+            engine.commit_scale_down(endpoint_ids, dp_master_rank)  # type: ignore[attr-defined]
 
     def guard_engine_ft_transaction(self, request_id: str, lease_sec: float) -> None:
         """Acquire or renew the local arbitration guard for one scale-down transaction."""
@@ -435,6 +437,9 @@ class Daemon(ThreadSafeSingleton):
                 raise RuntimeError("another engine FT transaction is active: %s" % self._engine_ft_transaction_id)
             self._engine_ft_transaction_id = request_id
             self.freeze_heartbeat_arbitration(lease_sec)
+            engine = self._services.get(SERVICE_ENGINE)
+            if engine is not None:
+                engine.set_scale_down_lease(lease_sec)  # type: ignore[attr-defined]
 
     def finalize_engine_ft_transaction(
         self,
@@ -449,13 +454,13 @@ class Daemon(ThreadSafeSingleton):
                 raise RuntimeError("stale engine FT transaction finalize: %s" % request_id)
             try:
                 if commit:
-                    self.commit_retired_endpoints(retired_endpoint_ids)
-                    engine = self._services.get(SERVICE_ENGINE)
-                    if engine is not None and dp_master_rank is not None:
-                        engine.promote_virtual_inference_target(dp_master_rank)  # type: ignore[attr-defined]
+                    self.commit_retired_endpoints(retired_endpoint_ids, dp_master_rank)
             finally:
                 self._engine_ft_transaction_id = None
                 self.unfreeze_heartbeat_arbitration()
+                engine = self._services.get(SERVICE_ENGINE)
+                if engine is not None:
+                    engine.set_scale_down_lease(0)  # type: ignore[attr-defined]
 
     def pull_kv_store(self) -> None:
         """Start/restart the KV store service (if active)."""
@@ -476,13 +481,13 @@ class Daemon(ThreadSafeSingleton):
         """True when the engine service is active (i.e. this pod runs inference)."""
         return SERVICE_ENGINE in self._services
 
-    def rebind_engine_endpoints_after_restore(self, endpoints: list[Endpoint]) -> dict[int, int]:
+    def rebind_engine_endpoints_after_restore(self, endpoints: list[Endpoint], instance_id: int) -> dict[int, int]:
         """Rebind local engine runtimes to restore start_cmd endpoint ids."""
         engine = self._services.get(SERVICE_ENGINE)
         if engine is None:
             logger.warning("[snapshot] No engine service to rebind after restore")
             return {}
-        return engine.rebind_endpoints_after_restore(endpoints)  # type: ignore[attr-defined]
+        return engine.rebind_endpoints_after_restore(endpoints, instance_id)  # type: ignore[attr-defined]
 
     def get_engine_runtime_state(self, endpoint: Endpoint, instance_id: int) -> RuntimeState:
         """Return the native runtime state for one locally managed endpoint."""

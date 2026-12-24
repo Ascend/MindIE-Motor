@@ -70,15 +70,16 @@ NodeManager (Application)
 │
 ├── NativeEngineService
 │     builds LaunchContext, selects Native Engine Backend, delegates lifecycle to ProcessSupervisor
-│     owns a single per-instance VirtualInferenceWorker bound to the committed vLLM DP master
-│     (worker started after the target's first /health READY)
+│     configures supervisor.health_check after a successful pull and applies DP scale-down leases and commits
 │
 ├── ProcessSupervisor
 │     subprocess.Popen(start_new_session=True)
 │     owns RuntimeProcess records, process groups and native health probes
 │
-├── VirtualInferenceWorker (single, per-instance vLLM DP master target)
-│     POST /v1/completions virtual requests + npu-smi AI Cube usage sampling + failure counting
+│     checks generation after READY and notifies health checks of process exits
+│
+├── VllmHealthCheck
+│     NativeGenerationMonitor: GET /health_generate or VirtualInferenceWorker: POST /v1/completions + AI Cube
 │     reaching max_failure_count only marks the endpoint abnormal — never kills the process
 │
 ├── HeartbeatManager (ThreadSafeSingleton)
@@ -131,9 +132,9 @@ One scale-down attempt uses this NodeManager contract:
    `base-port + dp_size - 1` interval. This keeps consecutive masters from reusing a still-bound store port.
 3. Owner-matched `finalize {request_id, retired_endpoint_ids, commit, dp_master_rank}` prevents an old request releasing
    a new guard. `retired_endpoint_ids` is Pod-local and may be empty on commit when another Pod owns every retired rank.
-   Commit retires local ids from heartbeat, status, fault and PID-death reporting, then moves virtual inference to the
-   local endpoint matching the committed master rank; abort only releases the guard.
-4. Lease expiry restores local heartbeat arbitration if finalize is lost. A fully drained committed Pod may keep
+   Commit retires local ids from heartbeat, status, fault and PID-death reporting. The Daemon passes the retired ids
+   and DP master to `NativeEngineService.commit_scale_down()`. Abort only releases the guard.
+4. Lease expiry restores heartbeat arbitration and native probes if finalize is lost. A fully drained committed Pod may keep
    reporting an empty heartbeat when Pod recycling is disabled.
 
 The FT routes are internal state-mutating management APIs. Deployments must restrict them to Controller callers with
@@ -153,50 +154,60 @@ unchanged and no cache preflight runs.
 
 ### Virtual Inference (虚推)
 
-Virtual inference probes engine liveness beyond `/health` (which can pass while the engine is unable to infer, e.g. NPU hang or driver fault). It is implemented under `motor/node_manager/core/services/native_engine/virtual_inference/` and runs inside the NodeManager process — it never depends on `motor.engine_server`.
+Virtual inference probes engine liveness beyond `/health` (which can pass while the engine is unable to infer, e.g. NPU hang or driver fault). It is selected by `VllmHealthCheck._build_generation_spec()` and runs inside the NodeManager process — it never depends on `motor.engine_server`.
 
 **Split by engine type:**
 
 | Engine | Motor role | Health path |
 |--------|------------|-------------|
-| vLLM | Current-DP-master `VirtualInferenceWorker` (completions + AI Cube) | Motor probes `POST /v1/completions`; `ProcessSupervisor` still uses `GET /health` |
+| vLLM with both `enable_virtual_inference` and `use_native_health_generate` | One `NativeGenerationMonitor` per local non-headless DP rank, without HDK/log-level gates, AI Cube sampler or metrics requests | Independent `GET /health_generate` after readiness, with a 3s delay between probes. The supervisor keeps its original heartbeat. Each monitor starts a one-time grace period on its first timeout. Success resets failures but never renews grace. Sleeping breaks a failure streak. |
+| vLLM with only `enable_virtual_inference` | Current-DP-master `VirtualInferenceWorker` (completions + AI Cube) | Motor probes `POST /v1/completions`; `ProcessSupervisor` still uses `GET /health` |
 | SGLang | **Never** creates a Motor monitor/worker/requester | SGLang runs its own generative check inside `GET /health`; Motor only heartbeats `/health` |
 
 | File | Role |
 |------|------|
-| `capabilities.py` | `should_enable_vllm_virtual_inference(...)` — vLLM feature gate against the selected active master rank (default DP0); `is_error_ascend_global_log_level(raw)` — ERROR-level gate on final engine env |
-| `spec.py` | Immutable `TargetIdentity` (instance id / endpoint id / host / port / engine type) + immutable `VirtualInferenceSpec` (identity + role, model, dispatch profile, TLS, thresholds, timeout) — the only inputs the worker consumes |
-| `requesters.py` | `VllmCompletionsRequester` (POST `/v1/completions`, PD-aware), `VllmMetricsRequester` (GET `/metrics`) and strict `capacity` waiting-metric parsing; no requester Protocol / factory / SGLang requester |
-| `worker.py` | `VirtualInferenceWorker`: constructs the vLLM completion/metrics requesters directly; warmup + periodic loop, AI Cube sampling thread, capacity-aware consecutive failure counting, thread/HTTP-client cleanup |
+| `health_check/base.py` | `EngineHealthCheck` defines heartbeat path selection, heartbeat execution, generation status and optional lifecycle hooks. The factory registers each engine once with a shared backend and a health check class. NativeEngineService injects a fresh health check into each ProcessSupervisor. ProbeSpec carries snapshot mode, and each health check selects its REST path. |
+| `supervisor.py` | Own process records, heartbeat scheduling, readiness gating, runtime state and process exit notifications. |
+| `health_check/vllm/health_check.py` | `VllmHealthCheck` checks `/health` or snapshot readiness and independently selects a legacy or native generation monitor. |
+| `health_check/sglang/health_check.py` | `SGLangBackend` pins generation on. `SGLangHealthCheck` uses one `/health` request for both checks. No standalone monitor. |
+| `health_check/vllm/check_generation_methods/health_generate.py` | Native HTTP probe with its own cancellable task. Every request, including the first, uses `virtual_inference_timeout` for `timeout_s`. The HTTP client adds one second. On HTTP 404/405 the monitor logs one warning and stops probing that rank until the monitor is rebuilt. Heartbeats continue. Each monitor logs every 60th probe and every non-200 response or exception, with a warning when timeout grace starts. All attempts count, including timeouts and sleep. Unexpected probe exceptions count toward the consecutive failure limit. Native mode excludes this route from vLLM access logs by default. |
+| `health_check/vllm/check_generation_methods/virtual_inference/capabilities.py` | `should_enable_vllm_virtual_inference(...)` — vLLM feature gate against the selected active master rank (default DP0); `is_error_ascend_global_log_level(raw)` — ERROR-level gate on final engine env |
+| `health_check/vllm/check_generation_methods/virtual_inference/spec.py` | Immutable `TargetIdentity` (instance id / endpoint id / host / port / engine type) + immutable `VirtualInferenceSpec` (identity + role, model, dispatch profile, TLS, thresholds, timeout) — the only inputs the worker consumes |
+| `health_check/vllm/check_generation_methods/virtual_inference/requesters.py` | `VllmCompletionsRequester` (POST `/v1/completions`, PD-aware), `VllmMetricsRequester` (GET `/metrics`) and strict `capacity` waiting-metric parsing; no requester Protocol / factory / SGLang requester |
+| `health_check/vllm/check_generation_methods/virtual_inference/worker.py` | `VirtualInferenceWorker`: constructs the vLLM completion/metrics requesters directly; warmup + periodic loop, AI Cube sampling thread, capacity-aware consecutive failure counting, thread/HTTP-client cleanup |
 
-vLLM enablement gates (all must hold, decided at `pull()` time before building desired spec):
+Legacy vLLM enablement gates (all must hold, decided at `pull()` time before building desired spec):
 
-1. `engine_type == "vllm"` (non-vLLM → desired spec `None`, cleared via normal `reconcile(None)`)
-2. `should_enable_vllm_virtual_inference(...)`: `enable_virtual_inference == true`, `dp_rank == 0`, `headless == false`, `0 < npu_usage_threshold <= 100` (ineligible → silent `None`, **no** log-level warning)
-3. Only for otherwise-eligible targets: final engine launch env `launch_spec.command.env["ASCEND_GLOBAL_LOG_LEVEL"]` is ERROR: unset / `None` / `""` / whitespace → treat as ERROR (allow); `str(...).strip() == "3"` allow; any other explicit value → desired `None`, warning, engine process kept, old monitor cleared via `reconcile(None)`. Uses final backend-prepared env, **not** NodeManager `os.environ` and **not** deploy rewriting `user_config`. SGLang generative `/health` is unaffected.
+1. `engine_type == "vllm"` with `use_native_health_generate == false`.
+2. `should_enable_vllm_virtual_inference(...)` requires `enable_virtual_inference == true`, `headless == false` and `0 < npu_usage_threshold <= 100`. Each eligible rank has a candidate spec. Only the active DP master runs the worker.
+3. Only for otherwise-eligible targets: final engine launch env `launch_spec.command.env["ASCEND_GLOBAL_LOG_LEVEL"]` is ERROR: unset / `None` / `""` / whitespace → treat as ERROR (allow); `str(...).strip() == "3"` allow; any other explicit value → desired `None`, warning, engine process kept, old monitor cleared on configuration. Uses final backend-prepared env, **not** NodeManager `os.environ` and **not** deploy rewriting `user_config`. SGLang generative `/health` is unaffected.
 
-vLLM virtual request:
+Legacy vLLM virtual request:
 
 | Engine | Requester | Request | PD body |
 |--------|-----------|---------|---------|
 | vLLM | `VllmCompletionsRequester` | POST `/v1/completions` `{model, prompt:"1", max_tokens:1}`, `X-Request-Id: {ts}_virtual` | decode+trigger only (`kv_transfer_params.do_virtual`) |
 
-SGLang launch env switch (`SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION`): `SGLangBackend.prepare()` always pins the variable to `"true"` in the command env (overriding any container-level value, including `"false"`). This pin is **independent of** `enable_virtual_inference`: setting that flag to `false` only disables Motor's vLLM proactive virtual inference and must never turn off SGLang's native generative `/health`. Motor never calls `/health_generate` and never builds an SGLang virtual worker; NodeManager / `ProcessSupervisor` only request `GET /health`, using the existing `health_collector_timeout` / retries / `startup_timeout` (not `virtual_inference_timeout`).
+`SGLangBackend.prepare()` always sets `SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=true` in the command environment, independent of `enable_virtual_inference`. `ProcessSupervisor` calls only `GET /health` with the heartbeat timeout, retries and startup timeout. Motor creates no separate generation worker for SGLang.
 
-Periodic vLLM request client timeout comes from `health_check_config.virtual_inference_timeout` (default 5.0, must be positive, **vLLM Motor virtual inference only**; retained for config compatibility) and flows through `VirtualInferenceSpec.request_timeout_seconds` into `httpx.Timeout` per loop iteration. The first warmup request after READY uses `health_check_config.virtual_inference_warmup_timeout` (default 300s, must be positive), independent from `virtual_inference_timeout`. SGLang ignores `virtual_inference_timeout` and uses `health_collector_timeout` for `/health`.
+Legacy vLLM request client timeout comes from `health_check_config.virtual_inference_timeout` (default 5.0, must be positive, vLLM only) and flows through `VirtualInferenceSpec.request_timeout_seconds` into `httpx.Timeout` per loop iteration. The first warmup request after READY uses `health_check_config.virtual_inference_warmup_timeout` (default 300s, must be positive), independent from `virtual_inference_timeout`. SGLang ignores `virtual_inference_timeout` and uses `health_collector_timeout` for `/health`.
 
-The backend loads and validates the deploy config in `prepare()` and returns it on `LaunchSpec.deploy_config`; `NativeEngineService._build_virtual_spec()` reads `health_check_config` from it — no second config load.
+The backend loads and validates the deploy config in `prepare()` and returns it on `LaunchSpec.deploy_config`; `VllmHealthCheck._build_generation_spec()` reads `health_check_config` from it — no second config load.
 
 Lifecycle:
 
-- The service holds **at most one** monitor (`_virtual_monitor: VirtualInferenceWorker | None`), initially bound to vLLM DP0 and moved to the committed DP master after scale-down. Identity/spec are read from the same `worker.spec` snapshot; CAS install/detach compares worker object identity with `is`.
-- On pull, immutable candidate `VirtualInferenceSpec` objects are retained for eligible local vLLM endpoints, while only DP0 is initially reconciled. A committed FT finalize calls `promote_virtual_inference_target(dp_master_rank)` on every NodeManager: the owner installs the matching candidate and other nodes clear stale monitors. Candidate CAS failure must stop the candidate and must not overwrite or stop the newer current.
-- Reconciliation is idempotent on the full spec (identity + role/model/profile/TLS/timeout/threshold): an identical re-pull keeps the worker; an identity or config change replaces it (stop old, install new). Installation uses compare-and-swap so a stale reconcile cannot overwrite a newer monitor.
-- The virtual loop is **not** started at pull time. `NativeEngineService.runtime_state(endpoint, instance_id)` matches the probe against the monitor's `TargetIdentity` (from `worker.spec`); on the first `READY` observation it calls `worker.start()` (idempotent — a `_started` latch prevents duplicate threads), then re-checks identity under the lock so a replaced monitor cannot leak stale abnormal state.
-- `worker.start()` verifies once (cached) that the HDK supports `npu-smi info watch -s u` (AI Cube Usage); unsupported HDK disables the worker.
-- The loop: first virtual request with its configured warmup timeout (default 300s), then 5s interval (20s when AI Cube peak >= 80%). Periodic requests use `health_check_config.virtual_inference_timeout` (default 5s, vLLM only) — the warmup timeout is independent from it. After a periodic request fails with available AI Cube usage below `npu_usage_threshold`, the worker reads the same engine's `/metrics`; a consecutive failure is counted only when all `vllm:num_requests_waiting_by_reason{reason="capacity"}` samples sum to zero. A positive sum means scheduler/KV capacity pressure and skips counting. A failed scrape, missing sample, malformed/non-finite/negative value also skips counting (fail open) while preserving the existing count. Request success or AI Cube recovery resets the count. Reaching `max_failure_count` sets the abnormal flag. Unexpected monitor-loop exceptions are logged and backed off only — they do **not** mark the engine abnormal.
+- `VllmHealthCheck` holds one native monitor per eligible local rank or **at most one** legacy monitor, initially bound to vLLM DP0 and moved to the committed DP master after scale-down. Identity/spec are read from the same `worker.spec` snapshot.
+- Each successful pull and snapshot restore rebuilds the native monitors for all eligible local ranks. A committed DP retirement cancels only the affected ranks.
+- A DP scale-down lease pauses new native probes and excludes in-flight timeouts from failure counts and timeout grace. Resume surviving ranks on commit, abort or lease expiry. Keep basic heartbeats running.
+- Native probes continue after reaching the failure threshold so a surviving rank can recover on HTTP 200. A 503 with `currently scaling` in the error preserves the failure count for up to 30 seconds. A 200 resets that window independently of the first-timeout grace.
+- The Daemon calls `set_scale_down_lease(lease_sec)` on the engine service and passes zero to release it. On commit the service holds `_pull_lock` while removing retired endpoints and applying the DP master change. Legacy virtual inference retains eligible candidates. A master change selects the worker on its owner and clears it on other nodes. Construct, start and stop monitors outside the health check lock. Recheck the spec before installation because PID collection can remove a rank.
+- If native spec, monitor, thread or client initialization fails, log a warning and keep the basic heartbeat for that rank. The next engine launch retries initialization. Never switch to the legacy worker. Runtime probe failures still follow the configured threshold.
+- The virtual loop is **not** started at pull time. After `ProcessSupervisor.runtime_state()` observes READY, `VllmHealthCheck.check_generation()` matches the probe against the instance, endpoint, host and port in `worker.spec`; on the first `READY` observation it calls `worker.start()` (idempotent), then re-checks identity under the lock so a replaced monitor cannot leak stale abnormal state.
+- Legacy `worker.start()` verifies once (cached) that the HDK supports `npu-smi info watch -s u` (AI Cube Usage); unsupported HDK disables the worker.
+- The legacy loop: first virtual request with its configured warmup timeout (default 300s), then 5s interval (20s when AI Cube peak >= 80%). Periodic requests use `health_check_config.virtual_inference_timeout` (default 5s, vLLM only) — the warmup timeout is independent from it. After a periodic request fails with available AI Cube usage below `npu_usage_threshold`, the worker reads the same engine's `/metrics`; a consecutive failure is counted only when all `vllm:num_requests_waiting_by_reason{reason="capacity"}` samples sum to zero. A positive sum means scheduler/KV capacity pressure and skips counting. A failed scrape, missing sample, malformed/non-finite/negative value also skips counting (fail open) while preserving the existing count. Request success or AI Cube recovery resets the count. Reaching `max_failure_count` sets the abnormal flag. Unexpected monitor-loop exceptions are logged and backed off only — they do **not** mark the engine abnormal.
 - `runtime_state()` merges the worker: `READY + abnormal → UNHEALTHY`. The heartbeat layer maps `UNHEALTHY` to `ABNORMAL` as usual — virtual inference never kills or restarts the engine process (no `SIGTERM`/recovery from the worker).
-- `stop()` and a pull with no eligible target reliably detach and stop the monitor (join threads, close the HTTP client on its event loop, clear the registration). A failed pull only detaches the monitor when its target endpoint was actually rolled back (its process stopped) this pull; if the target engine is still alive (e.g. start raised "different launch spec", or only a non-DP0 endpoint was rolled back) the monitor is kept. `stop()` is serialized with `pull()` via `_pull_lock`.
+- `stop()` and a pull with no eligible target reliably detach and stop the monitor (join threads, close the HTTP client on its event loop, clear the registration). A failed pull only detaches the monitor when its target endpoint was actually rolled back (its process stopped) this pull; if the target engine is still alive (e.g. start raised "different launch spec", or only a non-DP0 endpoint was rolled back) the monitor is kept. Stop and promotion are serialized with `pull()` via `_pull_lock`.
+- Unexpected PID collection must not wait for the pull lock, worker construction or thread joins. `on_endpoint_removed()` cancels only the affected native probe on process exit or committed DP retirement, even when the API process survives. Aborted transactions leave probes unchanged. The legacy worker and candidates stay registered until explicit rollback, stop, promotion or reconfiguration, as in the original lifecycle.
 
 ## Complete Lifecycle
 
@@ -412,7 +423,7 @@ HTTP 503 from Controller:
     a later heartbeat exception triggers the next retry
 ```
 
-`ProcessSupervisor` protects state updates with a lock and performs HTTP probes outside the lock.
+`ProcessSupervisor` protects state updates with a lock and calls the injected `EngineHealthCheck.check_heartbeat()` outside the lock.
 Each launch uses `start_new_session=True` on POSIX, caches the process-group ID, and treats the
 process group as the lifecycle unit. A stopped or dead record is removed exactly once; dead
 launchers trigger cleanup of the cached group so workers are not leaked.
@@ -483,8 +494,8 @@ Suspend / resume lifecycle stays inside vLLM. NodeManager still owns the Motor-s
 1. Forward snapshot metadata into the native `vllm serve` CLI and select `/snapshot/health` probes.
 2. Prepare / refresh snapshot metadata and framework state around restore (`job_name`, `pod_ip`,
    Controller DNS, model save/load paths, `data_parallel_master_ip`).
-3. After host-side restore `start_cmd`, rebind local engine runtime endpoint ids before heartbeat
-   probes use the new id block.
+3. Before restored heartbeats resume, use the supervisor's old-to-new rank mapping to refresh
+   generation targets. Refresh instance ID, IP and business port even if endpoint IDs did not change.
 4. Gate cold-start heartbeat until checkpoint is done, and gate restore readiness until
    `start_cmd` has completed (`started_after_restore`).
    Native status probing checks this flag before and after each probe, so missing restore
@@ -509,11 +520,11 @@ barriers heartbeat until the container checkpoint is done. During container snap
 | `motor/node_manager/core/services/native_engine/backends/base.py` | Shared launch-spec construction, final engine path validation and default log CLI hook |
 | `motor/node_manager/core/services/native_engine/backends/vllm/log_cli_config.py` | Package version rules and native log CLI path configuration |
 | `motor/node_manager/core/services/native_engine/models.py` | LaunchContext, CommandSpec, ProbeSpec, LaunchSpec and RuntimeState |
-| `motor/node_manager/core/services/native_engine/factory.py` | Selects the stateless vLLM/SGLang backend by engine type |
+| `motor/node_manager/core/services/native_engine/factory.py` | Registers backend and health check classes by engine type. Each getter creates a new instance. |
 | `motor/node_manager/core/services/native_engine/config_factory.py` | Lazily loads engine-specific CLI configuration adapters |
 | `motor/node_manager/core/services/native_engine/backends/` | vLLM/SGLang command construction, configuration conversion and validation |
 | `motor/node_manager/core/services/native_engine/supervisor.py` | Process groups, bounded native health probes and runtime state ownership |
-| `motor/node_manager/core/services/native_engine/virtual_inference/` | vLLM DP-master virtual inference: candidate specs, active worker and scale-down target migration; SGLang uses generative GET /health instead |
+| `motor/node_manager/core/services/native_engine/health_check/vllm/check_generation_methods/virtual_inference/` | Legacy vLLM virtual inference worker, requests and sampling; SGLang uses generative GET /health instead |
 | `motor/common/utils/ai_cube.py` | `npu-smi info watch -s u` AI Cube usage sampling (shared, no engine_server dependency) |
 | `motor/node_manager/core/services/registry.py` | Service registration and backend discovery |
 | `motor/node_manager/core/services/memcache/` | Standalone Memcache process lifecycle and rank identity. The client config path comes from `MMC_LOCAL_CONFIG_PATH` and defaults to `/usr/local/Ascend/Motor/conf/mmc-local-inprocess.conf`. The standalone subprocess uses `mmc-local-standalone.conf` in the same directory. `migration.py` owns directed drain submission, receipt reuse, status and cancellation. The Pod UID and per-launch standalone rank directory identify the journal. Each new worker gets its own journal, and earlier records remain available for reconciliation. PreStop reports `drain_not_started` only after rechecking the source journal under the submission lock. A rejected exit is journaled before replying, preventing later recovery from submitting for the retiring source. Unknown submissions retain the exit budget. PreStop and whole-instance recovery share deadline-bounded terminal polling; a receipt alone does not release the source Pod. Only an enabled NodeManager mounts the migration API router. Ordinary pause and stop use the standard handlers. |
@@ -581,10 +592,11 @@ Important test areas:
 - `tests/node_manager/core/services/native_engine/backends/vllm/test_log_config.py`: log-path CLI configuration.
 - `tests/node_manager/core/test_heartbeat_manager.py`: generation-safe status mapping and heartbeat
   behavior.
-- `tests/node_manager/core/services/native_engine/test_service.py`: recovery latch, process-death handling, vLLM virtual worker registration gates (SGLang never creates a Motor monitor), runtime-state merge, CAS install, pull/stop serialization and rollback identity rules.
-- `tests/node_manager/core/services/native_engine/virtual_inference/test_requesters.py`: vLLM completion/metrics HTTP contracts and capacity-waiting parser.
-- `tests/node_manager/core/services/native_engine/virtual_inference/test_worker.py`: warmup, loop intervals, capacity-aware failure threshold, abnormal flag, idempotent start and thread/client cleanup.
-- `tests/node_manager/core/services/native_engine/virtual_inference/test_capabilities.py`: `should_enable_vllm_virtual_inference` gates (config / DP0 / headless / threshold).
+- `tests/node_manager/core/services/native_engine/test_service.py`: recovery latch, process-death handling, vLLM virtual worker registration gates (SGLang never creates a Motor monitor), runtime-state merge, monitor replacement, pull/stop serialization and rollback identity rules.
+- `tests/node_manager/core/services/native_engine/health_check/vllm/check_generation_methods/test_health_generate.py`: probe deadlines, failure streaks, sleep, no fallback and cancellation.
+- `tests/node_manager/core/services/native_engine/health_check/vllm/check_generation_methods/virtual_inference/test_requesters.py`: vLLM completion/metrics HTTP contracts and capacity-waiting parser.
+- `tests/node_manager/core/services/native_engine/health_check/vllm/check_generation_methods/virtual_inference/test_worker.py`: warmup, loop intervals, capacity-aware failure threshold, abnormal flag, idempotent start and thread/client cleanup.
+- `tests/node_manager/core/services/native_engine/health_check/vllm/check_generation_methods/virtual_inference/test_capabilities.py`: `should_enable_vllm_virtual_inference` gates (config / DP0 / headless / threshold).
 - `tests/common/utils/test_ai_cube.py`: npu-smi watch support detection and usage parsing.
 
 ## A5 MemCache 独立 DRAM 池

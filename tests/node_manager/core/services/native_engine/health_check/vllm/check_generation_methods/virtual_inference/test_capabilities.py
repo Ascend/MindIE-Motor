@@ -10,7 +10,7 @@
 
 import pytest
 
-from motor.node_manager.core.services.native_engine.virtual_inference.capabilities import (
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.capabilities import (
     is_error_ascend_global_log_level,
     should_enable_vllm_virtual_inference,
 )

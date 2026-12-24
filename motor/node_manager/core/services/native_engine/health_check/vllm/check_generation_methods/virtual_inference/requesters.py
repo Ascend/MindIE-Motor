@@ -18,7 +18,9 @@ from motor.common.logger import get_logger
 from motor.common.resources.dispatch import DispatchProfile
 from motor.common.resources.instance import PDRole
 from motor.common.utils.net import format_address
-from motor.node_manager.core.services.native_engine.virtual_inference.spec import VirtualInferenceSpec
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.spec import (
+    VirtualInferenceSpec,
+)
 
 logger = get_logger(__name__)
 

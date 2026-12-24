@@ -40,6 +40,7 @@ class LaunchContext:
     headless: bool = False
     snapshot_metadata: str | None = None
     engine_config_overrides: Mapping[str, Any] = field(default_factory=dict)
+    is_relaunch: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "d2d_peer_ips", tuple(self.d2d_peer_ips))
@@ -68,12 +69,12 @@ class CommandSpec:
 class ProbeSpec:
     """Native readiness probe associated with one engine process."""
 
-    path: str
     timeout_seconds: float
     startup_timeout_seconds: float
     max_attempts: int = 1
     tls_config: TLSConfig | None = None
     process_only: bool = False
+    snapshot: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.max_attempts, int) or isinstance(self.max_attempts, bool) or self.max_attempts < 1:

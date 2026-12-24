@@ -8,19 +8,24 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-from motor.node_manager.core.services.native_engine.virtual_inference.capabilities import (
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.capabilities import (
     ASCEND_GLOBAL_LOG_LEVEL_ENV,
     ASCEND_GLOBAL_LOG_LEVEL_ERROR,
     is_error_ascend_global_log_level,
     should_enable_vllm_virtual_inference,
 )
-from motor.node_manager.core.services.native_engine.virtual_inference.requesters import (
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.requesters import (
     VIRTUAL_REQUEST_ID_MARKER,
     VllmCompletionsRequester,
     generate_request_id,
 )
-from motor.node_manager.core.services.native_engine.virtual_inference.spec import TargetIdentity, VirtualInferenceSpec
-from motor.node_manager.core.services.native_engine.virtual_inference.worker import VirtualInferenceWorker
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.spec import (
+    TargetIdentity,
+    VirtualInferenceSpec,
+)
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.virtual_inference.worker import (
+    VirtualInferenceWorker,
+)
 
 __all__ = [
     "ASCEND_GLOBAL_LOG_LEVEL_ENV",
