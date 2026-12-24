@@ -23,9 +23,9 @@ MindIE Motor natively exposes OpenAI-compatible interfaces (`/v1/chat/completion
 
 In this case, LiteLLM can be deployed in front of Motor as a protocol adaptation gateway. The workflow is as follows:
 
-1. The upstream client sends a request to LiteLLM using the Anthropic Messages protocol (`POST /v1/messages`);
-2. LiteLLM parses the Anthropic request format and converts it to the OpenAI Chat Completions format;
-3. LiteLLM forwards the converted request to Motor's `/v1/chat/completions` interface;
+1. The upstream client sends a request to LiteLLM using the Anthropic Messages protocol (`POST /v1/messages`).
+2. LiteLLM parses the Anthropic request format and converts it to the OpenAI Chat Completions format.
+3. LiteLLM forwards the converted request to Motor's `/v1/chat/completions` interface.
 4. Motor returns an OpenAI-format response, and LiteLLM converts it back to the Anthropic Messages response format (including SSE streaming events) and returns it to the client.
 
 Therefore, an Anthropic-protocol client can access a Motor service that only provides OpenAI-compatible interfaces through LiteLLM without modifying the request format. The actual compatibility also depends on the LiteLLM version and the backend inference engine capabilities; stop sequences and tool calls must be confirmed separately through [Stop Sequence Verification](#stop-sequence-verification) and [Tool Call Verification](#tool-call-verification); for the handling of other proprietary fields, see [FAQ](#backend-inference-engine-does-not-support-certain-parameters-causing-errors).
@@ -78,7 +78,7 @@ When the deployment machine can access the public network (PyPI), install online
 
     For the meaning of each field, see [Configuration](#configuration).
 
-3. Start the LiteLLM proxy.
+3. Start the LiteLLM Proxy.
 
     ```bash
     litellm --config config.yaml --port <LITELLM_PORT>
@@ -316,7 +316,7 @@ print(msg.content)
 
 ## FAQ
 
-### Calling `/v1/messages` Returns 404 or 401
+### Calling /v1/messages Returns 404 or 401
 
 - Returns 404: confirm that you installed `litellm[proxy]` (with the `[proxy]` extra), not just `litellm`; the Proxy routing is provided by that extra.
 - Returns 401: LiteLLM enables authentication when a master key is configured (`general_settings.master_key` or `LITELLM_MASTER_KEY`), and the request must carry that Key (for the passing method, see [Configuration](#configuration)). To disable authentication in a test environment, run `unset LITELLM_MASTER_KEY` before startup and remove `master_key` from the configuration.

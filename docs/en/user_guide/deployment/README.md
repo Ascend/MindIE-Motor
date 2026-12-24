@@ -305,9 +305,9 @@ On any server, perform the following operations:
       | single_d_instance_pod_num | int | ≥1 | Number of Pods into which 1 D instance is split. |
       | p_pod_npu_num | int | ≥1, up to 16 cards per Pod | Number of NPU cards used by each P Pod. |
       | d_pod_npu_num | int | ≥1, up to 16 cards per Pod | Number of NPU cards used by each D Pod. |
-      | data_parallel_size | int | ≥1 | Data parallel (DP) size |
-      | tensor_parallel_size | int | ≥1 | Tensor parallel (TP) size |
-      | pipeline_parallel_size | int | ≥1 | Pipeline parallel (PP) size |
+      | data_parallel_size | int | ≥1 | Data parallel (DP) size. |
+      | tensor_parallel_size | int | ≥1 | Tensor parallel (TP) size. |
+      | pipeline_parallel_size | int | ≥1 | Pipeline parallel (PP) size. |
 
 4. <a id="step0003"></a>Synchronize the startup script configuration.
 
@@ -567,7 +567,7 @@ The following operations are all performed on the master node of the Kubernetes 
   <tr><td align="left" width="220">Slurm</td><td align="left">An existing Slurm cluster submits and schedules the inference service as pipeline jobs.</td><td align="center" width="72"><a href="./slurm/README.md">Link</a></td></tr>
   <tr><th align="left" colspan="3"><strong style="font-weight:700">Independent scheduler deployment</strong></th></tr>
   <tr><td align="left" width="220">Coordinator standalone deployment</td><td align="left"></td><td align="center" width="72"><a href="./standalone.md">Link</a></td></tr>
-  <tr><td align="left" width="220">Enable Coordinator in the vLLM Ascend image</td><td align="left">Use the pre-installed Coordinator to route inference requests</td><td align="center" width="72"><a href="./vllm_ascend_coordinator.md">Link</a></td></tr>
+  <tr><td align="left" width="220">Enable Coordinator in the vLLM Ascend image</td><td align="left">Use the pre-installed Coordinator to route inference requests.</td><td align="center" width="72"><a href="./vllm_ascend_coordinator.md">Link</a></td></tr>
   <tr><th align="left" colspan="3"><strong style="font-weight:700">Third-party engine integration</strong></th></tr>
   <tr><td align="left" width="220">Controller RAS management</td><td align="left">The engine is started and assembled by the customer. Agents on each node register with the Controller, and the Controller only provides RAS capabilities.</td><td align="center" width="72"><a href="./third_party_engine_integration.md">Link</a></td></tr>
 </table>

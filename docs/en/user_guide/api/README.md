@@ -110,7 +110,7 @@ Profiling (performance collection) is triggered uniformly by the Coordinator. It
 
 >[!NOTE] Note
 >
-> - The Profiling interface is located on the Coordinator Observability port (`coordinator_obs_port`, default `1027`; K8s nodePort default `31017`). It is disabled by default and takes effect only after `motor_coordinator_config.profiling_config.enable=true` is configured.
+> - The Performance Collection Interface is located on the Coordinator Observability port (`coordinator_obs_port`, default `1027`; K8s nodePort default `31017`). It is disabled by default and takes effect only after `motor_coordinator_config.profiling_config.enable=true` is configured.
 > - The engine must configure `profiler-config` in `engine_config` (vLLM Ascend PyTorch Profiler). When an engine call fails, the target returns `failed`, and the reason is given in `detail`.
 > - Collection result files are written by each engine to its own `profiler-config.torch_profiler_dir`. The interface returns the `service` / `instance_id` / `role` / `dp_rank` and `profile_prefix` of each target for result attribution.
 
@@ -190,7 +190,7 @@ When the inference interfaces and the Controller's inventory, metrics, and alarm
 | param | Name of the parameter where the error occurred, or `null` if there is no corresponding parameter. |
 | code | Error code. Motor internal errors are integer HTTP status codes; engine errors unwrapped by the Render sidecar retain the original `code` (falling back to an integer HTTP status code when empty). |
 
-The above rules apply consistently to all six public inference interfaces (`/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/models`, `/v1/messages`, `/v1/messages/count_tokens`). Both the inference interfaces and the Controller observation query interfaces retain the `Allow` response header when a method mismatch returns `405`, and `HEAD` and `OPTIONS` responses are passed through directly. In an SSE stream that has already entered HTTP `200`, a complete JSON object error returned by the upstream engine is passed through as a single-line `data:` event (compressed to a single line when it contains line breaks); errors synthesized by Motor mid-stream also use the four-field structure above.
+The above rules apply consistently to all six public inference interfaces (`/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/models`, `/v1/messages`, `/v1/messages/count_tokens`). Both the inference interfaces and the Controller observation query interfaces retain the `Allow` response header when a method mismatch returns `405`, and `HEAD` and `OPTIONS` responses are passed through directly. In addition, when an SSE stream has already returned HTTP `200`, a complete JSON object error returned by the upstream engine is passed through as a single-line `data:` event (compressed to a single line when it contains line breaks); errors synthesized by Motor mid-stream also use the four-field structure above.
 
 Normalization buffers at most 64 KiB of the error response body by default; the Coordinator inference interface also links `exception_config.upstream_error_body_max_bytes` (not less than 64 KiB). When the error response body exceeds the buffer limit, an alarm is recorded and `message` falls back to the HTTP status phrase (for example, `Bad Request`). When the inference engine response body exceeds `upstream_error_body_max_bytes`, the forwarding layer first generates a JSON error response with a brief preview of the original text and returns it in the internal error format above.
 

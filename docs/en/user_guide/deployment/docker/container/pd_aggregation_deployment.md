@@ -1,6 +1,6 @@
 # Docker-based PD Aggregation Service Deployment on a Cloud Platform
 
-This document is **specifically a guide for deploying Motor in cloud platform scenarios (such as ModelArts)**. If you do not need a cloud platform for container management, see [Deploying Docker Services on Hosts](../host/pd_aggregation_deployment.md). In a cloud platform deployment, service containers are created by the user, and the Motor main process is started inside the container.
+This document is **specifically a guide for deploying Motor in cloud platform scenarios (such as ModelArts)**. If you do not need a cloud platform for Container management, see [Deploying Docker Services on Hosts](../host/pd_aggregation_deployment.md). In a cloud platform deployment, service containers are created by the user, and the Motor main process is started inside the container.
 
 ## Preparing the Image
 

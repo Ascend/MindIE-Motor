@@ -9,7 +9,7 @@ Under the Native Launch path, virtual inference is directly executed by NodeMana
 - Each NodeManager instance maintains a single virtual inference monitor (vLLM only), initially bound to DP0, and automatically migrates to the new DP Master after the DP scale-down is committed; it periodically probes the native engine GET /health, and idempotently starts the virtual inference loop after observing the current target READY for the first time.
 - Virtual inference requests are sent directly to the vLLM engine inference plane POST /v1/completions.
 - When virtual inference reaches the failure threshold, it only makes the endpoint present UNHEALTHY/ABNORMAL, without terminating the process or restarting the engine.
-- HeartbeatManager maps the runtime `UNHEALTHY` to the heartbeat `ABNORMAL`; after Daemon observes abnormal for 5 consecutive times, it triggers Pod self-termination and rescheduling (k8s restarts the container). Virtual inference itself does not directly kill the process; if engine relaunch is enabled, Controller may also receive the abnormal report and trigger an in-place engine restart.
+- HeartbeatManager maps the runtime `UNHEALTHY` to the heartbeat `ABNORMAL`; after Daemon observes abnormal for 5 consecutive times, it triggers Pod self-termination and rescheduling (K8s restarts the container). Virtual inference itself does not directly kill the process; if engine relaunch is enabled, Controller may also receive the abnormal report and trigger an in-place engine restart.
 
 Advantages of using the virtual inference feature:
 

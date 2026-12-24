@@ -29,7 +29,7 @@ Build machine requirements: aarch64 architecture, with access to the network add
 | vllm-ascend | `releases/v0.30.0` |
 | torch (vLLM build dependency) | 2.13.0+cpu |
 | torch (final runtime) | 2.10.0+cpu |
-| torch_npu | 2.10.0.post7 |
+| TorchNPU | 2.10.0.post7 |
 | triton-ascend | 3.6.0.post2 |
 | MindIE Motor | master branch source (3.1.0 inside the image at build time) |
 | Output image | `mindie-motor:0.30.0-cann9.2.1-a3-kylin-v11-motor`, about 25 GB |

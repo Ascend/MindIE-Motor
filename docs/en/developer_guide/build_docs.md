@@ -124,9 +124,10 @@ and orange is used for emphasis lines and focus outlines; text on an orange back
 Body links on dark pages use light purple `#B9ADFF` to ensure reading contrast.
 
 After updating, run the documentation build and check the home page, regular articles, mobile navigation, search, light/dark themes, and keyboard focus.
-The GitCode project avatar and the site logo of third-party knowledge bases are platform settings and are not controlled by the MkDocs configuration;
-they need to be updated by the maintainers of the corresponding platforms. The Read the Docs publication source and version are determined by the platform configuration,
-and the `trigger-readthedocs` workflow in the repository requests a rebuild after documentation changes that match the branch rules are pushed.
+
+The GitCode project avatar and the site logo of third-party knowledge bases are platform settings and are not controlled by the MkDocs configuration.
+
+they need to be updated by the maintainers of the corresponding platforms. The Read the Docs publication source and version are determined by the platform configuration, and the `trigger-readthedocs` workflow in the repository requests a rebuild after documentation changes that match the branch rules are pushed.
 
 ## Installing Dependencies
 
@@ -146,7 +147,7 @@ mkdocs serve
 
 Step 2: After successful startup, the terminal outputs information similar to the following:
 
-```text
+```output
 INFO     -  Building documentation...
 INFO     -  Cleaning site directory
 INFO     -  Documentation built in 1.23 s

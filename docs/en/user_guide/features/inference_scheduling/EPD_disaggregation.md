@@ -203,7 +203,7 @@ To deploy the EPD disaggregation feature in MindIE Motor, you only need to modif
 
    > [!NOTE]NOTE
    >
-   >- In the motor_deploy_config configuration, `e_instances_num` indicates the number of E instances, `single_e_instance_pod_num` indicates the number of pods occupied by each E instance, and `e_pod_npu_num` indicates the number of NPU cards occupied by the pod of each E instance.
+   >- In the motor_deploy_config configuration, `e_instances_num` indicates the number of E instances, `single_e_instance_pod_num` indicates the number of Pods occupied by each E instance, and `e_pod_npu_num` indicates the number of NPU cards occupied by the Pod of each E instance.
    >- Add the motor_engine_encode_config configuration. For the E-instance, the engine_config must include the `ec-transfer-config` setting with `ec_role` set to `ec_producer`. For details, see [vLLM Ascend EPD Disaggregation Feature Description](https://docs.vllm.ai/projects/ascend/en/latest/user_guide/feature_guide/epd_disaggregation.html).
    >- At the same time, the engine_config in motor_engine_prefill_config needs to include the `ec-transfer-config` setting with `ec_role` set to `ec_consumer`.
    >- In `infer_service_set` mode, `single_e_instance_pod_num` and `e_pod_npu_num` default to 1 when they are not configured; in `multi_deployment` mode, the default values of the engine Deployment template are used when they are not configured. Explicit configuration is recommended.

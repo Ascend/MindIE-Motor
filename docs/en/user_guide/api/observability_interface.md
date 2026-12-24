@@ -4,7 +4,7 @@ This document describes the operations and maintenance observability query inter
 
 ## Interface Description
 
-The Observability interface is used to query the O&M observation data aggregated by the Controller, including the model service list and alarm information. The interface is disabled by default and takes effect only after `observability_config.observability_enable=true` is configured.
+The Observability interface is used to query the O&M observability data aggregated by the Controller, including the model service list and alarm information. The interface is disabled by default and takes effect only after `observability_config.observability_enable=true` is configured.
 
 The Observability query interface uses an independent port:
 
@@ -30,7 +30,7 @@ Queries the running inventory of the current model service, returning model basi
 Request type: **GET**
 > URL: `http(s)://{IP}:{Port}/observability/inventory`
 
-For the IP and port, see [IP/Port and Configuration of the Observability Interface](./README.md#ipport-and-configuration-of-the-observation-interface)
+For the IP and port, see [IP/Port and Configuration of the Observability Interface](./README.md#ipport-and-configuration-of-the-observation-interface).
 
 **Request Parameters**
 
@@ -230,7 +230,7 @@ Queries and returns the unconsumed alarms, clear records, and event records from
 Request type: **GET**
 > URL: `http(s)://{IP}:{Port}/observability/alarms`
 
-For the IP and port, see [IP/Port and Configuration of the Observability Interface](./README.md#ipport-and-configuration-of-the-observation-interface)
+For the IP and port, see [IP/Port and Configuration of the Observability Interface](./README.md#ipport-and-configuration-of-the-observation-interface).
 
 **Request Parameters**
 
@@ -325,8 +325,8 @@ Controller / Coordinator
 
 >[!NOTE]NOTE
 >
-> - After a successful query, the interface removes the records returned this time from the corresponding `source_id` queue. This operation only indicates that the records have been consumed; it does not indicate that the fault has been recovered, nor does it generate an alarm clearance record.
-> - Upon alarm recovery, MindIE Motor generates a clearance record with `category=2` and `cleared=1` according to the clearance mechanism of the specific alarm. Alarm generation records are usually `category=1` and `cleared=0`.
+> - After a successful query, the interface removes the records returned this time from the corresponding `source_id` queue. This operation only indicates that the records have been consumed; it does not indicate that the fault has been recovered, nor does it generate an alarm clear record.
+> - Upon alarm recovery, MindIE Motor generates a clear record with `category=2` and `cleared=1` according to the clearance mechanism of the specific alarm. Alarm generation records are usually `category=1` and `cleared=0`.
 > - Event records are `category=3` and `cleared=1`, and are used to notify state changes that have already occurred; they do not maintain active alarm states. Here, `cleared=1` does not indicate that another alarm has been cleared.
 > - `0xFC001001` currently retains only the data model, and `0xFC001006` currently retains the data model and the receiving/parsing capability; the MindIE Motor main process does not actively generate these two types of records.
 
@@ -427,7 +427,7 @@ When an Endpoint heartbeat times out or its state is abnormal, the `0xFC001003` 
 
 | Category | Parameter Name | Parameter Description |
 | --- | --- | --- |
-| Location information, MOI, additional information | `servicename` | Component name `controller`. |
+| Location information, MOI, additional information | `service name` | Component name `controller`. |
 | Location information, MOI, additional information | `inst_type` | Currently, `p_inst_type or d_inst_type` is always output. |
 | Location information, MOI, additional information | `inst_id` | `job_name` of the abnormal instance. |
 | Location information, MOI, additional information | `service ip` | `POD_IP` of the Pod where Controller resides. |
@@ -762,7 +762,7 @@ To report the preceding records to CCAE, you can deploy CCAE Reporter. For the c
 
 ## Connecting to the CCAE Frontend Platform
 
-Cluster Computing Autonomous Engine (CCAE) is a cluster autonomous engine system. Motor can connect to CCAE through the CCAE Reporter in `examples/features/observability/ccae_reporter`. The Reporter collects Motor's alarms, logs, instance list, and metrics information and reports them to CCAE.
+Cluster Computing Autonomous Engine (CCAE) is a cluster autonomous engine system. MindIE Motor can connect to CCAE through the CCAE Reporter in `examples/features/observability/ccae_reporter`. The Reporter collects Motor's alarms, logs, instance list, and metrics information and reports them to CCAE.
 
 ### Configuring CCAE Information
 

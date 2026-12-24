@@ -38,7 +38,7 @@
 
         如果存在以下行则表示支持KASLR。
 
-        ```shell
+        ```text
         CONFIG_RANDOMIZE_BASE=y
         ```
 

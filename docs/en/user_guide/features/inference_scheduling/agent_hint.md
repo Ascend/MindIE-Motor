@@ -67,7 +67,7 @@ Common fields of the `X-Agent-Hint` request header (base64url-encoded JSON, padd
 
 | Dimension | Description |
 | --- | --- |
-| Hardware | No additional hardware restrictions; the following products have been verified: <ul><li>Atlas 800I A2s</li><li>Atlas 800I A3</li><li>Ascend 950PR&950DT products</li></ul> |
+| Hardware | No additional hardware restrictions; the following products have been verified: <ul><li>Atlas 800I A2</li><li>Atlas 800I A3</li><li>Ascend 950PR&950DT Series Products</li></ul> |
 | Deployment Scenario | Acts on the Coordinator inference plane; usable in PD disaggregation, PD aggregation, and Coordinator standalone deployment. |
 | Engine | At this stage, hints affect only scheduling and affinity; they are not delivered to the engine and do not change the engine KV eviction policy. |
 | Feature Mutual Exclusion | None; it can be enabled incrementally on the existing baseline. |

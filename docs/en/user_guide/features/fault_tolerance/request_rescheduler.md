@@ -141,7 +141,7 @@ A Chat Completions streaming request has returned part of the content, and HTTP 
 
 **Cause Analysis**
 
-Continuation after output for Chat Completions needs to be converted into a Completions token ID request. If the request uses `n>1`, tool calling, Logprobs, non-text multimodal input, or a structured response format, the Coordinator cannot guarantee semantic consistency before and after the conversion, so it aborts rescheduling and returns HTTP 502.
+Continuation after output for Chat Completions needs to be converted into a Completions token ID request. If the request uses `n>1`, tool calling, logprobs, non-text multimodal input, or a structured response format, the Coordinator cannot guarantee semantic consistency before and after the conversion, so it aborts rescheduling and returns HTTP 502.
 
 **Solution**
 

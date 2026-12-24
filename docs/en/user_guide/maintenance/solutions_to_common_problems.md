@@ -14,7 +14,7 @@ The MoE EP solution includes general-purpose compute nodes and intelligent compu
 
 Run the following command on the master node to check whether the Pod status of Calico and kube-proxy is abnormal.
 
-```
+```bash
 kubectl get pod -A -owide
 ```
 
@@ -49,7 +49,7 @@ If none of the preceding methods can solve the problem, run `kubectl describe po
 
 **Symptom**
 
-The service fails to call torch_npu. Check the logs of the P (Prefill) or D (Decode) node. The following error is displayed:
+The service fails to call TorchNPU. Check the logs of the P (Prefill) or D (Decode) node. The following error is displayed:
 
 ![](../../imgs/example_abnormal_getACL.png)
 
@@ -99,7 +99,7 @@ Run the `kubectl get pod -A -owide` command. The Pod in the `mindie-motor` names
 **Cause Analysis**
 
 - Kubernetes version earlier than 1.23: Kubernetes operates through the Docker API, and images are stored in Docker storage.
-- Kubernetes version later than 1.23: Kubernetes communicates with the container runtime through CRI. By default, containerd is used and Docker is not involved.
+- Kubernetes version later than 1.23: Kubernetes communicates with the container runtime through CRI. By default, Containerd is used and Docker is not involved.
 
 **Solution**
 

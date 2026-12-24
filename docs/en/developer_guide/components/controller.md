@@ -1,6 +1,6 @@
 # Controller
 
-This document introduces the Controller module, which manages the full lifecycle of all inference instances (registration, assembly, engine startup, heartbeat monitoring, fault isolation, and automatic recovery). It is intended for developers and O&M personnel who deploy and maintain inference clusters based on MindIE Motor.
+This document introduces the Controller module, which manages the full lifecycle of all inference instances (registration, assembly, engine startup, heartbeat monitoring, fault isolation, and automatic recovery). This document is intended for developers and O&M personnel who deploy and maintain inference clusters based on MindIE Motor.
 
 ## Overview
 
@@ -384,8 +384,8 @@ The assembly process of `InstanceAssembler` is completed through the collaborati
 
 1. **Assembly polling thread** (_instances_assembler_loop)
 
-   - Checks whether all node managers of the instance have been registered (via is_endpoints_enough(), or determined by `nnodes` for cross-node PCP).
-   - Filters out abnormal node managers (_filter_abnormal_endpoints()).
+   - Checks whether all NodeManagers of the instance have been registered (via is_endpoints_enough(), or determined by `nnodes` for cross-node PCP).
+   - Filters out abnormal NodeManagers (_filter_abnormal_endpoints()).
    - Marks the instance as ASSEMBLED after all are ready.
 
 2. **Start command sending thread** (_start_command_sender)
@@ -511,7 +511,7 @@ The standby does not run business modules (InstanceManager, FaultManager, and so
 > [!NOTE] Note
 > Persistence is not synchronized in real time (it is triggered only on state changes), so an active-standby switchover may lose the last few unpersisted state changes. This is acceptable for instance management: unpersisted states can usually be repaired by NodeManager's re-registration mechanism.
 
-### Fault Awareness and Recovery: Multi-Source Fusion + Policy Tiering
+### Fault Awareness and Recovery: Multi-Source Fusion and Policy Tiering
 
 #### Three Fault Perception Paths
 

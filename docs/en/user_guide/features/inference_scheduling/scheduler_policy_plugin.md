@@ -198,7 +198,7 @@ Round-robin, load balancing, KV cache affinity, and dynamic bucket scheduling ar
    Keep the existing built-in policies: `prefill_scheduler_type` is the default and fallback policy for P/U/E, and `decode_scheduler_type` is the default and fallback policy for D. When a role is not configured, or the plugin is busy, faulty, or timed out, the built-in policy originally configured for that role is used. Deleting `policy_plugin` or setting it to `[]` disables all plugins and does not create child processes.
 
    After successful configuration, the customer plugin takes over candidate ranking for that role. When the customer plugin is used successfully, the built-in KV affinity query or dynamic bucket is not run, and `matched` and `hit_rate` in the log are `None`. These built-in policies are executed when the corresponding role falls back.
-   Each Worker has at most four plugin child processes.
+   In addition, Each Worker has at most four plugin child processes.
 
    The single-object `policy_plugin: {"name": ..., "roles": [...]}` of the old draft explicitly reports a migration error; it must be changed to an outer list, and the key `roles` must be changed to a `role` array; the old `["prefill", "union"]` can be kept in a new item.
    A missing role/name, an unknown key, a duplicated role, an empty role array, or an illegal budget is a configuration error and cannot be ignored by relying on runtime fallback. For the complete migration example, see the [design document](../../../../zh/design/scheduler_policy_plugin.md).

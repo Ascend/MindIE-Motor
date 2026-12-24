@@ -47,7 +47,7 @@ The service has been deployed according to [PD disaggregation service deployment
 ### Usage Scenarios
 
 - Fault rescheduling scenario: If a fault occurs after the initial instance is started, weights are automatically pulled from ACTIVE instances of the **same role** during rescheduling.
-- Instance scale-out scenario: When P/D/U instances have been deployed and are running normally, if scale-out is required, the scaled-out nodes automatically pull weights from ACTIVE instances of the **same role**, without cold loading weights from disk.
+- Instance scale-out scenario: When Prefill/Decode/Union instances have been deployed and are running normally, if scale-out is required, the scaled-out nodes automatically pull weights from ACTIVE instances of the **same role**, without cold loading weights from disk.
 
 Both scenarios share the same configuration and the same procedure:
 

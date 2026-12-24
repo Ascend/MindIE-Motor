@@ -119,7 +119,7 @@ The inference engine is **vLLM**, and **vLLM-Ascend** is the plugin that enables
 
 Deployment link: Deployer → K8s Pod → Controller / Coordinator / NodeManager → vLLM (including loading weights into device memory).
 
-Compare symptoms by stage: K8s pod, K8s node, deployment UI, showlog, and device memory.
+Compare symptoms by stage: K8s Pod, K8s node, deployment UI, showlog, and device memory.
 
 ## Successful Deployment Example
 
@@ -170,7 +170,9 @@ The inference request curl succeeds (success criterion):
 
 ```bash
 [root@node-1]# curl http://192.168.1.1:31015/v1/completions -H "Content-Type: application/json" -d '{"model":"qwen","prompt":"who are you?","max_tokens":32}'
+```
 
+```output
 {"id":"cmpl-xxxxxxxxxxxxxxxx","object":"text_completion","created":1787744836,"model":"qwen","choices":[{"index":0,"text":" I am a large language model created by Alibaba Cloud. I am called Qwen. How can I assist you today?","logprobs":null,"finish_reason":"stop","stop_reason":151643,"prompt_logprobs":null,"routed_experts":null}],"service_tier":null,"system_fingerprint":"vllm-0.23.0-xxxxxxxx","usage":{"prompt_tokens":4,"total_tokens":29,"completion_tokens":25,"prompt_tokens_details":{"cached_tokens":0}},"kv_transfer_params":null}
 ```
 
@@ -300,7 +302,7 @@ Environment issues may be machine network problems, NPU and CPU status, K8s comp
 
 <a id="deployer-node-selector-mismatch"></a>
 
-### nodeSelector Scheduling Failure**
+### nodeSelector Scheduling Failure
 
 **Symptom**
 
@@ -331,7 +333,7 @@ If the event contains content similar to the following, it is a nodeSelector sch
 
 **Solution**
 
-Check whether the `prefill_node_selector` / `decode_node_selector` in user_config (as well as the controller and coordinator node_selector) match the cluster node labels.
+Check whether the `prefill_node_selector` / `decode_node_selector` in user_config (as well as the Controller and Coordinator node_selector) match the cluster node labels.
 
 ```bash
 kubectl get nodes --show-labels
@@ -355,7 +357,7 @@ mindie-motor                vllm-d0-6bd7477df4-xxxxx                   1/1     R
 mindie-motor                vllm-p0-65cc85fcc5-xxxxx                   1/1     Running            0               2m10s   192.168.1.23   node-3             <none>           <none>
 ```
 
-The controller log in showlog prints:
+The Controller log in showlog prints:
 
 ```output
 Current node role: ROLE=controller
@@ -411,7 +413,7 @@ mindie-motor                vllm-d0-67b88d9d74-xxxxx                    1/1     
 mindie-motor                vllm-p0-bb66b56f-xxxxx                      1/1     Running            0               5m14s   192.168.1.23   node-3             <none>           <none>
 ```
 
-The coordinator log in showlog prints:
+The Coordinator log in showlog prints:
 
 ```output
 Current node role: ROLE=coordinator
@@ -593,7 +595,7 @@ Change the Prefill `log_level` back to `INFO` (or delete that `motor_nodemanger_
 
 **Symptom**
 
-The K8s query of Pods shows that the controller and coordinator remain 1/1, while the engine Pod repeatedly exits. At the captured restart moment, Terminating may overlap with Pending; the engine has no readiness probe, and may show 1/1 again after a while. In this case, look at AGE / RESTARTS, not just the status code.
+The K8s query of Pods shows that the Controller and Coordinator remain 1/1, while the engine Pod repeatedly exits. At the captured restart moment, Terminating may overlap with Pending; the engine has no readiness probe, and may show 1/1 again after a while. In this case, look at AGE / RESTARTS, not just the status code.
 
 ```bash
 [root@node-1 user]# kubectl get pods -A -owide | grep mindie-motor

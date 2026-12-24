@@ -78,7 +78,7 @@ curl -X GET "http://{IP}:{Port}/metrics?format=opentelemetry"
 
 The `type` parameter controls the aggregation granularity of metrics. Different views inject different dimension labels:
 
-| Value | Aggregation Granularity | Injected Tag | Purpose |
+| Value | Aggregation Granularity | Injected Label | Purpose |
 |------|----------|----------|------|
 | `full` (default) | Cluster-wide (SERVICE) | None | Prometheus scraping, aggregating global metrics into a single value |
 | `instance` | Instance-level (INSTANCE) | `instance_id`, `role` | Distinguishing data of different instances for cross-instance comparison and troubleshooting |
@@ -91,11 +91,11 @@ The `type` parameter controls the aggregation granularity of metrics. Different 
 > - The `full` view is suitable for direct Prometheus scraping. When the `role` view does not specify the `role` parameter, each role is aggregated independently and then concatenated into a single text, so the same metric name appears multiple times (each with its own `role` label), which is normal.
 > - Except for the `dp` view, all other views undergo semantic aggregation (for details, see [Data Processing Description](#data-processing-description)).
 
-## Response Example (`format=prometheus`, default)
+## Response Example (format=prometheus, default)
 
 The response is in Prometheus text format, with `Content-Type: text/plain`.
 
-**Response example (`type=full`)**
+**Response example (type=full)**
 
 ```text
 # HELP vllm:num_requests_running Number of requests in model execution batches.
@@ -109,7 +109,7 @@ vllm:kv_cache_usage_perc{model_name="Qwen2.5-7B-Instruct"} 0.585
 motor:active_prefill_workers 2.0
 ```
 
-**Response example (`type=instance`)**
+**Response example (type=instance)**
 
 ```text
 # HELP vllm:num_requests_running Number of requests in model execution batches.
@@ -123,7 +123,7 @@ vllm:kv_cache_usage_perc{instance_id="0",role="prefill",model_name="Qwen2.5-7B-I
 vllm:kv_cache_usage_perc{instance_id="2",role="decode",model_name="Qwen2.5-7B-Instruct"} 0.72
 ```
 
-**Response example (`type=role&role=prefill`)**
+**Response example (type=role&role=prefill)**
 
 ```text
 # HELP vllm:num_requests_running Number of requests in model execution batches.
@@ -134,7 +134,7 @@ vllm:num_requests_running{role="prefill",model_name="Qwen2.5-7B-Instruct"} 20.0
 vllm:kv_cache_usage_perc{role="prefill",model_name="Qwen2.5-7B-Instruct"} 0.535
 ```
 
-**Response example (`type=dp`)**
+**Response example (type=dp)**
 
 ```text
 # HELP vllm:num_requests_running Number of requests in model execution batches.
@@ -143,7 +143,7 @@ vllm:num_requests_running{dp_rank="0",role="prefill",instance_id="0",pod_ip="192
 vllm:num_requests_running{dp_rank="1",role="prefill",instance_id="0",pod_ip="192.168.1.11",model_name="Qwen2.5-7B-Instruct"} 8.0
 ```
 
-**Response example (`type=node`)**
+**Response example (type=node)**
 
 ```text
 # HELP vllm:num_requests_running Number of requests in model execution batches.
@@ -151,7 +151,7 @@ vllm:num_requests_running{dp_rank="1",role="prefill",instance_id="0",pod_ip="192
 vllm:num_requests_running{pod_ip="192.168.1.10",role="prefill",model_name="Qwen2.5-7B-Instruct"} 4.0
 ```
 
-## Response Example (`format=opentelemetry`)
+## Response Example (format=opentelemetry)
 
 The response is an OpenTelemetry-compatible JSON structure with `Content-Type: application/json`. All views support this format, and the data content is consistent with the Prometheus format, with only structural conversion applied.
 
@@ -323,8 +323,8 @@ Key points of the calculation rules:
 - **Degradation when KV information is missing**: When the engine does not expose `vllm:cache_config_info` (or parsing fails) the KV
   constraint is skipped automatically, `N_d` is determined only by the throughput constraint, and a one-time WARNING is recorded (it can be triggered again
   after K recovers).
-- **Not output in PD hybrid deployment**: Capacity planning metrics are calculated only for prefill / decode role instances, and the P/D hybrid
-  (hybrid / union) deployment does not output the P/D side capacity planning metrics described above.
+- **Not output in PD hybrid deployment**: Capacity planning metrics are calculated only for prefill / decode role instances, and the PD hybrid
+  (hybrid / union) deployment does not output the PD side capacity planning metrics described above.
 - **Suggestion signal not executed**: Motor only outputs the `motor:pd_ratio_suggested` signal and does not modify
   any instance count or Kubernetes resource based on it; the execution is performed by an external controller.
 
@@ -406,7 +406,7 @@ When `kv_cache_store_config` (Mooncake/Memcache) is configured, KV Store summary
 The Coordinator performs all data processing internally at the `/metrics` endpoint, so callers directly obtain data in the final format without any secondary processing. The processing details are as follows:
 
 - **Collection period**: A background thread collects all Engine metrics and re-aggregates them according to `prometheus_metrics_config.reuse_time` (default `3` seconds), and views are cached by collection version.
-- **Aggregation semantics**: Counter and status/queue Gauge metrics are summed; cache-type Gauge metrics use the average value; hot-spot resource Gauge metrics use the maximum value; histograms merge buckets; metadata-type metrics pass through directly.
+- **Aggregation semantics**: Counter and status/queue Gauge metrics are summed; cache-type Gauge metrics use the average value; hotspot resource Gauge metrics use the maximum value; histograms merge buckets; metadata-type metrics pass through directly.
 - **Internal label cleanup**: The Engine internal label `engine="<id>"` is stripped and not exposed externally.
 - **Timestamp series cleanup**: Timestamp series ending with `_created` (a Prometheus convention) are discarded.
 - **Negative value handling**: Only Gauge metrics allow negative values; negative values in Counter or histogram metrics are treated as corrupted, and the corresponding sample line is discarded.
@@ -453,7 +453,7 @@ Usage recommendations:
 Request type: **GET**
 > URL: `http(s)://{IP}:{Port}/instance/metrics`
 
-For the IP and port, see [IP/Port and Configuration of the Metrics Interface](./README.md#ipport-and-configuration-of-the-metrics-interface)
+For the IP and port, see [IP/Port and Configuration of the Metrics Interface](./README.md#ipport-and-configuration-of-the-metrics-interface).
 
 **Response Example**
 

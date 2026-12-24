@@ -5,7 +5,7 @@ With one Ascend server and one Docker image, you can start a PD disaggregation i
 This document uses **an Atlas 800I A2, Qwen3-8B, and one Prefill instance and one Decode instance** as an example.
 
 >[!NOTE] Note
->For complete single-container instructions, see [Docker-based Single-Container Service Deployment](./deployment/docker/single_container.md). For multi-machine or production environments, use [K8s PD Disaggregation Deployment](./deployment/README.md#k8s-pd-disaggregation) or [Docker-based Multi-Container PD Disaggregation](./deployment/docker/host/pd_disaggregation_deployment.md). For the PD disaggregation principle, see [PD Disaggregation](./features/inference_scheduling/pd_disaggregation.md).
+>For complete single-container instructions, see [Docker-based Single-Container Service Deployment](./deployment/docker/single_container.md). For multi-machine or production environments, use [K8s PD Disaggregation Deployment](./deployment/README.md#k8s-pd-disaggregation) or [Docker-based Multi-Container PD Disaggregation Service Deployment](./deployment/docker/host/pd_disaggregation_deployment.md). For the PD disaggregation principle, see [PD Disaggregation](./features/inference_scheduling/pd_disaggregation.md).
 
 ## Environment Requirements
 

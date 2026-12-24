@@ -2,7 +2,7 @@
 
 ## Deploying Multiple Motor Services in the Same Cluster
 
-If multiple sets of PD instances are deployed in the same k8s cluster, there will be correspondingly multiple sets of Coordinator and Controller instances. In this case, you need to configure different ports for different Coordinator instances to avoid port conflicts.
+If multiple sets of PD instances are deployed in the same K8s cluster, there will be correspondingly multiple sets of Coordinator and Controller instances. In this case, you need to configure different ports for different Coordinator instances to avoid port conflicts.
 
 The default port of a Coordinator instance is 31015. If two sets of PD instances are deployed onsite, the ports of the two corresponding Coordinator instances are 31015 and 31016 respectively. The steps for modifying the ports are as follows:
 

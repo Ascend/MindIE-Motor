@@ -2,7 +2,7 @@
 
 ## Feature Introduction
 
-The Mooncake backend implements cross-engine KV Cache sharing through a distributed shared memory pooling mechanism and is natively integrated by vLLM Ascend, so **no additional components need to be installed**. This feature allows Prefill engines to store KV Cache into a shared pool and Decode engines to read it from the pool, implementing KV cache reuse in PD disaggregation scenarios and reducing repeated computation.
+The Mooncake backend implements cross-engine KV Cache sharing through a distributed shared memory pooling mechanism and is natively integrated by vLLM Ascend, so **no additional components need to be installed**. This feature allows Prefill engines to store KV Cache into a shared pool and Decode engines to read it from the pool, implementing KV Cache reuse in PD disaggregation scenarios and reducing repeated computation.
 
 ### How It Works
 
@@ -24,7 +24,7 @@ Mooncake pooling has two deployment modes (store_mode values), which differ in w
 - **P2P direct transfer**: Supports direct KV transfer from Prefill to Decode (MooncakeConnectorV1) without going through the storage pool, reducing transfer latency.
 - **Automatic eviction**: Supports an automatic eviction mechanism based on the watermark (eviction_high_watermark_ratio / eviction_ratio), which automatically evicts old data when the pooled space usage reaches the threshold.
 - **Multi-service sharing**: Supports cross-service sharing of the KV storage pool through the target_job_id configuration.
-- **Multi-hardware adaptation**: Supports multiple hardware platforms such as Ascend 950PR products, Atlas 800I A3 super-node servers, Atlas 800I A2s, and others.
+- **Multi-hardware adaptation**: Supports multiple hardware platforms such as Ascend 950PR products, Atlas 800I A3 super-node servers, Atlas 800I A2, and others.
 
 ### Constraints and Limitations
 

@@ -26,7 +26,7 @@ fi
 
 `boot.sh` is executed when the Engine Pod starts. UCM is installed only for Prefill here, because Decode does not load `UCMConnector`. Ensure that the wildcard matches only one wheel.
 
-## Modifying `user_config.json`
+## Modifying user_config.json
 
 Copy `model_configs/vllm/ucm_pd/user_config.json`, and then modify the following parts according to the actual environment.
 

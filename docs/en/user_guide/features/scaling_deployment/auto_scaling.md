@@ -38,7 +38,7 @@ HPA (Horizontal Pod Autoscaler) obtains the engine-level load metrics aggregated
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-1. MindIE Motor Coordinator collects Prometheus metrics from all engine Pods, aggregates them by semantics, and exposes them through the /metrics endpoint.
+1. MindIE Motor Coordinator collects Prometheus metrics from all Engine Pods, aggregates them by semantics, and exposes them through the /metrics endpoint.
 2. The metric integration component converts Coordinator metrics into the Kubernetes External Metrics API: External Metrics Adaptor connects to the Coordinator directly; alternatively, the metrics are scraped by Prometheus and then registered as External metrics by Prometheus Adapter.
 3. The HPA obtains load data from the External Metrics API and compares it with the target thresholds configured by the user.
 4. When the metrics continuously exceed the thresholds, the HPA increases the number of replicas through Infer Operator or RBG ScalingAdapter; when they fall below the thresholds, it decreases the number of replicas.

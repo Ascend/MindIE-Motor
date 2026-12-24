@@ -350,7 +350,7 @@ Required only when `scheduler_type=kv_cache_affinity`. For the complete field li
 }
 ```
 
-- `npu_endpoint` must be consistent with the P engine's `--kv-events-config`; `block_size` must align with the main attention group's event granularity. For conventional models it equals the engine's `--block-size` (default 128), while DeepSeek V4 / hybrid KV models may differ; see [block_size Reference for Common Models](../features/inference_scheduling/kvcache_affinity.md#model-block-size). Otherwise the hit ratio is always 0.
+- `npu_endpoint` must be consistent with the P engine's `--kv-events-config`; `block_size` must align with the main attention group's event granularity. For conventional models it equals the engine's `--block-size` (default 128), while DeepSeek-V4 / hybrid KV models may differ; see [block_size Reference for Common Models](../features/inference_scheduling/kvcache_affinity.md#model-block-size). Otherwise the hit ratio is always 0.
 - By default, KV events are subscribed by the port of `npu_endpoint` plus the DP rank.
 - When multiple Prefill instances are deployed on the same machine and the DP rank of each instance starts from 0, you can explicitly specify a different starting port for each instance.
 - The parameter order is consistent with the order of the `--prefill` groups, and within a group each DP uses the starting port plus the endpoint id:

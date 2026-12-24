@@ -52,7 +52,7 @@ flowchart LR
 | Inference engine | Only **vLLM** is supported (it depends on the Render token-only interface). |
 | Feature mutual exclusion | <ul><li>Can be used together with KV cache affinity scheduling, PD disaggregation, scaling, and faulty request rescheduling.</li><li>`render_config.backend=python` and `render_config.enable_token_only_decode=true` must be set, and both streaming and non-streaming requests uniformly use Token In, token-only Generate, and Derender; streaming requires vLLM >= 0.27.0, and performance as well as advanced scenarios such as reasoning/tool call need to be verified for the specific version.</li><li>**Only `/v1/chat/completions` and `/v1/completions` are supported**: other APIs do not yet have a complete obfuscation and Derender chain, so when any obfuscation switch is enabled, paths such as `/v1/responses` and `/v1/messages` directly return HTTP 501 and will not fall back to the local tokenizer, avoiding sending the plaintext prompt to the obfuscated-weight engine.</li><li>**No fallback**: When Render is unavailable, the Coordinator does not fall back to the local tokenizer (otherwise plaintext tokens would enter the engine); the request fails directly (this applies as soon as any obfuscation switch is enabled).</li></ul> |
 | Software dependency | <ul><li>ai-asset-obfuscate: The official MindIE Motor image already bundles this dependency (see [Environment Preparation](#environment-preparation)), and its version must be the same as the SDK version used to generate the obfuscated weights offline.</li><li>The obfuscated weights must be generated with **the same SDK version, the same seed, the same `token_white_list`/`vocab_size`**, and the same visual geometry (`patch_size`/`merge_size`/`temporal_patch_size`/`longest_edge`/`shortest_edge`); otherwise the results will be corrupted.</li></ul> |
-| Other limitations | <ul><li>All obfuscation-related parameters are model/weight related, and the code provides no built-in default values: `token_white_list` and `seed_content` must be configured explicitly; `vocab_size` and the image geometry (5 items such as `patch_size`) **can be omitted** — when not configured, they are read automatically from the served weight directory, and explicit configuration always takes precedence (see [Parameter Source](#parameter-source) for where the values come from).</li><li>`token_white_list` **cannot be derived from the model directory** (it is not recorded in the model metadata) and can only be provided by the offline weight obfuscation party; a missing or extra entry will not raise an error, but will cause token misalignment.</li><li>Automatically read parameters are validated again after parsing: if an allowlist ID exceeds the parsed `vocab_size`, or if the parsed `longest_edge < shortest_edge`, startup is rejected directly instead of running with inconsistent parameters.</li><li>`seed_content` can restore the vocabulary permutation, so it must be kept with the same permissions as the obfuscated weights, injected through controlled configuration, and must never enter the code repository, logs, or screenshots.</li><li>The engine caches multimodal tensors by `mm_hash`: **after changing the SDK version or the obfuscation implementation, the engine must be restarted (or the images must be changed)**, otherwise images with the same hash will hit the old cache.</li><li>Obfuscated token IDs belong to the "physical vocabulary", so any cross-instance token statistics/reconciliation must be interpreted by physical ID.</li><li>When obfuscation is enabled and thinking takes effect, if the client does not explicitly pass `temperature`, the Coordinator enforces greedy decoding (`temperature=0`); pass the parameter explicitly if the sampling behavior needs to be retained.</li></ul> |
+| Other limitations | <ul><li>All obfuscation-related parameters are model/weight related, and the code provides no built-in default values: `token_white_list` and `seed_content` must be configured explicitly; `vocab_size` and the visual geometry (5 items such as `patch_size`) **can be omitted** — when not configured, they are read automatically from the served weight directory, and explicit configuration always takes precedence (see [Parameter Source](#parameter-source) for where the values come from).</li><li>`token_white_list` **cannot be derived from the model directory** (it is not recorded in the model metadata) and can only be provided by the offline weight obfuscation party; a missing or extra entry will not raise an error, but will cause token misalignment.</li><li>Automatically read parameters are validated again after parsing: if an allowlist ID exceeds the parsed `vocab_size`, or if the parsed `longest_edge < shortest_edge`, startup is rejected directly instead of running with inconsistent parameters.</li><li>`seed_content` can restore the vocabulary permutation, so it must be kept with the same permissions as the obfuscated weights, injected through controlled configuration, and must never enter the code repository, logs, or screenshots.</li><li>The engine caches multimodal tensors by `mm_hash`: **after changing the SDK version or the obfuscation implementation, the engine must be restarted (or the images must be changed)**, otherwise images with the same hash will hit the old cache.</li><li>Obfuscated token IDs belong to the "physical vocabulary", so any cross-instance token statistics/reconciliation must be interpreted by physical ID.</li><li>When obfuscation is enabled and thinking takes effect, if the client does not explicitly pass `temperature`, the Coordinator enforces greedy decoding (`temperature=0`); pass the parameter explicitly if the sampling behavior needs to be retained.</li></ul> |
 
 ## Using the Feature
 
@@ -93,7 +93,7 @@ flowchart LR
 
 ### Parameter Source
 
-All data obfuscation parameters are model-related parameters, and the code provides no built-in default values. **The image geometry can be left unconfigured**: when it is not configured, the Coordinator reads it automatically from the served weight directory, and explicitly configured values always take precedence; the remaining parameters are configured according to the sources in the following table:
+All data obfuscation parameters are model-related parameters, and the code provides no built-in default values. **The visual geometry can be left unconfigured**: when it is not configured, the Coordinator reads it automatically from the served weight directory, and explicitly configured values always take precedence; the remaining parameters are configured according to the sources in the following table:
 
 (`/data/weights/<model directory>` is used as the served weight directory; the content of the relevant files is the same in the original weights and in the obfuscated weights)
 
@@ -289,7 +289,7 @@ The following steps use Qwen3-VL-30B-A3B on 4 cards (P 2 + D 2, TP=2) as an exam
 
 ## FAQs
 
-### Request Return 503, Detail Is `failed to obfuscate Render image items: AttributeError: ... has no attribute 'image_render_obf'`
+### Request Return 503, Detail Is failed to obfuscate Render image items: AttributeError: ... has no attribute 'image_render_obf'
 
 **Problem Description**
 
@@ -304,7 +304,7 @@ The `ai-asset-obfuscate` version in the environment does not support the Render 
 1. Confirm the version in the Coordinator container: `python -c "import ai_asset_obfuscate, importlib.metadata as m; print(m.version('ai-asset-obfuscate'))"`, which must be consistent with the SDK version used to generate the obfuscation weights offline (aligned with `ai-asset-obfuscate==26.0.22` in the current MindIE Motor image/`requirements.txt`).
 2. Redeploy using the official MindIE Motor image that contains this SDK version, or restart the Coordinator container.
 
-### The Log Shows Obfuscation Is Enabled, but the Answer for the Same Image Never Changes (For Example, It Always Returns `"gray"`)
+### The Log Shows Obfuscation Is Enabled, but the Answer for the Same Image Never Changes (For Example, It Always Returns "gray")
 
 **Problem Description**
 
@@ -319,7 +319,7 @@ The engine caches multimodal tensors by `mm_hash`. The image hash is computed by
 1. Restart the Prefill / Decode instances (`kubectl delete pod <prefill/decode-pod> -n <namespace>`), or verify with a different image whose content (and therefore hash) differs.
 2. When verifying a new chain, prefer rebuilding the entire namespace to ensure the engine is loaded fresh.
 
-### Request Return 503 `ai-asset-obfuscate is unavailable` or `ai-asset-obfuscate vision API is unavailable: ObfException: Failed To Load Library.`
+### Request Return 503 ai-asset-obfuscate is unavailable or ai-asset-obfuscate vision API is unavailable: ObfException: Failed To Load Library
 
 **Problem Description**
 
@@ -345,7 +345,7 @@ The service is available but the output is clearly abnormal.
 
 The online `seed_content`, `token_white_list`, `vocab_size`, or `image_config` visual geometry is inconsistent with the offline obfuscation weights, or the weights themselves were not generated with the same SDK version, and:
 
-- **Geometry inconsistency** is a **silent failure**: the SDK only logs a warning and returns the payload as-is, meaning the request is actually not obfuscated (see [pixel_values D=... != expected ... in logs, but the request succeeds](#faq-geometry-mismatch));
+- **Geometry inconsistency** is a **silent failure**: the SDK only logs a warning and returns the payload as-is, meaning the request is actually not obfuscated (see [pixel_values D=... != expected ... in logs, but the request succeeds](#faq-geometry-mismatch)).
 - **Allowlist inconsistency** (missing/extra entries) likewise does not raise an error: tokens in the allowlist are fixed points of the replacement, and omitting one will incorrectly replace it, causing token misalignment.
 
 **Solution Steps**
@@ -385,7 +385,7 @@ Render loads the image processor for the first time (cold start, about 22s) and 
 
 <a id="faq-geometry-mismatch"></a>
 
-### Log Shows `pixel_values D=... != expected ...`, but the Request Succeeds
+### Log Shows pixel_values D=... != expected ..., but the Request Succeeds
 
 **Problem Description**
 

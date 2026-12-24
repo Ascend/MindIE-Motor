@@ -1,6 +1,6 @@
 # Service Topology and Deployment Modes
 
-MindIE Motor supports two service topologies and four deployment modes. This document explains the related content to avoid confusion among users.
+MindIE Motor supports two service topologies and four deployment modes. This document describes the two service topologies and four deployment modes of MindIE Motor, as well as the pre-deployment security check and HTTPS verification, to help users choose an appropriate deployment mode.
 
 **Table 1** Service Topology and Deployment Modes
 

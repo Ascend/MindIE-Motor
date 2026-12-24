@@ -20,7 +20,7 @@ Engine instance /metrics ──> Coordinator MetricsCollector (background thread
 - The Obs process is independent of the Mgmt / inference processes, so metric queries do not affect the inference chain.
 - **The only recommended way to obtain metrics is `GET /metrics` on the Coordinator Obs port**; `/observability/metrics` on the Controller side is a deprecated forwarding proxy (internally calling the Coordinator `/metrics`), retained only for compatibility.
 - **The current `/metrics` does not validate the API Key**; when the NodePort (default `31017`) is exposed outside the cluster, configure network access control (NetworkPolicy / security group), or enable TLS for the Obs port as needed (`mgmt_tls_config.enable_tls`).
-- Default ports: within the K8s cluster, `coordinator_obs_port` (default `1027`) is used; outside the cluster, the `nodePort` of the Service `mindie-motor-coordinator-obs` (default `31017`) is used. The protocol is controlled by `mgmt_tls_config.enable_tls` (`true` means https).
+- Default ports: within the K8s cluster, `coordinator_obs_port` (default `1027`) is used; outside the cluster, the `nodePort` of the Service `mindie-motor-coordinator-obs` (default `31017`) is used. The protocol is controlled by `mgmt_tls_config.enable_tls` (`true` means HTTPS).
 
 ## Request Parameter Quick Reference
 
@@ -93,8 +93,8 @@ When not using the one-click stack, you only need to ensure that the Coordinator
 
 For the scraping configuration conventions, see [`examples/features/observability/stack/prometheus/prometheus.yml`](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/features/observability/stack/prometheus/prometheus.yml). Key points:
 
-- Coordinator metrics: `metrics_path: /metrics`, different views are distinguished by different jobs (`/metrics?type=instance`, `/metrics?type=role&role=prefill`, etc.), and the `motor_component` / `motor_metric_scope` labels are applied;
-- Engine metrics: scrape the Engine `/metrics` directly, and **make sure to enable `honor_labels: true`**: the samples exposed by the Engine already carry application labels such as `model_name` and `engine`; when enabled, Prometheus keeps the application-side labels instead of renaming them (`exported_*`) on scrape conflicts; scrape target labels such as `instance_id` / `pd_role` are injected via `static_configs`;
+- Coordinator metrics: `metrics_path: /metrics`, different views are distinguished by different jobs (`/metrics?type=instance`, `/metrics?type=role&role=prefill`, etc.), and the `motor_component` / `motor_metric_scope` labels are applied.
+- Engine metrics: scrape the Engine `/metrics` directly, and **make sure to enable `honor_labels: true`**: the samples exposed by the Engine already carry application labels such as `model_name` and `engine`; when enabled, Prometheus keeps the application-side labels instead of renaming them (`exported_*`) on scrape conflicts; scrape target labels such as `instance_id` / `pd_role` are injected via `static_configs`.
 - A scrape interval of `5s` is recommended (Motor computed metrics such as TPS depend on counter increments; an excessively large interval amplifies jitter).
 
 For manual integration, add the following to the Prometheus configuration:
@@ -151,8 +151,8 @@ curl -s http://<prometheus>:9090/api/v1/label/__name__/values | tr ',' '\n' | gr
 
 The one-click stack has preset data sources and dashboards. For usage details, see [GRAFANA_GUIDE.md](https://gitcode.com/Ascend/MindIE-Motor/blob/master/examples/features/observability/stack/GRAFANA_GUIDE.md):
 
-1. **Data source**: the Prometheus data source is automatically injected when Grafana starts (Stack internal address);
-2. **Dashboards**: the built-in dashboards cover service overview, engine metrics, and performance profiling; dashboard variables (such as `$cluster` / `$motor_metric_scope` / `$role` / `$pd_role`) are selected in the drop-down list, and their values are populated automatically by the dashboard query;
+1. **Data source**: the Prometheus data source is automatically injected when Grafana starts (Stack internal address).
+2. **Dashboards**: the built-in dashboards cover service overview, engine metrics, and performance profiling; dashboard variables (such as `$cluster` / `$motor_metric_scope` / `$role` / `$pd_role`) are selected in the drop-down list, and their values are populated automatically by the dashboard query.
 3. **Adding panels**: prefer editing in the UI and writing back the JSON (which can be committed to the version repository); for the steps, see §4 of GRAFANA_GUIDE.md.
 
 ## Common PromQL Examples

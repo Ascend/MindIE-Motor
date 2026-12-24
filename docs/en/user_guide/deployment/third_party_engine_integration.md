@@ -146,7 +146,7 @@ Field description:
 - `id` provided in the request: the Controller adopts it directly and validates uniqueness within the same instance.
 - `id` omitted: the Controller assigns it in order of free numbers within `job_name` (starting from 0), returns it in `endpoints[].id` in the response, and the agent must use it to send heartbeats.
 - When `engine_ft` is enabled or `enable_multi_endpoints=false`, **the `id` must be provided explicitly**:
-  - FT/DP scale-down requires the endpoint id to be consistent with the engine's real DP rank;
+  - FT/DP scale-down requires the endpoint id to be consistent with the engine's real DP rank.
   - single-endpoint mode only treats `id=0` as the entry point, so the request must contain **exactly one** endpoint with `id=0`; other ids are rejected by the Controller.
 
 #### Automatic Construction of device_infos

@@ -1,6 +1,6 @@
 # Introduction
 
-This project implements a large-scale EP deployment solution for GLM5 series models on the ModelArts platform. It supports inference service-level KV cache pooling, in-EP-instance affinity scheduling (at DP domain granularity), and EP instance-level fault recovery, ensuring a high-performance and highly reliable LLM inference service.
+This project implements a large-scale EP deployment solution for GLM5 series models on the ModelArts platform. The solution supports inference service-level KV cache pooling, in-EP-instance affinity scheduling (at DP domain granularity), and EP instance-level fault recovery, ensuring a high-performance and highly reliable LLM inference service.
 
 ## Key Features
 
@@ -8,7 +8,7 @@ This project implements a large-scale EP deployment solution for GLM5 series mod
 - **Instance gateway**: MindIE Motor
   - Supports node KV cache affinity scheduling
   - Load balancing scheduling
-- **KV Cache multi-level caching**: yuanrong
+- **KV Cache multi-level caching**: Yuanrong
   - Supports L2 (DDR) KV cache caching
   - Implements cross-large-EP cache pooling through a global ETCD
 - **Reliability and availability**

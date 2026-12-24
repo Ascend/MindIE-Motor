@@ -433,7 +433,7 @@ kubectl -n {Motor namespace} get pods -o wide
 kubectl -n {Motor namespace} logs {Pod name} | grep 'Role changed'
 ```
 
-Each component with active/standby enabled should have two Pods distributed across different nodes. Normally, one is the primary node with a READY of `1/1`, and the other is the standby node with a READY of `0/1`. The promotion log contains `Role changed from standby to master`.
+Each component with active/standby enabled should have two Pods distributed across different nodes. Normally, one is the primary node with a READY of `1/1`, and the other is the standby Pod with a READY of `0/1`. The promotion log contains `Role changed from standby to master`.
 
 You can delete a primary Pod in a test environment that allows interruption to verify the switchover:
 

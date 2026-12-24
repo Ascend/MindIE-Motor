@@ -44,7 +44,7 @@ The following table lists the conditions that the Decode / Union engines and the
 | 10 | **DP synchronization over the CPU communication group** | Automatically set by the framework after fault tolerance is enabled | DP synchronization uses only Gloo (CPU) and cannot rely on HCCL |
 | 11 | **Hardware timeout response** | Approximately 23s by default on the Atlas 800I A3 super-node server | Motor scale-down may occasionally time out and then fall back to [Instance Rescheduling](./instance_rescheduling.md) |
 | 12 | **Fault awareness and timeout balancing** | `cpu_distributed_timeout_seconds`, the FT communication timeout in `additional_config`; `HCCL_EXEC_TIMEOUT` in `motor_engine_*_env` (example: 29) | Fault awareness is slow when an idle DP has no traffic. **Normal scale-down recovery takes less than 30s**; when awareness takes too long, rescheduling is triggered after up to about **1 minute**; `execution_deadline_sec` must be evaluated in sync |
-| 13 | **Supported operator Mask** | `additional-config.enable_fused_mc2` | By default, the MC2 operator is used when this is not configured. To configure the MegaMOE operator, set this value to `2`. For more information about the MegaMOE operator, see the relevant vLLM-Ascend documentation. |
+| 13 | **Supported operator Mask** | `additional-config.enable_fused_mc2` | By default, the MC2 operator is used when this is not configured. To configure the MegaMoE operator, set this value to `2`. For more information about the MegaMOE operator, see the relevant vLLM-Ascend documentation. |
 
 #### RAS Capability Boundary (Feature Stacking)
 
@@ -199,7 +199,7 @@ If `scale-down gate rejected` appears in the logs or in the runtime `last_error`
 
 ### Scale-Down Timeout or Fallback to Full-Instance Recovery
 
-If the engine FT status does not return to HEALTHY within `execution_deadline_sec`, Motor retains the actual phase and records `stage=failed`, and after the old task and cleanup exit, hands over to the common fallback decision. **The normal scale-down recovery time is less than 30 seconds**. If the Atlas 800I A3 super-node server times out (approximately 23s by default), the fault perception is delayed because an idle DP has no traffic, or the operator timeout is not balanced properly, an occasional timeout may occur and trigger instance relaunch / rescheduling. You can appropriately increase `execution_deadline_sec` (upper limit 600) and evaluate it together with `cpu_distributed_timeout_seconds`, `ft-communication-abort-timeout` / `npu_op_timeout_seconds`, and `HCCL_EXEC_TIMEOUT`.
+If the engine FT status does not return to HEALTHY within `execution_deadline_sec`, Motor retains the actual phase and records `stage=failed`, and after the old task and cleanup exit, hands over to the common fallback decision. **The normal scale-down recovery time is less than 30s**. If the Atlas 800I A3 super-node server times out (approximately 23s by default), the fault perception is delayed because an idle DP has no traffic, or the operator timeout is not balanced properly, an occasional timeout may occur and trigger instance relaunch / rescheduling. You can appropriately increase `execution_deadline_sec` (upper limit 600) and evaluate it together with `cpu_distributed_timeout_seconds`, `ft-communication-abort-timeout` / `npu_op_timeout_seconds`, and `HCCL_EXEC_TIMEOUT`.
 
 ### Differences from Manual/Automatic Instance Scaling
 

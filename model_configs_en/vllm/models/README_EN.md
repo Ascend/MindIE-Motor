@@ -4,7 +4,7 @@
 
 The one-click deployment tool of MindIE Motor can "convert deployment scripts from the vllm-ascend community into Motor deployment configurations", reducing operational costs and ensuring consistency with downstream inference engine configurations.
 
-**Configuration examples for commonly deployed models are prepared in the same-level directory**, for example: [DeepSeek v4 flash model configuration example](../../../model_configs/vllm/models/deepseek_v4_flash).
+**Configuration examples for commonly deployed models are prepared in the same-level directory**, for example: [DeepSeek-V4-Flash model configuration example](../../../model_configs/vllm/models/deepseek_v4_flash).
 
 ## Directory Introduction
 
@@ -61,7 +61,7 @@ examples/deployer/config_tool/
 
     **Example**:
 
-      [dsv4 flash deployment guide](https://github.com/vllm-project/vllm-ascend/blob/main/docs/source/tutorials/models/DeepSeek-V4-Flash.md#51-single-node-online-deployment).
+      [DeepSeek-V4-Flash deployment guide](https://github.com/vllm-project/vllm-ascend/blob/main/docs/source/tutorials/models/DeepSeek-V4-Flash.md#51-single-node-online-deployment).
 
     - Under the "A3 series" subsection title in Section 5.1 is the **PD aggregated deployment script**, whose content is as follows:
 

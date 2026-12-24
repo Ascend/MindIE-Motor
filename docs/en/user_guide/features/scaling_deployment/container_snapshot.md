@@ -16,7 +16,7 @@ The inference engine is responsible for Device-side suspend and resume; Motor is
 | Dimension | Constraint |
 |------|----------|
 | Hardware | <ul><li>Atlas 800I A2</li><li>Atlas 800I A3 super-node server</li></ul>Container snapshots of the Atlas 800I A2 can be shared only between machines of the same chip generation. |
-| Automatic management mode | Only the default K8s + MindCluster CRD deployment mode with the containerd container runtime is supported. |
+| Automatic management mode | Only the default K8s + MindCluster CRD deployment mode with the Containerd container runtime is supported. |
 | Inference engine | Must support Device snapshot save and restore, and provide suspend and resume interfaces. Currently, only vLLM is supported. |
 | Feature mutual exclusion | After the container snapshot is enabled, it cannot be combined with Node Manager configuration hot update, [DP domain scale-down](../fault_tolerance/dp_scale_down.md), KV pooling, or P2P weight direct transfer. |
 | Operating system | openEuler 24.03 and later versions, and HCE 3.0 are supported. The openEuler-customized CRIU 3.19 must be preinstalled. |
@@ -77,7 +77,7 @@ Before enabling container snapshot, complete the following preparations:
 2. In the default K8s + MindCluster deployment mode, confirm that the cluster uses containerd and that the MindCluster components and related CRDs that support container snapshot have been installed. For the environment requirements, component deployment, and usage process on the MindCluster side, see [Container Snapshot Deployment and Usage](https://gitcode.com/Ascend/mind-cluster/blob/master/docs/en/scheduling/04_usage/10_infer_operator_best_practice/06_container_snapshot_usage.md).
 3. Prepare the host storage directories required for saving the container Host snapshot image and runtime model weights. If cross-node restoration is required, ensure that the target node can access these directories.
 4. When using other deployment modes, the deployment platform or the user must prepare the Host-side CRIU tool, such as GRUS, and prepare the snapshot metadata file and the corresponding container mounts.
-5. The current container snapshot feature supports only the paired combination of vLLM 0.30.0 and vLLM-Ascend 0.30.0. The Motor image preconfigures the required patches in `/tmp/motor/examples/deployer/patch/0.30.0/container_snapshot`. After `enable_snapshot=true` is configured, the container startup script automatically configures the communication address and NIC environment variables, and applies the two patches before starting NodeManager. If a patch is missing, the version is incompatible, or an application conflict occurs, the container stops starting and outputs an error log. A custom image must retain the `/tmp/motor/examples/deployer/patch` directory and the Motor startup script.
+5. The current container snapshot feature supports only the paired combination of vLLM 0.30.0 and vLLM-Ascend 0.30.0. The Motor image preconfigures the required patches in `/tmp/motor/examples/deployer/patch/0.30.0/container_snapshot`. After `enable_snapshot=true` is configured, the container startup script automatically configures the communication address and NIC environment variables, and applies the two patches before starting Node Manager. If a patch is missing, the version is incompatible, or an application conflict occurs, the container stops starting and outputs an error log. A custom image must retain the `/tmp/motor/examples/deployer/patch` directory and the Motor startup script.
 
 ### Application Scenarios
 

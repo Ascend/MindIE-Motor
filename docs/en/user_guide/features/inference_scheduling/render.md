@@ -2,22 +2,22 @@
 
 Render provides the Coordinator with tokenization, Chat Template application, and multimodal input preprocessing; the returned token IDs are used for context budget checks, [KV Cache affinity scheduling](kvcache_affinity.md), and P/D routing. When the Python backend is used with token-only Decode enabled, the output tokens are also parsed into responses through Derender.
 
-## 1. Select a Backend and Prepare the Environment
+## Select a Backend and Prepare the Environment
 
 Render uses the CPU and does not need NPU allocation. Select the backend through `render_config.backend`:
 
 | Backend | Startup Command | Runtime Environment | Scope of Use |
 |---|---|---|---|
-| `rust` (default) | `vllm-rs render` | Provides `python3` and a `vllm-rs` that supports the `render` subcommand | Request preprocessing; does not provide a standalone Derender |
+| `rust` (default) | `vllm-rs render` | Provides `python3` and a `vllm-rs` that supports the `render` subcommand | vLLM 0.34.0 supports text-only request preprocessing, does not support multimodal, and does not provide a standalone Derender. For detailed capabilities and limitations, see the [upstream notes](https://github.com/vllm-project/vllm/blob/v0.34.0/rust/README.md#engine-free-renderer). |
 | `python` | `vllm launch render` | A vLLM that supports this command is installed | Request preprocessing, and the Derender required by token-only Decode |
 
-At startup, Rust first looks for `vllm-rs` in the vLLM package; if it is not found, it uses the command in `PATH`. For the build method, see [vLLM Rust Notes](https://github.com/vllm-project/vllm/blob/main/rust/README.md).
+At startup, Rust first looks for `vllm-rs` in the vLLM package; if it is not found, it uses the command in `PATH`. For the build method, see [vLLM Rust Notes](https://github.com/vllm-project/vllm/blob/v0.34.0/rust/README.md).
 
 For both backends, the accessible model configuration, tokenizer, template, and the required multimodal processing files must be prepared in the environment where Render resides. Startup uses offline mode and does not automatically download files; the tokenizer, template, preprocessing parameters, and served model name must match the inference engine.
 
 `enable_token_only_decode` defaults to `false`, and does not need to be enabled when only tokenization is used. When token-only Decode or [data obfuscation](../maintenance_testing_security/data_obfuscation.md) is needed, select `backend=python` and set `enable_token_only_decode=true`; streaming Derender requires vLLM >= 0.27.0, which is currently supported only by the Python backend, and enabling this option with the Rust backend reports an error during configuration validation.
 
-## 2. Enable by Deployment Mode
+## Enable by Deployment Mode
 
 ### K8s / Docker Full Deployment
 
@@ -78,11 +78,11 @@ coordinator-only uses the environment on the local machine or in the current con
 
 For installation, engine registration, and the remaining startup steps, see [Coordinator Standalone Deployment](../../deployment/standalone.md). Render logs are located at `/tmp/motor-coord/render.log` by default.
 
-## 3. Configure Startup Parameters
+## Configure Startup Parameters
 
 The configuration is divided into two layers:
 
-- `render_config`: controls enabling, backend, image, connection address, timeout, and token-only Decode. It is recommended to explicitly set `enable`; when omitted, Prefill of a vLLM deployment using KV affinity scheduling enables Render by default, and an explicit `false` takes precedence to disable it.
+- `render_config`: controls enabling, backend, image, connection address, timeout, and token-only Decode. It is recommended to explicitly set `enable`; when omitted, Prefill of a vLLM deployment using KV Cache affinity scheduling enables Render by default, and an explicit `false` takes precedence to disable it.
 - `render_config.launch_args`: fills in tokenization-related parameters such as the model directory and service name, as well as startup parameters specially supported by the selected backend. `model` is converted into a positional argument by the startup adaptation layer; the address and port use the `endpoint` configuration and are not placed into `launch_args`.
 
 For a full deployment, parameters are merged in the order of "Motor default values → engine inherited values → explicit `launch_args`"; coordinator-only does not inherit engine parameters, so the tokenization-related parameters must be configured manually and kept consistent with the engine side. Explicitly configuring an unsupported parameter reports an error.
@@ -95,7 +95,7 @@ The following table lists the parameters accepted by Motor; for specific values,
 | `tokenizer`, `tokenizer_mode`, `tokenizer_revision`, `chat_template`, `chat_template_content_format`, `default_chat_template_kwargs` | Supported | Supported | Inherits the P/D-consistent values; the available values of `tokenizer_mode` are selected according to each backend's help |
 | `max_model_len` | Supported | Supported | Follows Prefill/Union; it is recommended to keep it consistent with the engine |
 | `tool_call_parser`, `reasoning_parser` | Supported | Supported | Follows Decode/Union; Rust auto-detects by default and can be explicitly set to `none` to disable |
-| `dtype`, `language_model_only`, `limit_mm_per_prompt`, `mm_processor_kwargs` | Supported | Supported | Inherits the P/D-consistent values, and multimodal processing must match the engine |
+| `dtype`, `language_model_only`, `limit_mm_per_prompt`, `mm_processor_kwargs` | Parameters are accepted; the 0.34.0 rust render supports text only | Supported | Inherits the P/D-consistent values; the specific parameters are subject to the upstream notes of the corresponding version |
 | `revision`, `hf_config_path`, `max_logprobs`, `trust_request_chat_template`, `exclude_tools_when_tool_choice_none`, `lora_modules`, `skip_tokenizer_init` | Supported | Supported | Explicitly configured as needed, not inherited automatically |
 | `hf_overrides` | Not supported | Supported | Python merges `quantization_config=null` by default; when switching to Rust, the entire parameter must be removed |
 | `renderer_num_workers` | Not supported | Supported | Python defaults to `4` and must be a positive integer; for thread configuration, see below |
@@ -118,7 +118,7 @@ For example, select the Python backend and configure tool parsing in `motor_coor
 
 When switching backends, check whether the image and `launch_args` match. For the complete fields, types, and default values, see [Configuration Reference](../../configuration/config_reference.md).
 
-## 4. Verify the Deployment
+## Verify the Deployment
 
 1. Access Render from the network environment where the Coordinator resides. The default loopback address is used below; for remote deployment or a custom port, replace it with the actual endpoint:
 
@@ -135,7 +135,7 @@ When switching backends, check whether the image and `launch_args` match. For th
 
    If the Coordinator records a Render or Derender timeout, check the `request_id` and `timeout_type` in the Render fallback log or the Derender warning log. Common types are `PoolTimeout` (waiting for the connection pool), `ConnectTimeout` (establishing a connection), `WriteTimeout` (sending the request), and `ReadTimeout` (reading the response). Render and Derender requests forward, through `X-Request-Id`, a request ID consisting only of printable, non-whitespace ASCII characters. When the peer records this request header, logs can be correlated with the same ID. The default Rust Render access log may not contain this field.
 
-## 5. Optional: Adjust the Number of Threads
+## Optional: Adjust the Number of Threads
 
 The default configuration can start without manually setting the number of threads. Adjust per backend only when CPU usage needs to be controlled or tuning is required:
 

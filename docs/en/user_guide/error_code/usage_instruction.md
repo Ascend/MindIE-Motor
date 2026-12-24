@@ -1,6 +1,6 @@
 # Usage Instructions
 
-This document describes the composition of error codes. An error code consists of 12 characters and is composed of four segments in order: product name, component, level, and error code value. It can be used to identify the product and component to which a problem belongs, and is applicable to developers and O&M personnel who need to parse error codes.
+This document describes the composition of error codes. An error code consists of 12 characters and is composed of four segments in order: product name, component, level, and error code value. An error code can be used to identify the product and component to which a problem belongs, and is applicable to developers and O&M personnel who need to parse error codes.
 
 Taking the error code MIE03E000001 as an example, the meaning and description of each segment are shown in [Table 1](#table1121312172367).
 

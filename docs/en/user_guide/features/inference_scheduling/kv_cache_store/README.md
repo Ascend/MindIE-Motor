@@ -85,7 +85,7 @@ The P/D transfer Connector is selected as follows:
 > [!WARNING] WARNING
 > `MooncakeConnectorV1` and `MooncakeConnectorV2` support only standard attention models. If they are misconfigured for a hybrid attention model, the Decode node may crash and restart during inference.
 
-1. In the `user_config.json` configuration file, configure the **kv_transfer_config** field for `engine_config` under the `motor_engine_prefill_config` field of the P instance and the `motor_engine_decode_config` field of the D instance respectively.
+1. In the `user_config.json` configuration file, configure the `kv_transfer_config` field for `engine_config` under the `motor_engine_prefill_config` field of the P instance and the `motor_engine_decode_config` field of the D instance respectively.
 
      - **P instance (motor_engine_prefill_config):**
 
@@ -202,7 +202,7 @@ The P/D transfer Connector is selected as follows:
     > [!NOTE] NOTE
     > All internal MemCache configuration items (DRAM pool size, communication protocol, MetaService port, SSD cache, UBSIO parameters, etc.) are managed by users in `mmc-local-inprocess.conf` or `mmc-local-standalone.conf` of the corresponding mode, and do not need to be configured in `user_config.json`. See [MemCache Backend Documentation](./memcache.md).
 
-    Yuanrong uses an external ETCD, and NodeManager executes a fixed `dscli start` in each P/D Pod to start the Worker. `worker_launcher.start_args` and `worker_launcher.worker_args` configure the ordered parameters before and after `-w` respectively. For the complete structure and reserved parameter rules, see [Yuanrong Backend](./yuanrong.md).
+    In addition to the Mooncake and MemCache parameters above, Yuanrong uses an external ETCD, and NodeManager executes a fixed `dscli start` in each P/D Pod to start the Worker. `worker_launcher.start_args` and `worker_launcher.worker_args` configure the ordered parameters before and after `-w` respectively. For the complete structure and reserved parameter rules, see [Yuanrong Backend](./yuanrong.md).
 
 3. (Optional) <a id="step3"></a>Configure multiple services to share the kv_store.
 
@@ -463,7 +463,7 @@ Ensure that the `backend` values in both places are the same; run `python deploy
 
 If a precheck prompt appears during redeployment, see [Deployment Security Precheck](../../../deployment/k8s/README.md#deployment-security-precheck).
 
-### Why the UCM Example Still Contains `backend: "mooncake"`
+### Why the UCM Example Still Contains backend: "mooncake"
 
 **Problem Description**
 

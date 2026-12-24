@@ -38,7 +38,7 @@ When using MindIE Motor, to ensure security, users should review the network sec
 
         If the following line exists, KASLR is supported.
 
-        ```shell
+        ```text
         CONFIG_RANDOMIZE_BASE=y
         ```
 
@@ -128,7 +128,7 @@ The public network address declarations contained in the code of this project ha
 | Maintenance and upgrade file directory                  |   770 (rwxrwx---)    |
 | Business data file                      |   640 (rw-r-----)    |
 | Business data file directory                  |   750 (rwxr-x---)      |
-| Key component, private key, certificate, and ciphertext file directory    |  700 (rwx-----)      |
+| Key component, private key, certificate, and ciphertext file directory    |  700 (rwx------)      |
 | Key component, private key, certificate, and encrypted ciphertext        | 600 (rw-------)      |
 | Encryption/decryption interface and encryption/decryption script            |   500 (r-x------)        |
 
@@ -188,7 +188,7 @@ The steps for compiling and installing PyTorch with TLS support are as follows:
     export LD_LIBRARY_PATH=/usr/local/lib:$LD_LIBRARY_PATH
     ```
 
-- Step 4 Enable GLOO TLS
+- Step 4 Enable GLoo TLS
 
     ```shell
     export GLOO_DEVICE_TRANSPORT=TCP_TLS

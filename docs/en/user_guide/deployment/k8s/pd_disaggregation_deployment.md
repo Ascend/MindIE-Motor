@@ -60,7 +60,7 @@ This document guides developers through PD disaggregation deployment in a Kubern
 
 ## Configuration Acquisition
 
-   1. MindIE Motor provides configuration examples for common models (deepseek_v4.1_flash, glm 5.2, glm 5.3, and so on) in the following table. **Users can use them directly after modifying a few configurations.**
+   1. MindIE Motor provides configuration examples for common models (DeepSeek-V4.1-Flash, GLM-5.2, GLM-5.3, and so on) in the following table. **Users can use them directly after modifying a few configurations.**
 
       <table>
         <tr><th style="font-size:18px" align="center" colspan="4">Common Models</th></tr>
@@ -402,7 +402,7 @@ Delete the preceding configuration items.
 
 ### PD Heterogeneous (PR/DT) Scheduling
 
-Ascend 950PR&950DT products are divided into two types: PR and DT. Their memory differs. DT has larger memory bandwidth and better performance, making it more suitable for deploying Decode; Prefill can be deployed on PR. Therefore, in **PR + DT networking**, P instances must be scheduled to PR nodes and D instances to DT nodes.
+Ascend 950PR&950DT products are divided into two types: PR and DT. Their memory differs. DT has larger memory bandwidth and better performance, making it more suitable for deploying Decode; Prefill can be deployed on PR. Therefore, in **PR+DT networking**, P instances must be scheduled to PR nodes and D instances to DT nodes.
 
 **How It Works**
 
@@ -448,11 +448,11 @@ Delete the preceding fields or leave them empty.
 
 ### KV Pooling Capability
 
-Offload the KV cache to a shared pool through MultiConnector, enabling reuse across instances and reducing memory pressure.
+Offload the KV Cache to a shared pool through MultiConnector, enabling reuse across instances and reducing memory pressure.
 
 **How It Works**
 
-Allow P/D instances to share KV Cache through the KV cache pool: P instances push the computed KV Cache into the cache pool, and D instances pull and reuse it from the cache pool, thereby improving memory utilization and inference throughput in PD disaggregation scenarios.
+Allow P/D instances to share KV Cache through the KV Cache pool: P instances push the computed KV Cache into the cache pool, and D instances pull and reuse it from the cache pool, thereby improving memory utilization and inference throughput in PD disaggregation scenarios.
 
 **Enabling the Feature**
 

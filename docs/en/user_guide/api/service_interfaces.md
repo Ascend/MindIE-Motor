@@ -108,7 +108,7 @@ Other OpenAI-compatible fields (such as `max_tokens` and `temperature`) are pass
     "choices": [
       {
         "index": 0,
-        "message": { "role": "assistant", "content": "Hey there! Great to see you—how can I help today?" },
+        "message": { "role": "assistant", "content": "Hey there! Great to see you-how can I help today?" },
         "finish_reason": "stop"
       }
     ]
@@ -311,7 +311,7 @@ Other OpenAI-compatible fields (such as `max_tokens` and `temperature`) are pass
   ```output
   data: {"id":"cmpl-xxx-0","object":"text_completion","created":1765856304,"model":"qwen3","choices":[{"index":0,"text":"Hey there! ","finish_reason":null}]}
 
-  data: {"id":"cmpl-xxx-0","object":"text_completion","created":1765856304,"model":"qwen3","choices":[{"index":0,"text":"Lovely to hear from you—","finish_reason":null}]}
+  data: {"id":"cmpl-xxx-0","object":"text_completion","created":1765856304,"model":"qwen3","choices":[{"index":0,"text":"Lovely to hear from you-","finish_reason":null}]}
 
   data: {"id":"cmpl-xxx-0","object":"text_completion","created":1765856304,"model":"qwen3","choices":[{"index":0,"text":"what would you like to do today?","finish_reason":null}]}
 
@@ -329,7 +329,7 @@ Other OpenAI-compatible fields (such as `max_tokens` and `temperature`) are pass
     "created": 1765856304,
     "model": "qwen3",
     "choices": [
-      { "index": 0, "text": "Hey there! Lovely to hear from you—what would you like to do today?", "finish_reason": "stop" }
+      { "index": 0, "text": "Hey there! Lovely to hear from you-what would you like to do today?", "finish_reason": "stop" }
     ]
   }
   ```

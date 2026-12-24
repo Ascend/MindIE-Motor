@@ -284,7 +284,7 @@ curl -X POST "http://<coordinator_node_ip>:1025/v1/chat/completions" \
 
 If the following content is returned, the service is not ready yet. Retry later.
 
-```Output
+```output
 {"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}
 ```
 

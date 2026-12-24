@@ -1,6 +1,6 @@
 # MindIE Motor Error Code Reference
 
-This document describes MindIE Motor error codes, including the meaning of each error code segment and the fault symptom, fault cause, and fault location method of each error code. It applies to users who need to locate and handle MindIE Motor runtime exceptions.
+This document describes MindIE Motor error codes, including the meaning of each error code segment and the fault symptom, fault cause, and fault location method of each error code. This document applies to users who need to locate and handle MindIE Motor runtime exceptions.
 
 ## Error Code Display Format Description
 
@@ -10,7 +10,7 @@ MindIE Motor components use a last 6-digit error code in hexadecimal format. Tak
 
 |Error Code Field|Description|
 |--|--|
-|10 (first 2 digits)|Subcomponent code. For subcomponent codes, see:<br/><ul><li>10: ms-controller</li><li>20: ms-coordinator</li><li>30: ms-deployer</li><li>40: ms-common (including httpServer and others)</li></ul>|
+|10 (first 2 digits)|Subcomponent code. For subcomponent codes, see:<br/><ul><li>10: ms-controller</li><li>20: ms-coordinator</li><li>30: ms-deployer</li><li>40: ms-common (including HTTPServer and others)</li></ul>|
 |02 (middle 2 digits)|Feature code.|
 |01 (last 2 digits)|Error type. For error type codes, see:<br/><ul><li>00: EXCEPTION. An exception is caught. For the specific error, see the printed exception information.</li><li>01: INVALID_INPUT. A parameter in the external input is invalid.</li><li>02: INVALID_PARAMETER. Parameter validation failed; the parameter is not from external input.</li><li>03: OUT_OF_RANGE. Out of range; the attempted operation exceeds the valid range.</li><li>04: OPERATION_REPEAT. Duplicate operation. The entity to be created or inserted (for example, a file or a directory) already exists, or the entity to be operated on (for example, to set a state) has already been operated on.</li><li>05: NOT_FOUND. Some entities (for example, files, directories, requests, or methods) are not found.</li><li>06: RESOURCE_LIMIT. A resource value reaches the configured threshold (maximum or minimum).</li><li>07: RESOURCE_EXHAUSTED. Resources are used up. Physical resources, such as CPU, disk space, and memory space, are overloaded. For example, memory allocation fails.</li><li>08: DEADLINE_EXCEEDED. The deadline has expired. The operation times out, or the network link is delayed (time_out).</li><li>09: UNREACHABLE. The communication link is interrupted.</li><li>0A: CALL_ERROR. An external error caused by a failure in the internal logic of the executed function. The causes vary, and you need to refer to the error information in the executed function.</li><li>0B: UNAVAILABLE. The service or resource is not supported or is unavailable (in terms of state or function).</li><li>0C: FAILED_PRECONDITION. The current system state rejects the operation. For example, the directory to be deleted is not empty.</li><li>0D: PENDING. The operation is interrupted, possibly due to a concurrency problem or an abnormal exit.</li><li>0E: DATA_LOSS. Unrecoverable data loss or corruption.</li><li>0F: UNAUTHENTICATED. The request does not have valid authentication credentials.</li><li>10: PERMISSION_DENIED. No operation permission.</li></ul>|
 
@@ -78,11 +78,11 @@ Check the number of connections and whether there are duplicate connections.
 
 **Fault Symptom**
 
-HttpServer failed to allocate memory during initialization, and the HttpServer of the corresponding subcomponent failed to start.
+HTTPServer failed to allocate memory during initialization, and the HTTPServer of the corresponding subcomponent failed to start.
 
 **Fault Cause**
 
-Memory allocation failed during HttpServer initialization, which is generally caused by a failure to create a session or a listener.
+Memory allocation failed during HTTPServer initialization, which is generally caused by a failure to create a session or a listener.
 
 **Fault Location**
 
@@ -92,11 +92,11 @@ Check whether memory resources are exhausted.
 
 **Fault Symptom**
 
-The HttpServer configuration file does not exist, and the HttpServer of the corresponding subcomponent failed to start.
+The HTTPServer configuration file does not exist, and the HTTPServer of the corresponding subcomponent failed to start.
 
 **Fault Cause**
 
-The certificate or key file is missing in HttpServer.
+The certificate or key file is missing in HTTPServer.
 
 **Fault Location**
 
@@ -460,7 +460,7 @@ Deployer communication failed, and Deployer request execution failed.
 
 **Fault Cause**
 
-Sending the k8s request failed.
+Sending the K8s request failed.
 
 **Fault Location**
 
@@ -488,7 +488,7 @@ Deployer parameter validation failed, and Deployer business execution failed.
 
 **Fault Cause**
 
-Validation of the k8s response parameters failed.
+Validation of the K8s response parameters failed.
 
 **Fault Location**
 

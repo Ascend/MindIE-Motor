@@ -106,7 +106,7 @@ MindIE Motor依赖Kubernetes提供的容器编排能力，包括Pod部署、服�
     >- Atlas 800I A2推理服务器：参考《Atlas A2 中心推理和训练硬件 xxx NPU驱动和固件安装指南》
     >- Atlas 800I A3超节点服务器：参考《Atlas A3 中心推理和训练硬件 xxx NPU驱动和固件安装指南》
 
-2. 用户在宿主机自行安装Docker（版本要求大于或等于16.x.x）。Docker的安装请参考[Docker安装指导](https://docs.docker.com/get-started/get-docker/)。
+2. 用户在宿主机自行安装Docker（版本要求大于或等于18.x.x）。Docker的安装请参考[Docker安装指导](https://docs.docker.com/get-started/get-docker/)。
 
 ## Kubernetes安装
 

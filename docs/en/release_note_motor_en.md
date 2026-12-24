@@ -62,7 +62,7 @@ Links to the user guide open in Chinese.
 - Kubernetes deployments now support [RoleBasedGroup (RBG)](user_guide/deployment/k8s/README.md) with manual scaling and autoscaling through the Horizontal Pod Autoscaler (HPA).
 - Configure [custom scheduling algorithm plugins](user_guide/features/inference_scheduling/scheduler_policy_plugin.md) separately for each inference role to rank its candidate endpoints. If a plugin fails, times out, or is busy, Motor automatically falls back to the built-in scheduling policy for that role.
 - Motor now supports [KV cache migration](user_guide/features/inference_scheduling/kv_cache_store/kv_migration.md) in MemCache before planned scale-in or failure-triggered reconfiguration so that subsequent requests can reuse the cached data.
-- [Fast engine recovery](user_guide/features/fault_tolerance/fast_recovery.md) supports in-place recovery from uncorrectable HBM errors and token replay after a UnifiedBus network failure.
+- [Fast engine recovery](user_guide/features/fault_tolerance/fast_recovery.md) supports in-place recovery from uncorrectable HBM errors and token replay after a Unified Bus network failure.
 
 ### Changed features
 

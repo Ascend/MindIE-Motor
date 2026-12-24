@@ -77,7 +77,7 @@ The Node Manager API listens on `api_config.pod_ip:api_config.node_manager_port`
 |------|------|----------|------|
 | POST | /node-manager/start | 200 {} | Validates the startup command and starts the native engine; performs restoration preparation during snapshot restoration |
 | POST | /node-manager/stop | 200 {"message": "All engine processes stopped successfully."} | Stops all native engine processes and then delays SIGTERM to itself (exit code `-1` → K8s restarts the Pod), that is, the "suicide" instruction delivered by the Controller, used for instance teardown and partial cross-machine disconnection coordination |
-| POST | /node-manager/engine-restart | 200 {"message": ...} | Controller-driven in-container engine restart: body `{"action": "restart"\|"abort", "instance_id"?}`. `restart` is fully delegated to `Daemon.restart_engine` (the Daemon parses the startup parameters, freezes suicide arbitration, pauses/resumes EngineFtManager, and kills and restarts all engines, while the KV store is not touched); `abort` = unfreezes suicide arbitration (falls back to container restart when the restart fails). Concurrency: 409; snapshot restoration in progress: 409; no startup record: 400; restart failure: 500 with unfreezing |
+| POST | /node-manager/engine-restart | 200 {"message": ...} | Controller-driven in-container engine restart: body `{"action": "restart"\|"abort", "instance_id"?}`. `restart` is fully delegated to `Daemon.restart_engine` (the Daemon parses the startup parameters, freezes suicide arbitration, pauses/resumes EngineFtManager, and kills and restarts all engines, while the KV-store is not touched); `abort` = unfreezes suicide arbitration (falls back to container restart when the restart fails). Concurrency: 409; snapshot restoration in progress: 409; no startup record: 400; restart failure: 500 with unfreezing |
 | POST | /node-manager/pause | 200 {"status":"ok", ...} | Marks all endpoints as `PAUSED` and returns the `engine_metrics_targets` of non-headless native engines |
 | POST | /node-manager/resume | 200 {"status":"ok", ...} | Restores only `PAUSED` endpoints to `NORMAL` |
 | POST | /node-manager/fault-tolerance/status | 200 {...} | Queries the engine FT status of an explicit DP rank; can be called only by the Controller control plane |
@@ -85,7 +85,7 @@ The Node Manager API listens on `api_config.pod_ip:api_config.node_manager_port`
 | POST | /node-manager/fault-tolerance/guard | 200 {"status":"guarded"} | Freezes suicide arbitration during a scale-in transaction; the lease is at most 300 seconds |
 | POST | /node-manager/fault-tolerance/finalize | 200 {"status":...} | Commits the local retired rank or releases the transaction guard |
 | GET | /node-manager/status | 200 {"status": true/false} | Returns whether all endpoints are `NORMAL`; when `relaxed=true` (engine restart polling), it is `true` as long as there is no `ABNORMAL`; it is `false` when there is no endpoint |
-| GET | /readiness | 200 or 503 | Kubernetes Readiness Probe interface. Instance node Pods do not configure this probe by default; it is configured only in the default container snapshot application scenario to determine the steady-state point before executing container checkpoint. Returns `503` before the steady-state point is reached, and `200` after it is reached |
+| GET | /readiness | 200 or 503 | Kubernetes Readiness Probe interface. Instance node Pods do not configure this probe by default; it is configured only in the default container snapshot application scenario to determine the steady-state point before executing container snapshot. Returns `503` before the steady-state point is reached, and `200` after it is reached |
 
 `/node-manager/pause` is used for PreStop graceful shutdown: the paused status causes readiness to fail and notifies the Controller through heartbeat; native health polling does not overwrite the manually set `PAUSED`. The `engine_metrics_targets` in the response uses the native business port and excludes headless members. If PreStop is canceled, `/node-manager/resume` can be called to restore scheduling.
 
@@ -317,7 +317,7 @@ vLLM and SGLang are engine Backends of `NativeEngineService`, not independent Da
 
 Do not call `subprocess.Popen` directly in the engine Backend, and do not duplicate the stop and probe state machine for each engine.
 
-### Adding a Backend
+### Adding a KV Backend
 
 Adding a KV backend requires only two steps, with no modification to existing code:
 

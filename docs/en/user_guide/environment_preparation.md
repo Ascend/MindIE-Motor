@@ -2,7 +2,57 @@
 
 This document describes the environment preparation required for MindIE Motor deployment, covering the description of dependency components, the installation of Ascend HDK and Docker, the setup of a Kubernetes cluster, the installation of MindCluster components, and node label setting.
 
-## Dependency Description
+## Hardware Requirements
+
+<table border="1" class="dataframe">
+    <thead>
+        <tr style="text-align: right;">
+        <th></th>
+        <th colspan="2">General computing</th>
+        <th colspan="2">Intelligent Computing</th>
+        </tr>
+        <tr>
+        <th>Configuration</th>
+        <th>Recommended Configuration</th>
+        <th>Minimum Requirement</th>
+        <th>Recommended Configuration</th>
+        <th>Minimum Requirement</th>
+        </tr>
+    </thead>
+    <tbody>
+        <tr>
+            <td>CPU</td>
+            <td>2 × 48 cores, 2.6 GHz</td>
+            <td>20 cores</td>
+            <td>128 cores</td>
+            <td>64 cores</td>
+        </tr>
+        <tr>
+            <td>Memory</td>
+            <td>8 × 32 GB (256 GB total)</td>
+            <td>8 GB</td>
+            <td>1,000 GB</td>
+            <td>256 GB</td>
+        </tr>
+        <tr>
+            <td>Hard Drive</td>
+            <td>12 × 1,920 GB SATA SSD (6 Gb/s)</td>
+            <td>No clear limit</td>
+            <td>12 × 1,920 GB SATA SSD (6 Gb/s)</td>
+            <td>No clear limit</td>
+        </tr>
+    </tbody>
+</table>
+
+> The minimum requirement for general computing CPUs is calculated based on the number of instances. Each Controller instance requires 4 cores, and each Coordinator instance requires 16 cores, totaling 20 cores when one instance of each is deployed.
+
+- **General computing node**: CPU-centric, highly versatile, responsible for routine logic tasks such as instance management and request scheduling.
+- **AI computing node**: Centered on AI chips such as NPU / GPU, good at large-scale parallel computing, responsible for heavy AI tasks such as model inference.
+- **Collaboration**: General computing nodes handle instance management and request scheduling, while AI computing nodes handle model inference. The two work together with a clear division of labor. General computing nodes are optional; when not configured, Controller, Coordinator, and the inference engine all run on AI computing nodes.
+
+> **Deployment recommendation**: Deploy the inference engine (such as vLLM) on AI computing nodes; deploy Controller and Coordinator preferentially on general computing nodes.
+
+## Software Requirements
 
 MindIE Motor depends on the container orchestration capabilities provided by Kubernetes, including Pod deployment, service exposure, health probes, and fault restart, to ensure secure service running. It also depends on MindCluster to provide Ascend cluster scheduling capabilities, implementing NPU resource scheduling and automatic fault recovery. The deployment diagram is shown in [Figure 1 Overall deployment view of the K8s cluster](#fig698114995216), and the specific component names and function descriptions are listed in [Table 1 Dependency list](#table9819144513712).
 
@@ -12,62 +62,30 @@ MindIE Motor depends on the container orchestration capabilities provided by Kub
 
 **Table 1** Dependency list<a name="table9819144513712"></a>
 
-|Dependency Package|Software Description|Installed on Management Node (Master Node)|Installed on Compute Node (Worker Node)|
-|--|--|--|--|
-|**Firmware and Driver**|-|-|-|
-|Ascend HDK|NPU driver tool. The inference engine depends on this component.|Y|Y|
-|**Image Management Tool**|-|-|-|
-|Docker|Image loading and usage.|Y|Y|
-|**Kubernetes**|-|-|-|
-|kubectl|Command-line tool for Kubernetes.|Y|N|
-|kubeadm|Tool for creating and managing Kubernetes clusters.|Y|Y|
-|kubelet|Starts containers on each node in the cluster.|Y|Y|
-|**MindCluster**|-|-|-|
-|Ascend Device Plugin|Based on the Kubernetes device plugin mechanism, provides device discovery, allocation, and health status reporting for Ascend AI processors, enabling Kubernetes to manage Ascend AI processor resources. It can be used only after Ascend Docker Runtime is installed.|Y|Y|
-|ClusterD|Users who use full-card scheduling, static vNPU scheduling, dynamic vNPU scheduling, checkpoint resume training, elastic training, inference card fault recovery, or inference card fault rescheduling must install ClusterD.|Y|N|
-|Volcano|Based on the open-source Volcano scheduling plugin mechanism, adds features such as affinity scheduling and fault rescheduling for Ascend AI processors to maximize the computing performance of Ascend AI processors.|Y|N|
-|Ascend Docker Runtime|Provides Ascend containerization support for Docker or Containerd, automatically mounting required files and device dependencies.|Y|Y|
-|Infer Operator|Creates inference instance Workloads and Services, providing manual scaling capabilities for inference instances.|Y|N|
+|Dependency Package|Minimum Version|Software Description|Installed on Management Node (Master Node)|Installed on Compute Node (Worker Node)|
+|--|--|--|--|--|
+|**Firmware and Driver**|-|-|-|-|
+|Ascend HDK|25.6.RC3.1|NPU driver tool. The inference engine depends on this component.|Y|Y|
+|**Image Management Tool**|-|-|-|-|
+|Docker|≥ 16.x.x|Image loading and usage.|Y|Y|
+|**Runtime Environment**|-|-|-|-|
+|Python|≥ 3.11|Runs deployment scripts. The inference process runs in containers, so it is not required on every compute node.|Y|N|
+|**Kubernetes Container Orchestration**|-|-|-|-|
+|kubectl|≥ 1.17.x (1.19.x recommended)|Command-line tool for Kubernetes.|Y|N|
+|kubeadm|≥ 1.17.x (1.19.x recommended)|Tool for creating and managing Kubernetes clusters.|Y|Y|
+|kubelet|≥ 1.17.x (1.19.x recommended)|Starts containers on each node in the cluster.|Y|Y|
+|**MindCluster Cluster Scheduling**|-|-|-|-|
+|Ascend Device Plugin|26.2.X or later|Based on the Kubernetes device plugin mechanism, provides device discovery, allocation, and health status reporting for Ascend AI processors, enabling Kubernetes to manage Ascend AI processor resources. It can be used only after Ascend Docker Runtime is installed.|Y|Y|
+|ClusterD|26.2.X or later|Users who use full-card scheduling, static vNPU scheduling, dynamic vNPU scheduling, checkpoint resume training, elastic training, inference card fault recovery, or inference card fault rescheduling must install ClusterD.|Y|N|
+|Volcano|26.2.X or later|Based on the open-source Volcano scheduling plugin mechanism, adds features such as affinity scheduling and fault rescheduling for Ascend AI processors to maximize the computing performance of Ascend AI processors.|Y|N|
+|Ascend Docker Runtime|26.2.X or later|Provides Ascend containerization support for Docker or Containerd, automatically mounting required files and device dependencies.|Y|Y|
+|Infer Operator|26.2.X or later|Creates inference instance Workloads and Services, providing manual scaling capabilities for inference instances.|Y|N|
 
 >[!NOTE] Note
 >The meanings of Y and N in the table above are as follows:
 >
 >- Y: installation is required.
 >- N: installation is not required.
-
-## Installation Guide
-
-### Hardware Configuration
-
-**Node Description**
-
-- **General computing node**: CPU-centric, highly versatile, responsible for routine logic tasks such as instance management and request scheduling.
-- **AI computing node**: Centered on AI chips such as NPU / GPU, good at large-scale parallel computing, responsible for heavy AI tasks such as model inference.
-- **Collaboration**: General computing nodes handle instance management and request scheduling, while AI computing nodes handle model inference. The two work together with a clear division of labor. General computing nodes are optional; when not configured, Controller, Coordinator, and the inference engine all run on AI computing nodes.
-
-> **Deployment recommendation**: Deploy the inference engine (such as vLLM) on AI computing nodes; deploy Controller and Coordinator preferentially on general computing nodes.
-
-**Configuration Requirements**
-
-| **Node Type** | **Configuration Item** | **Recommended Configuration** | **Minimum Requirement** |
-| --- | --- | --- | --- |
-| General computing | Number and frequency of CPU cores | 2 × 48 cores, 2.6 GHz | 20 cores |
-| General computing | Memory (DRAM) | 8 × 32 GB (256 GB total) | 8 GB |
-| AI computing | Number and frequency of CPU cores | 128 cores | 64 cores |
-| AI computing | Memory (DRAM) | 1,000 GB | 256 GB |
-| General computing, AI computing | Hard disk | 12 × 1,920 GB SATA SSD (6 Gb/s) | No clear limit |
-
-> The minimum requirement for general computing CPUs is calculated based on the number of instances. Each Controller instance requires 4 cores, and each Coordinator instance requires 16 cores, totaling 20 cores when one instance of each is deployed.
-
-### Version Description
-
-| **Component** | **Version Requirement** | **Description** |
-| --- | --- | --- |
-| Docker | 18.x.x or later | Host container |
-| Python | 3.11 or later | Host runtime environment |
-| Kubernetes | 1.17.x or later | Cluster orchestration platform |
-
-> Docker and Python must be installed on the host; Kubernetes must be running on the cluster.
 
 ## Ascend HDK and Docker Installation
 
@@ -98,7 +116,7 @@ Install Kubernetes from an image source. Both automated script installation and 
     - Check the `exec-opts` configuration item. It must be `native.cgroupdriver=systemd`.
     - Check the `insecure-registries` configuration item. It must contain `swr.cn-north-4.myhuaweicloud.com` and `registry.cn-hangzhou.aliyuncs.com`.
 
-    ```JSON
+    ```json
     {
     "default-runtime": "ascend",
     "exec-opts": [
@@ -163,7 +181,7 @@ The script installs Kubernetes 1.23.0 and Calico 3.24.5 by default. This version
       ```bash
       # HOST_IP is the IP address of the current node. Format: HOST_IP=<IP address>
 
-      HOST_IP="141.61.73.111"
+      HOST_IP="<host_ip>"
 
       # Regular expression for automatic detection of the Calico NIC
       # Command to query the primary NIC: ip route | grep default
@@ -177,7 +195,7 @@ The script installs Kubernetes 1.23.0 and Calico 3.24.5 by default. This version
       # ---------- Network proxy (optional; the script tests the direct connection first and then the proxy, and uses whichever works) ----------
       HTTP_PROXY="http://<proxy_server>:<proxy_port>"
       HTTPS_PROXY="https://<proxy_server>:<proxy_port>"
-      NO_PROXY="127.0.0.1,localhost,141.61.0.0/16"
+      NO_PROXY="127.0.0.1,localhost,<host_ip>"
       ```
 
 3. Pre-check.
@@ -205,7 +223,7 @@ The script installs Kubernetes 1.23.0 and Calico 3.24.5 by default. This version
 
 1. Obtain the Kubernetes components.
 
-    Run the installation command on the server command line. You can modify the installation command to specify the installation version (for example, `yum install -y kubelet-1.23.0-00 kubeadm-1.23.0-00 kubectl-1.23.0-00`). The following example uses the openEuler OS and Arm architecture (for other OSs and architectures, modify the repository source as needed). The complete installation command is as follows.
+    Run the installation command on the server command line. You can modify the installation command to specify the installation version (for example, `yum install -y kubelet-1.23.0-00 kubeadm-1.23.0-00 kubectl-1.23.0-00`). The following example uses the openEuler OS and ARM architecture (for other OSs and architectures, modify the repository source as needed). The complete installation command is as follows.
 
       ```bash
       # Back up the old repository source to avoid interference
@@ -323,7 +341,7 @@ The script installs Kubernetes 1.23.0 and Calico 3.24.5 by default. This version
     - kubelet_version: the kubelet version number. You can query it by running the `kubelet --version` command.
     - host_ip: the host IP address.
 
-    **Figure 3**  Kubernetes cluster initialized successfully
+    **Figure 3** Kubernetes cluster initialized successfully
 
     ![Kubernetes cluster initialized successfully](../imgs/k8sinitialized_successfully_.png)
 
@@ -450,7 +468,7 @@ Connect compute nodes to the management node by following the steps below to for
     kubectl get pod -A -owide
     ```
 
-    **Figure 7**  New node<a name="fig1471911375514"></a>
+    **Figure 7** New node<a name="fig1471911375514"></a>
 
     ![New node](../imgs/add_new_node.png)
 
@@ -511,6 +529,7 @@ Based on the server type, perform the following operations on the management nod
       kubectl label nodes $i  nodeDEnable=on                            --overwrite=true
     done
    ```
+
     <!-- end id1 -->
 
     <!-- npu="A3" id2 -->
@@ -543,6 +562,7 @@ Based on the server type, perform the following operations on the management nod
       kubectl label nodes $i  nodeDEnable=on                           --overwrite=true
     done
    ```
+
     <!-- end id2 -->
 
     <!-- npu="950" id3 -->
@@ -578,6 +598,7 @@ Based on the server type, perform the following operations on the management nod
       kubectl label nodes $i  nodeDEnable=on                           --overwrite=true
     done
    ```
+
     <!-- end id3 -->
 
 ## Deployment Script Python Dependency Detection and Installation

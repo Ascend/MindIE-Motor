@@ -22,7 +22,7 @@ MemCache consists of a centralized `MetaService` (managing global metadata) and 
 | Hardware | Supports the Atlas 800I A2, Ascend 950PR products, and the Atlas 800I A3 super-node server. |
 | Deployment scenario | Only the PD disaggregation deployment scenario is supported. |
 | Engine | Only the vLLM inference engine is supported. |
-| Deployment mode | The Atlas 800I A2 fixedly uses `inprocess`. The Atlas 800I A3 super-node server supports `inprocess` and `standalone` (recommended; explicitly set `standalone` to enable the standalone process). On Ascend 950PR products, we recommend explicitly setting `local_service_mode=standalone` for a DRAM-only pool over Device UB in a dedicated Kubernetes vLLM engine Pod. |
+| Deployment mode | The Atlas 800I A2 fixedly uses `inprocess`. The Atlas 800I A3 super-node server supports `inprocess` and `standalone` (recommended; explicitly set `standalone` to enable the standalone process). Ascend 950PR products use `inprocess` by default; in a standalone Kubernetes vLLM engine Pod in a Device UB environment, they support explicitly setting `standalone` (pure DRAM pool). |
 | Software dependency | Basic capabilities are ready to use out of the box (`memcache_hybrid` is preinstalled); enabling KV Events broadcast requires `memcache_hybrid` v1.2.0 or later. |
 | Other limitations | The minimum pooling granularity is 128 tokens (shorter prompts are not pooled); a new write must first allocate contiguous space in DRAM. |
 
@@ -58,7 +58,7 @@ On the basis of the P/D disaggregation service deployment, complete steps 1–3 
    | Ascend 950PR products | Device UB | `device_urma` |
    | Ascend 950PR products | 1825 NIC / Host RoCE | `device_rdma` |
    | Ascend 950PR products | UB_RTP | `device_ub_rtp` |
-   | Ascend 950PR products | UBoE | `device_urma` |
+   | Ascend 950PR products | UBoE | `device_uboe` |
 
    >[!NOTE] NOTE
    >When Ascend 950PR products select `standalone` in a Device UB environment, the standard deployment script (`common.sh`) automatically writes the protocol and deployment mode of the two runtime files as `ock.mmc.local_service.protocol = device_urma` and `ock.mmc.local_service.deployment_mode = standalone`. When deploying manually and bypassing the script, the protocols of the two files must be consistent; when using `host_shm:device_urma`, both files must explicitly set `deployment_mode=standalone`, while the legacy `device_urma` configuration can omit this field.
@@ -73,13 +73,7 @@ On the basis of the P/D disaggregation service deployment, complete steps 1–3 
    | --- | --- |
    | Atlas 800I A2 | `inprocess` |
    | Atlas 800I A3 super-node server | `inprocess` / `standalone` (recommended) |
-   | Ascend 950PR products | `inprocess` / `standalone` (recommended for DRAM-only pools over Device UB) |
-
-   The A3 and A5 MemCache presets explicitly set `"local_service_mode": "standalone"` under `kv_cache_store_config` in `user_config.json`. We recommend setting the mode there for custom deployments as well. The deployer checks this field when deciding whether to supply `MMC_DRAIN_API_URL` for an A5 standalone pool. An environment variable alone does not provide this setting to the deployer.
-
-   If `local_service_mode` is omitted, the startup script checks `MMC_LOCAL_SERVICE_MODE` in its environment. If neither is set, the script uses `inprocess`.
-
-   On A5, set `local_service_mode` to `inprocess` in `user_config.json` when using Host RoCE, UB_RTP, SSD storage, Slurm, or a single container (`single_container`). A5 standalone requires a dedicated engine Pod, and the standard Slurm script does not mount the shared lock directory. When switching to `inprocess`, select the protocol from Table 1 and budget DRAM per worker.
+   | Ascend 950PR products | `inprocess` (default) / `standalone` (only Device UB pure DRAM pool) |
 
    **`inprocess` mode configuration**
 
@@ -98,7 +92,7 @@ On the basis of the P/D disaggregation service deployment, complete steps 1–3 
 
      1. Configure the DRAM capacity in the two `.conf` files respectively:
         - `mmc-local-inprocess.conf` (vLLM worker client): keep `ock.mmc.local_service.dram.size = 0GB`.
-        - On both A3 and A5, set `ock.mmc.local_service.dram.size` in `mmc-local-standalone.conf` to a positive capacity (for example, `100GB`) based on the host memory budget before deployment. On A5, NodeManager reports an error before the engine starts if the field is missing or still set to `0GB`.
+        - `mmc-local-standalone.conf` (standalone LocalService process): set `ock.mmc.local_service.dram.size` to a positive capacity; for A3, configure it as needed (for example `100GB`).
      2. Configure `kv_cache_store_config` at the top level of `user_config.json` (must explicitly set `"local_service_mode": "standalone"`):
 
         ```json
@@ -110,7 +104,7 @@ On the basis of the P/D disaggregation service deployment, complete steps 1–3 
 
      >[!NOTE] NOTE
      >Supplementary notes for enabling Device UB `standalone` on Ascend 950PR products:
-     >- The pool must use DRAM only. Keep SSD storage disabled and `ock.mmc.local_service.hbm.size` set to `0GB`.
+     >- Only a pure DRAM pool is supported (SSD is not enabled).
 
    **Table 3** `kv_cache_store_config` parameter description
 
@@ -118,16 +112,15 @@ On the basis of the P/D disaggregation service deployment, complete steps 1–3 
    | --- | --- | --- | --- | --- |
    | `backend` | string | `"memcache"` | Yes | Must be consistent with the `backend` in `AscendStoreConnector`. |
    | `local_service_mode` | string | `"inprocess"` / `"standalone"` | No | Select the mode supported by the current hardware according to Table 2. |
-   | `mode` | string | `"combined"` | No | A standalone DRAM pool over Device UB on A5 requires `"combined"`. This is the default, so you can omit the field. |
+   | `mode` | string | `"combined"` | No | Must be configured as `"combined"` for the standalone DRAM pool scenario of A5 Device UB. |
    | `target_job_id` | string | The target service `job_id` | No | Reuses the `kv_store` of another inference service. For the configuration and fallback rules, see step 4. |
 
    **Supplementary configuration for A5 Device UB `standalone`**
 
    When P/D are deployed as separate Kubernetes vLLM engine Pods, in addition to the preceding configuration, the following is required:
 
-   1. For both Prefill and Decode, set `ASCEND_LOCAL_COMM_RES` to `{"version":"1.3"}` in `env.json`. Leave `ASCEND_LOCAL_COMM_RES_PATH` empty and ensure that `MF_HYBM_RDMA_USE_HCOMM` is not set to `1`.
-   2. Mount the host directory `/run/mindie-motor/memcache` read-write at the same path in each engine Pod on the node. Ensure that NodeManager can write to it. The standard Kubernetes deployer mounts this directory automatically.
-   3. If Pods on the same node share a LocalService, keep `motor_controller_config.fault_tolerance_config.enable_kv_migration` disabled (the default is `false`). For [KV cache migration](./kv_migration.md), each participating Pod must have its own LocalService and access to the MetaService HTTP API.
+   1. Add `"mode": "combined"` to `kv_cache_store_config` in `user_config.json`, and keep `motor_controller_config.fault_tolerance_config.enable_kv_migration` disabled. The `env.json` of P/D keeps the Device UB reference `ASCEND_LOCAL_COMM_RES={"version":"1.3"}`.
+   2. The P/D Pods on the same node both mount the host directory `/run/mindie-motor/memcache` read-write to the same path in the container, and ensure that NodeManager has write permission on this directory.
 
 3. Configure `kv_transfer_config` of the Prefill and Decode instances
 
@@ -363,7 +356,7 @@ On the basis of the P/D disaggregation service deployment, complete steps 1–3 
    - At the default `info` log level, search `"ZMQ subscriber starting"` in the `kv-conductor` log to confirm that the subscriber has started; to confirm that MemCache event batches have been received and parsed, set the `kv-conductor` log level to `debug` (for example, configure `RUST_LOG=info,kv_conductor=debug`) and then search `"kv_event parsed backend=memcache"`.
    - To verify scheduling hits, see [Pooling Affinity Acceptance](../kvcache_affinity.md#pool-affinity-validation) to check the `/workers` registration status and the `cpu_blocks` / `disk_blocks` returned by the query.
 3. **SSD three-level cache (if enabled)**
-   - Log verification: search `storage.enabled` and `InitUbsIo`, and confirm that `storage.enabled=true` and `InitUbsIo success` are output, with no IO error, `No free standalone disk slot`, or `Invalid value for ubsio.standalone.device_count`.
+   - Log verification: search `storage.enabled` and `InitUbsIo`, and confirm that `storage.enabled=true` and `InitUbsIo success` are output, with no I/O error, `No free standalone disk slot`, or `Invalid value for ubsio.standalone.device_count`.
    - Read/write sector verification:
      1. In the engine container, run `ls -l /dev/memcache-ubsio0` to get the major/minor device number `MAJ:MIN`, and view `/sys/dev/block/MAJ:MIN/stat` (the third column is read sectors and the seventh column is write sectors, each sector being 512B).
      2. The cache policy is `WRITE_BACK`: sending a new prefix of no fewer than 128 tokens triggers an increase in write sectors (rereading before DRAM eviction yields a 0 increment for both read and write sectors); after the total prefix exceeds `dram.size` and eviction occurs, reread the first prefix and observe that **read sectors increase while the write sector increment is 0**, indicating that the read-back hits the SSD.
@@ -374,7 +367,7 @@ On the basis of the P/D disaggregation service deployment, complete steps 1–3 
 
 **Problem Description**
 
-After KV events broadcast is enabled according to the steps, `"subscribe kv_events success"` or a similar keyword does not appear in the kv-conductor log.
+After KV eEents broadcast is enabled according to the steps, `"subscribe kv_events success"` or a similar keyword does not appear in the kv-conductor log.
 
 **Cause Analysis**
 
@@ -398,8 +391,25 @@ The vLLM upstream `MultiConnector` still does not implement `get_kv_connector_kv
 
 **Resolution Steps**
 
-1. Confirm the vLLM-Ascend version in the image. **0.30.0 / 0.32.0 do not need a patch**; instead, check the MetaService broadcast, `pool_endpoint`, and `kv_events_model_name`.
+1. Confirm the vLLM-Ascend version in the image. **0.30.0 / 0.32.0 do not need a patch**; instead, check the MetaService broadcast, `pool_endpoint`, and `kv_events_model_name` (if DeepSeek-V4 runs on `vllm_ascend 0.30.0` and `zmq_pool > 0` but `tier="cpu" = 0` occurs, see the next section for troubleshooting).
 2. Only when the engine is vLLM 0.20.2–0.26.0, apply `examples/deployer/patch/vllm_ascend_multi_connector_kv_events.patch`, and then restart the service.
+
+<a id="vllm-ascend-030-deepseek-v4-cpu-zero"></a>
+
+### zmq_pool Events Increase but tier="cpu" Stays 0 on vllm_ascend 0.30.0 + DeepSeek-V4
+
+**Problem Description**
+
+When DeepSeek-V4 is deployed on a `vllm_ascend 0.30.0` image (for example, with engine configuration `block-size: 32` or `PCP > 1`) and MemCache shared-pool affinity scheduling is enabled, `kv_conductor_events_total{source="zmq_pool",status="applied"}` in the KV Conductor `/metrics` keeps increasing, but `kv_conductor_index_blocks{tier="cpu"}` and the `cpu_blocks` / `cpu_global_hit` returned by queries always stay `0`.
+
+**Cause Analysis**
+
+Building the CPU index in the KV Conductor requires a two-phase match of "engine offload events + MemCache pool confirmation events". Because PR `!1529` skips the AscendStore runtime patch for the official `vLLM 0.30.0` in `examples/deployer/patch/patch_apply_ascend_store_connector.py` (the script matches `TARGET_VLLM_VERSIONS` by the `vllm` package version, while the original patch was written against the `v0.30.0rc2` source context and cannot be applied directly to the official `0.30.0` image), `vLLM / vLLM-Ascend 0.30.0` lacks the AscendStore CPU offload event patch for the DeepSeek-V4 hybrid KV compression granularity (`block-size: 32` aligned to the C4 main group `128`) and the `PCP > 1` scenario. As a result, engine-side offload events are missing or the granularity does not match, and the two-phase match cannot be completed.
+
+**Resolution Steps**
+
+1. **Recommended solution**: Upgrade to a matching **`vLLM / vLLM-Ascend 0.32.0` or later** image. `0.32.0` provides an adapted standalone patch set (`examples/deployer/patch/0.32.0/`) that is applied automatically by version during deployment; later images rely on the upstream native implementation (the `0.32.0/` patches are not applied).
+2. **Temporary adaptation**: If you must stay on `vllm_ascend 0.30.0`, refer to the three AscendStore patches under `examples/deployer/patch/0.32.0/` (`vllm_ascend_store_metadata_infer_ratio.patch`, `vllm_ascend_store_connector_kv_events.patch`, `vllm_ascend_store_cpu_event_grain.patch`). Adapt and merge them against the `vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/` source in the image, restart the engine, and then confirm through `/metrics` that `kv_conductor_index_blocks{tier="cpu"} > 0`.
 
 ### SSD Does Not Take Effect After the Host Disk Path Is Written into ubsio.disk.path
 
@@ -413,7 +423,7 @@ The vLLM upstream `MultiConnector` still does not implement `get_kv_connector_kv
 
 **Resolution Steps**
 
-1. The engine volume uses `ephemeral.volumeClaimTemplate` with `volumeMode: Block`. `storageClassName` has the same name as the StorageClass created in step 1; the memcache example is `memcache-ubsio-local`. When the Pod is deleted, the PVC is deleted together, and the old PV first enters Released; the provisioner deletes the old PV according to the `reclaimPolicy: Delete` of the StorageClass and rediscovers it as Available. A static PV with manual `Retain` stays in Released. Set both `volumeDevices.devicePath` and `ubsio.disk.path` in the standalone file to `/dev/memcache-ubsio0`.
+1. The engine volume uses `ephemeral.volumeClaimTemplate` with `volumeMode: Block`. `storageClassName` has the same name as the StorageClass created in step 1; the MemCache example is `memcache-ubsio-local`. When the Pod is deleted, the PVC is deleted together, and the old PV first enters Released; the provisioner deletes the old PV according to the `reclaimPolicy: Delete` of the StorageClass and rediscovers it as Available. A static PV with manual `Retain` stays in Released. Set both `volumeDevices.devicePath` and `ubsio.disk.path` in the standalone file to `/dev/memcache-ubsio0`.
 2. For the Atlas 800I A2, set `ock.mmc.local_service.protocol` to `device_rdma`, and let the process with `dram.size > 0` open the SSD. For the Atlas 800I A3 super-node server, set `dram.size` to greater than 0 and `storage.enabled` to `true` only in `mmc-local-standalone.conf`.
 3. Use `multi_deployment` for `deploy_mode` to prevent InferServiceSet from dropping `volumeDevices`.
 4. For the block device preparation method, see [DRAM + SSD Multi-level Pooling Kubernetes Configuration Example](https://gitcode.com/Ascend/memcache/wiki).

@@ -276,7 +276,7 @@ Both strategies support `hit_rate_threshold`; for the configuration method, see 
 
     When the deployment command is executed, the logs show `all deploy end.` and `Deploy complete.`.
 
-    After deployment, check registration, cache hits, and the actual endpoint selection as described in [Verifying the Feature](#verifying-the-feature).
+    After deployment, check registration, cache hits, and the actual Endpoint selection as described in [Verifying the Feature](#verifying-the-feature).
 
 ### Verifying the Feature
 
@@ -306,22 +306,68 @@ First complete the storage pool and Store Connector configuration according to t
 
 #### MemCache: Enabling CPU Affinity on a vLLM PD Disaggregation Deployment
 
-1. Enable MetaService broadcast according to the [KV events configuration of MemCache](kv_cache_store/memcache.md#kv-events-affinity). In the current startup script, configurations such as `kv_events_enable` are commented out by default and must be enabled as instructed there; set the event port, the model ID, and the block granularity, and restart kv_store. The MemCache version in use must support these event configuration items.
-2. Check that the engine can publish offload events of the Store Connector. The officially matched vLLM-Ascend currently supports event forwarding of sub-Connectors under MultiConnector, so no additional patch is required.
-3. Merge the following increments into the top-level `kv_conductor_config` of the existing `user_config.json`:
+<a id="memcache-l2-checklist"></a>
+
+##### Minimal Configuration Checklist for PD Disaggregation + MemCache Shared-Pool L2 Affinity
+
+To enable PD disaggregation + MemCache shared-pool L2 affinity scheduling, **all of the following three files must be checked together** (missing any one of them results in empty pool writes or `cpu_blocks=0`). Before that, confirm that the basic pooling configuration of `kv_cache_store_config` and `MultiConnector` (including `AscendStoreConnector`) has been completed according to [MemCache Backend Feature](kv_cache_store/memcache.md), and that `kv-events-config` is retained in the `engine_config` of Prefill (and also of Decode when multiple rounds of Decode offload need to be captured):
+
+1. **`user_config.json` (incrementally merged into the existing configuration)**
 
     ```json
     {
+      "motor_coordinator_config": {
+        "scheduler_config": {
+          "prefill_scheduler_type": "kv_cache_affinity",
+          "kv_affinity": {
+            "w_cpu_remote": 0.5
+          }
+        }
+      },
       "kv_conductor_config": {
+        "http_server_port": 13333,
         "store_backend": "Memcache",
-        "pool_endpoint": "tcp://*:5557"
+        "pool_endpoint": "tcp://*:5557",
+        "block_size": 128,
+        "global_hit": true
       }
     }
     ```
 
-    `5557` is an example broadcast port and must be consistent with `kv_events_endpoint` of the MetaService and the port exposed by the Service. The `*` here is replaced by the `KVS_MASTER_SERVICE` injected by K8s; when using an external storage pool, enter the actual domain name or IP that the KV Conductor can access. `pool_endpoint` takes the event broadcast address; the read/write port of the storage service cannot be used for this item.
-4. Check that `kv_events_model_name` of the MetaService is filled with the model name, consistent with the `model_name` registered by the target P/U; do not fill in the `kv_conductor_config.model_path` weight directory; `kv_events_block_size` is consistent with `kv_conductor_config.block_size`. The node IP carried in backend events must be mappable to the target P/U node; the `backend_id` of MemCache is injected automatically according to the backend deployment guide.
-5. Apply the Motor configuration as described in [Usage Example](#usage-example), and then check it as described in [Pooling Acceptance](#pool-affinity-validation) below. The default CPU weight is `w_cpu=1.0`, and no additional scoring switch is required.
+    >[!WARNING] Note
+    >- `kv_conductor_config.store_backend` and `pool_endpoint` **must be explicitly filled in at the same time**: when `store_backend` is left empty, the Coordinator defaults to `Mooncake`; if only `pool_endpoint` is configured, it is registered as `mooncake-pool` (`backend=Mooncake`), which makes the backend identifier in `/workers` and the logs inconsistent and affects observability and troubleshooting. If `pool_endpoint` is also missing (or `KVS_MASTER_SERVICE` is not injected), `No pool_endpoint for Mooncake, skipping pool registration` is printed and central pool registration is skipped, so `cpu_blocks` stays `0`.
+    >- `5557` is an example broadcast port and must be consistent with `kv_events_endpoint` of the MetaService and the port exposed by the K8s Service; `*` is automatically replaced by `KVS_MASTER_SERVICE` during deployment (for an external storage pool, enter the domain name or IP that the KV Conductor can access). Do not enter the read/write port of the storage service.
+    >- `block_size: 128` applies to common 128-granularity models; for DeepSeek-V4 and hybrid KV models, first check [Table 4](#model-block-size).
+
+2. **`examples/deployer/startup/roles/kv_store_backends/memcache/memcache_meta_service.py` (enable MetaService KV event broadcast)**
+
+    Uncomment the four lines of `kv_events_*` configuration in the script (the `memcache_hybrid` used must be ≥ v1.2.0), and fill in the model name and block granularity according to the actual service:
+
+    ```python
+    config.kv_events_enable = True
+    config.kv_events_endpoint = f"tcp://{_format_address(pod_ip, 5557)}"
+    config.kv_events_model_name = "<served_model_name>"
+    config.kv_events_block_size = 128
+    ```
+
+    >[!IMPORTANT] Important
+    >`config.kv_events_model_name` **must exactly match the `served_model_name` (model service name) registered by the engine**; do not fill in the weight directory path (`engine_config.model` / `kv_conductor_config.model_path`). `config.kv_events_block_size` must be consistent with `kv_conductor_config.block_size`. For details, see [KV events configuration of MemCache](kv_cache_store/memcache.md#kv-events-affinity).
+
+3. **`examples/deployer/startup/roles/kv_store_backends/memcache/mmc-local-standalone.conf` (configure the actual DRAM capacity and communication protocol)**
+
+    In the repository template, `ock.mmc.local_service.dram.size` defaults to `0GB`; if it is not modified, the LocalService does not allocate DRAM and no prefix can be pooled. Change it to the actual available DRAM capacity of the node (for example, `64GB`), and set `ock.mmc.local_service.protocol` according to the hardware platform (Atlas 800I A3 super-node server: `device_sdma`; Atlas 800I A2 inference server: `device_rdma`; Ascend 950PR series Device UB: `device_urma`):
+
+    ```ini
+    ## Select the protocol by hardware platform: Atlas 800I A3 = device_sdma, Atlas 800I A2 = device_rdma, Ascend 950PR series Device UB = device_urma
+    ock.mmc.local_service.protocol = device_sdma
+    ## The template default of 0GB does not allocate DRAM; change it to the actual available capacity (comments must be on their own lines, never at the end of a value line)
+    ock.mmc.local_service.dram.size = 64GB
+    ```
+
+    >[!NOTE] Note
+    >- The above is the `standalone` mode configuration (in this case `mmc-local-inprocess.conf` keeps `dram.size = 0GB`); if you use `inprocess` mode, adjust `dram.size` and `protocol` in `mmc-local-inprocess.conf` instead. See [MemCache Backend Feature](kv_cache_store/memcache.md) for details.
+    >- `ock.mmc.local_service.backend_id` is automatically replaced with the Pod IP of this node by the startup script during deployment, so no manual modification is required. The currently matched official vLLM-Ascend (0.30.0 / 0.32.0+) supports event forwarding of sub-Connectors under MultiConnector (`vllm_ascend 0.30.0` + DeepSeek-V4 special limitations, see [MemCache FAQ](kv_cache_store/memcache.md#vllm-ascend-030-deepseek-v4-cpu-zero)).
+    >- After modifying `memcache_meta_service.py` / `mmc-local-*.conf` of an existing service, run `python3 deploy.py --config_dir <config directory> --update_config` to synchronize the ConfigMap and restart the `kv_store` and engine Pods, then verify according to [3-step quick self-check and log interpretation after deployment](#pool-affinity-self-check) below.
 
 #### Mooncake / YuanRong: Motor Configuration When Event Sources Already Exist
 
@@ -358,8 +404,19 @@ Adjust `w_disk` only after Disk storage is actually enabled, Disk events are ava
 
 In a shared-pool deployment, the engine can pull a prefix from any node in the pool, and the Conductor returns two kinds of results at the same time:
 
-- **Local hits**: `cpu_blocks` / `disk_blocks`, indicating that the current DP's node holds these blocks.
-- **Global hits**: instance-level and per-DP `cpu_global_hit` / `disk_global_hit`, indicating the range that the entire shared pool can cover contiguously (which can be stitched across nodes).
+- **Local hits**: `cpu_blocks` / `disk_blocks`. When `global_hit=false`, it indicates the number of blocks that this node holds contiguously starting from block 0 (or from the breakpoint of the upper tier). When `global_hit=true`, it indicates the actual number of blocks really stored on this node within the valid contiguous prefix of the shared pool `[npu_end, cpu_global_end)` (and the Disk-corresponding `[max(npu_end, cpu_global_end), disk_global_end)`, while retaining the locally contiguous Disk blocks of this node that are located before `cpu_global_end`) (even under multi-node `random` allocation, the non-contiguous blocks actually stored on this node can be counted, and it is strictly truncated at the break of the whole pool). When the remote weight of a medium is `0` (`w_cpu_remote=0` or `w_disk_remote=0`), the Coordinator scoring automatically converges the local block count of that medium back to the strict local contiguous form (`min(cpu_blocks, max(0, cpu_end - npu_end))` / `min(disk_blocks, max(0, disk_end - max(npu_end, cpu_end)))`), ensuring that node-isolated storage (such as local SSD) or pure observation mode is not affected by scattered blocks.
+- **Global hits**: instance-level and per-DP `cpu_global_hit` / `disk_global_hit`, indicating the range that the entire shared pool can cover contiguously (which can be stitched across nodes). When deriving the remote block count, the Coordinator is constrained by both the local farthest contiguous endpoint `local_end = max(npu_end, cpu_end, disk_end)` and the already-counted local blocks, avoiding double counting and avoiding the local contiguous Disk blocks located before `cpu_global_end` incorrectly offsetting the remote Disk blocks:
+
+```text
+cpu_global_end      = npu_end + cpu_global_hit
+disk_global_end     = max(npu_end, cpu_global_end) + disk_global_hit
+local_disk_below_cg = min(disk_blocks, max(0, min(disk_end, cpu_global_end) - max(npu_end, cpu_end)))
+cpu_remote  = min(max(0, cpu_global_end - local_end),
+                  max(0, cpu_global_hit - cpu_blocks),
+                  max(0, cpu_global_end - (npu_end + cpu_blocks + local_disk_below_cg)))
+disk_remote = min(max(0, disk_global_end - max(local_end, cpu_global_end)),
+                  max(0, disk_global_end - (npu_end + cpu_blocks + disk_blocks + cpu_remote)))
+```
 
 Global hits are disabled by default (`kv_conductor_config.global_hit=false`), and the default query does not perform a global walk. To use shared-pool remote scoring, explicitly set `global_hit=true` and configure positive `w_cpu_remote` / `w_disk_remote` at the same time; the global fields in the response then take effect. If `global_hit=false` appears together with any positive remote weight, configuration validation reports an error to avoid silently degrading to pure local scoring.
 
@@ -379,17 +436,47 @@ By default, `w_cpu_remote=0` and `w_disk_remote=0`, and global hits appear only 
 ```
 
 - The weight is a discount relative to local reuse: `1.0` means remote pulling is equivalent to local reuse, and `0` means it is not counted; it is recommended to verify with around `0.5` first, then adjust based on cross-node bandwidth and tail latency.
-- Remote weights also participate in `hit_rate_threshold` and the `matched` of the final `scheduled`; `hbm/cpu/disk` in the logs still shows local coverage, making it easy to distinguish local from remote.
+- Remote weights also participate in `hit_rate_threshold` and the `matched` of the final `scheduled`; when positive `w_cpu_remote` / `w_disk_remote` are configured, the `cpu/disk` hit coverage in the `scheduled` log also reflects `cpu_global_hit` / `disk_global_hit`, making it easy to observe the cross-node shared-pool gains.
+- For large-scale PD clusters (512~2,048 DP) that register P/D/U uniformly, each ZMQ SUB subscription consumes about ~3 file descriptors; it is recommended to set `ulimit -n` to `>= 16384` in the `kv-conductor` container or systemd environment.
 - Enable it only after confirming that the shared pool is reachable from all nodes. Node-isolated pools (for example, a local SSD that cannot be read across nodes) should keep remote weights at 0, or enable only the CPU remote weight and keep `w_disk_remote=0`.
 - Global hits come from the event index and do not query the real-time reachability of the pool; leases, evictions, and network faults can still cause deviations.
+- **Rolling upgrade order**: with the default `global_hit=false`, Coordinator and KV Conductor can be upgraded independently in any order; if `global_hit=true` is already enabled, upgrade (or synchronize the upgrade of) Coordinator before KV Conductor, to avoid the old Coordinator temporarily double-counting the scattered local blocks and remote blocks returned by the new Conductor.
 
 <a id="pool-affinity-validation"></a>
 
 #### Pooling Acceptance
 
-1. Check `/workers` as described in [Verifying the Feature](#verifying-the-feature): in addition to the P/U HBM DPs, MemCache/Mooncake should also have the corresponding central pool, and YuanRong should have a node pool. After registration succeeds, further confirm that both engine offload events and backend storage confirmation events have arrived.
-2. Construct a request whose **prefix is not covered by HBM but is still retained in CPU or Disk**, and check `cpu_blocks` / `disk_blocks` (local hits) and `cpu_global_hit` / `disk_global_hit` (shared-pool global hits) of the target DP in `conductor query response`. The returned coverage is calculated exclusively in the order HBM → CPU → Disk, so when the hit comes entirely from HBM, a CPU/Disk value of zero cannot be used to conclude that pooling has failed.
-3. Correlate the final `scheduled` log, and check the actual `policy`, `matched`, `hbm/cpu/disk`, and the selected Endpoint. Interpret the result together with the medium weights, remote weights, hit rate threshold, and load; an index hit still needs to be confirmed as actual KV reuse through engine logs or metrics.
+<a id="pool-affinity-self-check"></a>
+
+##### 3-Step Quick Self-Check and Log Interpretation After Deployment
+
+1. **Check the Coordinator registration logs**
+   - In the Coordinator logs, confirm that `Pool registered: backend=Memcache` and the `HBM DP registered` of each P/D/U instance appear at the same time (in the YuanRong scenario, `YuanRong node pool registered`), and that `GET /workers` shows `memcache-pool` and all P/D/U DPs.
+   - If `re_register_interval_sec` is enabled (for example, `30`), the Coordinator prints `re_register_kv_instances started.` every 30 seconds, which is a **normal periodic reconciliation check**, not a disconnection or error.
+   - If `No pool_endpoint for Mooncake, skipping pool registration` appears, it means `pool_endpoint` is not configured (or `KVS_MASTER_SERVICE` is not injected) while `kv_conductor_config.store_backend` is left empty and logged as the default `Mooncake`; if only `Pool registered: backend=Mooncake` appears instead of `backend=Memcache`, it means `store_backend: "Memcache"` is missing.
+
+2. **Interpret the `conductor query response` logs (`local_first` vs. multi-node `random`)**
+   - Construct a request whose **prefix is not covered by HBM (or has been evicted) but is still retained in the DRAM pool**, and check `cpu_blocks` and `cpu_global_hit` of `conductor query response` in the Coordinator logs (when the hit comes entirely from HBM, `cpu_blocks` being 0 is an expected mutually exclusive split and cannot be used to judge pooling failure):
+     - **`local_first` allocation mode**: new prefixes are written to a single node in a concentrated manner; the writing node usually shows `cpu_blocks == cpu_global_hit`, while other nodes without the data show `cpu_blocks == 0` and `cpu_global_hit > 0`.
+     - **Multi-node `random` allocation mode**: after `global_hit=true` is enabled, within the valid contiguous prefix `[npu_end, cpu_global_end)` of the whole pool, the KV Conductor counts the **actual number of blocks really stored on each node** and fills it into `cpu_blocks` (even if block 0 falls on another node and leads to `cpu_end == 0`, it is not truncated to 0). When a single replica is spread out and all nodes have the same `npu_end` (for example, `npu_end=0`), the local proportion of each node satisfies **`sum(cpu_blocks of all nodes) == cpu_global_hit`** (with multiple replicas the sum may be greater than `cpu_global_hit`), and the Coordinator preferentially routes to the node with the higher local DRAM proportion.
+
+3. **Verify pool ingestion and index metrics with two `curl` commands**
+   - Check the MemCache MetaService pool capacity (default `metrics_port` is `50090`), and after sending a long-prefix request, confirm `used_bytes > 0` (if it is 0, focus on whether `dram.size` in `mmc-local-*.conf` is still `0GB`):
+
+     ```bash
+     curl --fail "http://<kv-store-service>:50090/api/v1/capacity/segment_remaining"
+     ```
+
+   - Check the KV Conductor Prometheus `/metrics` (default port `13333`) and confirm that both `kv_conductor_events_total{source="zmq_pool",status="applied"}` and `kv_conductor_index_blocks{tier="cpu"}` are greater than `0`:
+
+     ```bash
+     curl -s --fail "http://<kv-conductor-service>:13333/metrics" | \
+       grep -E 'kv_conductor_events_total\{source="zmq_pool"|kv_conductor_index_blocks\{tier="cpu"'
+     ```
+
+   - If `source="zmq_pool"` increases but `tier="cpu"` always stays `0`, it indicates that engine offload events are missing or the model names/block granularity on both sides are inconsistent; troubleshoot according to [FAQ](#cpu-disk-zero) and [MemCache FAQ](kv_cache_store/memcache.md#faq).
+
+Finally, correlate the `scheduled` log of the related request, and check `policy`, `matched`, `hbm/cpu/disk`, and the selected Endpoint; an index hit still needs to be confirmed as actual KV reuse through engine-side metrics.
 
 ## Tuning Suggestions
 
@@ -456,6 +543,8 @@ KV Conductor connection or query errors appear in the Coordinator log, and reque
 1. Check `conductor_service`, `http_server_port`, and the service status, and confirm that the Coordinator can access `/health` of the KV Conductor.
 2. When a new Coordinator interworks with an old KV Conductor that supports only JSON, set `kv_conductor_config.query_encoding` to `json`. Do not write this field under the old `prefill_kv_event_config`.
 3. If the log shows that the query circuit breaker is triggered, fix the connection or query error, wait for the 30-second cooldown window to end, and then check whether subsequent queries recover.
+
+<a id="cpu-disk-zero"></a>
 
 ### HBM Hits Are Normal but CPU/Disk Is Always Zero
 

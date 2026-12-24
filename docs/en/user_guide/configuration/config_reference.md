@@ -814,7 +814,7 @@ A configuration example of the motor_coordinator_config field is as follows:
 | **scheduler_config.kv_conductor_config field** |-|For a complete deployment configuration, it is recommended to configure `kv_conductor_config` at the top level of `user_config.json`. The Coordinator merges it into the runtime path listed in this section when loading. The Deployer still requires an explicit top-level `http_server_port` to enable the service. The legacy `prefill_kv_event_config` retains only some fields for compatibility; see [Automatic Derivation and Compatibility](#automatic-derivation-and-compatibility-of-kv_conductor_config).|
 | conductor_service |string|Conductor service IP address or domain name, empty by default.|
 | http_server_port |int|HTTP service port of KV Conductor, default value: 13333, value range: [1024,65535].|
-| query_encoding |string|Encoding of the Conductor `/query` request, default `msgpack`, valid values are `msgpack` / `json`. The response is decoded according to the server Content-Type, and the request does not automatically downgrade. Upgrade the conductor before upgrading the Coordinator; when a new Coordinator connects to an old conductor that supports only JSON, explicitly set it to `json`. Do not write it under the legacy `prefill_kv_event_config`; this field is not in the legacy configuration migration list.|
+| query_encoding |string|Encoding of the Conductor `/query` request, default `msgpack`, valid values are `msgpack` / `json`. The response is decoded according to the server Content-Type, and the request does not automatically downgrade. Upgrade the Conductor before upgrading the Coordinator; when a new Coordinator connects to an old Conductor that supports only JSON, explicitly set it to `json`. Do not write it under the legacy `prefill_kv_event_config`; this field is not in the legacy configuration migration list.|
 | global_hit |bool|Whether to calculate global shared-pool hits (`cpu_global_hit` / `disk_global_hit`) in `/query`. The default is `false`; explicitly set it to `true` when global shared-pool scoring is required. In that case, the Coordinator sends `include_global=true` and the Conductor performs a global walk. When set to `false`, global fields in the response are 0 and the default query does not incur global walk overhead; if any remote weight is set to a positive number at the same time, configuration validation reports an error. Legacy Conductors do not recognize this query field and handle it according to their own behavior.|
 | block_size |int|Positive integer, default `128`. It must align with the granularity of the primary attention group KV events; for DeepSeek V4 / mixed KV it is not necessarily equal to the engine `--block-size`, nor fixed at 512. For reference values of common models, see [block_size Reference for Common Models](../features/inference_scheduling/kvcache_affinity.md#model-block-size); for troubleshooting, see [Mixed KV Configuration](../features/inference_scheduling/kvcache_affinity.md#deepseek-v4).|
 | endpoint |string|Fallback mode of the HBM event port, empty by default; derived from `kv-events-config.endpoint` of Prefill or Union. Format `tcp://*:<port>`; when registering HBM, the IP is replaced and the DP rank is added.|
@@ -822,7 +822,7 @@ A configuration example of the motor_coordinator_config field is as follows:
 | engine_type |string|Engine type, default value: vLLM.|
 | model_path |string|Local tokenizer model directory of the Coordinator, empty by default, and can be derived from the engine model configuration; the central pool registration also uses this value. The registered model name of the P/U DP takes the instance `model_name`.|
 | store_backend |string|Empty by default, treated as `Mooncake` during registration; supports `Mooncake` / `MemCache` / `YuanRong`.|
-| pool_endpoint |string|ZMQ address of the Mooncake/Memcache central pool, empty by default; `*` is replaced with `KVS_MASTER_SERVICE`.|
+| pool_endpoint |string|ZMQ address of the Mooncake/MemCache central pool, empty by default; `*` is replaced with `KVS_MASTER_SERVICE`.|
 | npu_endpoint |string|HBM event port override mode, empty by default; format `tcp://*:<port>`, with the DP rank added to the port. The legacy alias `xpu_endpoint` is used when this item is empty.|
 | cpu_endpoint / disk_endpoint |string|YuanRong node-level CPU/Disk event ports, empty by default. Registered by `(IP, model_name)` using the base port without adding the DP rank; explicit configuration is recommended to avoid falling back to the HBM event port.|
 | re_register_interval_sec |int|Interval for periodically checking missing registrations (seconds), default `0`; values less than or equal to 0 disable it. Includes supplementary registration of P/U DP and the YuanRong node pool; it is not equivalent to full cache recovery. For details, see [Registration and Recovery](../../../zh/design/kv_conductor.md#registration-lifecycle).|
@@ -855,7 +855,7 @@ A configuration example of the motor_coordinator_config field is as follows:
 
 The dynamic bucket layout of `scheduler_config` is based on list fields: `dynamic_bucket_boundaries`,
 `dynamic_bucket_medians`, `dynamic_bucket_counts`, `dynamic_bucket_length_scales`, and
-`dynamic_bucket_load_scales`. The legacy two-bucket scalars can still appear in existing `user_config.json` files;
+`dynamic_bucket_load_scales`. The legacy two-bucket scalars can still appear in existing `user_config.json` files.
 Coordinator `from_json` migrates them and prints a deprecated warning. List-based configuration is recommended.
 
 If any new list-type field is present, the legacy scalars are ignored (a warning is still printed). Otherwise, they are filled in with defaults and written as follows:
@@ -1015,19 +1015,15 @@ The `motor_engine_union_config` field is used in the **PD aggregation scenario**
 
 The `motor_engine_prefill_config` and `motor_engine_decode_config` fields are used in the **PD disaggregated deployment scenario**, and these two fields configure the Prefill and Decode engines respectively. The two have the same structure, and both require specifying `engine_type` and `engine_config`; `health_check_config` is used to configure the native `/health` timeout and the model loading startup window. A configuration example is as follows.
 
-DP domain scale-in does not add a Motor feature switch in the P/D configuration. If you want instances on one side to have scale-in capability, you only need to enable vLLM native FT in the
-`engine_config` on that side and configure the actually required capabilities such as external-lb, MC2 Mask, and EP/EPLB;
-Prefill and Decode generate capability snapshots separately and pass FtGate independently, and it is not required that both sides be enabled at the same time. The top-level
-`fault_tolerance_config.enable_fault_tolerance` of P/D is only the NodeManager engine status polling switch. It is automatically enabled when
-`engine_config.enable_fault_tolerance=true` is detected, so users do not need to configure it repeatedly.
+DP domain scale-in does not add a Motor feature switch in the P/D configuration. If you want instances on one side to have scale-in capability, you only need to enable vLLM native FT in the `engine_config` on that side and configure the actually required capabilities such as external-lb, MC2 Mask, and EP/EPLB. Prefill and Decode generate capability snapshots separately and pass FtGate independently, and it is not required that both sides be enabled at the same time. The top-level `fault_tolerance_config.enable_fault_tolerance` of P/D is only the NodeManager engine status polling switch. It is automatically enabled when `engine_config.enable_fault_tolerance=true` is detected, so users do not need to configure it repeatedly.
 
 Token re-push is controlled by the Motor first-round recovery command: enable
 `enable_fault_tolerance` in `motor_engine_prefill_config.engine_config` and
 `motor_engine_decode_config.engine_config`, enable
 `enable_fault_tolerance`, and configure `cpu_distributed_timeout_seconds` and
 `additional-config.npu_op_timeout_seconds`; the first-round `retry` omits `abort`, so the engine retains and recomputes in-flight requests.
-The engine `fault_tolerance_config.engine_recovery_timeout_sec` is automatically injected by Motor according to the fast recovery budget, so no manual configuration is needed;
-the current matching engine does not support `request_failure_policy`, so do not configure it. For a complete example, see [Fast Recovery User Guide](../features/fault_tolerance/fast_recovery.md).
+The engine `fault_tolerance_config.engine_recovery_timeout_sec` is automatically injected by Motor according to the fast recovery budget, so no manual configuration is needed.
+The current matching engine does not support `request_failure_policy`, so do not configure it. For a complete example, see [Fast Recovery User Guide](../features/fault_tolerance/fast_recovery.md).
 
 ```json
 "motor_engine_prefill_config": {
@@ -1325,13 +1321,13 @@ In the PD aggregation scenario, the environment variables of the union native en
 
 ### Automatic Derivation and Compatibility of kv_conductor_config
 
-The runtime entry of the Coordinator is `motor_coordinator_config.scheduler_config.kv_conductor_config`. For a complete deployment configuration, it is recommended to configure `kv_conductor_config` at the top level of `user_config.json`, which is merged by the loader. The Deployer reads only the top-level configuration to determine whether the conductor service is enabled and its service port; the nested configuration cannot replace it.
+The runtime entry of the Coordinator is `motor_coordinator_config.scheduler_config.kv_conductor_config`. For a complete deployment configuration, it is recommended to configure `kv_conductor_config` at the top level of `user_config.json`, which is merged by the loader. The Deployer reads only the top-level configuration to determine whether the Conductor service is enabled and its service port; the nested configuration cannot replace it.
 
 It is recommended to write the same field in only one place. Currently, values are filled in the order of nested configuration → top-level configuration → legacy fields → engine derivation; existing non-empty and non-zero values are retained, while empty values or 0 are filled in by subsequent sources. Cross-layer duplicate configuration should not be relied upon to express override relationships. The legacy `prefill_kv_event_config` migration covers only `conductor_service`, `http_server_port`, `engine_type`, `model_path`, `block_size`, `endpoint`, `replay_endpoint`, and `re_register_interval_sec`, and does not include newly added fields such as `query_encoding` and media ports.
 
 The Coordinator automatically identifies the P/D disaggregation or union aggregation topology based on the instance role, and selects the vLLM handoff or SGLang bootstrap Adapter according to `engine_type`. For details on the vLLM Connector allowlist, the rule that `MultiConnector` takes `connectors[0]`, and the fail-closed handling of unknown Connectors at startup, see [PD disaggregation feature description](../../../zh/design/pd_disaggregation.md) and [PD disaggregated deployment](../deployment/README.md#k8s-pd-disaggregation).
 
-**Table 9** Automatic derivation sources of  `kv_conductor_config`
+**Table 9** Automatic derivation sources of kv_conductor_config
 
 | Source | Description |
 |------|------|

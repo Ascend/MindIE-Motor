@@ -12,7 +12,7 @@ This feature has no separate master switch. All three detectors are disabled by 
 ### Working Principle
 
 1. The Decode engine runs the enabled detectors according to `additional_config.runtime_config.detector.<name>`. On a hit, the engine writes the anomaly count for the corresponding `incident_type` to `/metrics`.
-2. The Coordinator observability process scrapes the Decode endpoint at the metric collection interval. After 10 consecutive readable scrapes, it performs a window evaluation. An increase in the count relative to the last confirmed value is treated as a new increment; seeing a positive value for the first time also counts as a new increment.
+2. The Coordinator observability process scrapes the Decode Endpoint at the metric collection interval. After 10 consecutive readable scrapes, it performs a window evaluation. An increase in the count relative to the last confirmed value is treated as a new increment; seeing a positive value for the first time also counts as a new increment.
 3. When a new increment occurs, the Coordinator performs a probe against the Decode endpoint and writes the number of failures into the alarm's additional information. The probe does not determine whether an alarm is reported.
 4. The Coordinator reports the precision anomaly alarm. The alarm belongs to that Decode instance, and `p_instance_id` is empty. `abnormal_ports` in the additional information lists the service ports with new increments in this round, and `precision_issue_count` is the count increment for this round.
 5. The alarm is not reported again while it is already active. When all endpoints have had no new increments for `precision_clear_threshold` consecutive rounds, a clear is reported.

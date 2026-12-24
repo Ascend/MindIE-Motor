@@ -2,7 +2,7 @@
 
 ## Feature Introduction
 
-The MindIE Motor Tracing capability is based on the third-party component opentelemetry. For opentelemetry documentation, see [Documentation|OpenTelemetry](https://opentelemetry.io/docs/).
+The MindIE Motor Tracing capability is based on the third-party component OpenTelemetry. For OpenTelemetry documentation, see [Documentation|OpenTelemetry](https://opentelemetry.io/docs/).
 
 MindIE Motor records request processing and routing spans in the Coordinator, and propagates the request context through W3C `traceparent` / `tracestate`. If the engine supports context propagation and OTLP span export, the processing of the Coordinator, Prefill, and Decode can be correlated in the same trace, which helps locate request latency and cross-component calls. The following uses vLLM configuration items and a Jaeger receiver as an example. The number and attributes of engine spans depend on the engine implementation and configuration.
 
@@ -121,9 +121,9 @@ To enable the Tracing capability of MindIE Motor, modify the env.json configurat
           "data_parallel_rpc_port": 9000,
           "otlp-traces-endpoint": "http://xx.xx.xx.xx:4318/v1/traces",
           "kv_transfer_config": {
-          "kv_connector": "MooncakeConnectorV1",
-          "kv_buffer_device": "npu",
-          "kv_role": "kv_producer",
+            "kv_connector": "MooncakeConnectorV1",
+            "kv_buffer_device": "npu",
+            "kv_role": "kv_producer",
           "kv_connector_extra_config": {
             "use_ascend_direct": true
             }
@@ -143,9 +143,9 @@ To enable the Tracing capability of MindIE Motor, modify the env.json configurat
           "data_parallel_rpc_port": 9000,
           "otlp-traces-endpoint": "http://xx.xx.xx.xx:4318/v1/traces",
           "kv_transfer_config": {
-          "kv_connector": "MooncakeConnectorV1",
-          "kv_buffer_device": "npu",
-          "kv_role": "kv_consumer",
+            "kv_connector": "MooncakeConnectorV1",
+            "kv_buffer_device": "npu",
+            "kv_role": "kv_consumer",
           "kv_connector_extra_config": {
             "use_ascend_direct": true
             }
