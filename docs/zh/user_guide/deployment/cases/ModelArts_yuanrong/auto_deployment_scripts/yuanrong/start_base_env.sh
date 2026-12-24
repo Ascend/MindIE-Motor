@@ -49,25 +49,45 @@ ETCD_K8S_SERVICE=etcd-client-service.default.svc.cluster.local:2379
 MAX_WAIT_S="${MAX_WAIT_S:-600}"
 CHECK_INTERVAL_S="${CHECK_INTERVAL_S:-10}"
 
-elapsed_s=0
-while ((elapsed_s <= MAX_WAIT_S)); do
-    if etcdctl --endpoints="${ETCD_K8S_SERVICE}" endpoint health >/dev/null 2>&1; then
-        echo "etcd is ready: ${master_ip}"
-        break
-    fi
+# /proc/uptime 以百分之一秒为精度，不受系统时间回拨影响。
+read_uptime_ms() {
+    local seconds centiseconds
+    IFS='. ' read -r seconds centiseconds _ < /proc/uptime || exit 1
+    now_ms=$((seconds * 1000 + 10#$centiseconds * 10))
+}
 
-    if ((elapsed_s >= MAX_WAIT_S)); then
-        echo "etcd not ready after ${MAX_WAIT_S}s: ${ETCD_ADDR}" >&2
+read_uptime_ms
+start_ms=$now_ms
+deadline_ms=$((start_ms + MAX_WAIT_S * 1000))
+while true; do
+    read_uptime_ms
+    remaining_ms=$((deadline_ms - now_ms))
+    if ((remaining_ms <= 0)); then
+        echo "etcd not ready after ${MAX_WAIT_S}s: ${ETCD_K8S_SERVICE}" >&2
         exit 1
     fi
 
-    sleep_s=$((MAX_WAIT_S - elapsed_s))
-    if ((sleep_s > CHECK_INTERVAL_S)); then
-        sleep_s="${CHECK_INTERVAL_S}"
+    # 探测和休眠共用同一截止时间，timeout 和 sleep 的参数单位为秒。
+    printf -v remaining_s '%d.%03d' "$((remaining_ms / 1000))" "$((remaining_ms % 1000))"
+    if timeout --foreground --signal=KILL "${remaining_s}s" \
+        etcdctl --endpoints="${ETCD_K8S_SERVICE}" endpoint health >/dev/null 2>&1 &&
+        read_uptime_ms && ((now_ms < deadline_ms)); then
+        echo "etcd is ready: ${ETCD_K8S_SERVICE}"
+        break
     fi
+
+    read_uptime_ms
+    remaining_ms=$((deadline_ms - now_ms))
+    if ((remaining_ms <= 0)); then
+        continue
+    fi
+    sleep_s="${CHECK_INTERVAL_S}"
+    if ((remaining_ms < CHECK_INTERVAL_S * 1000)); then
+        printf -v sleep_s '%d.%03d' "$((remaining_ms / 1000))" "$((remaining_ms % 1000))"
+    fi
+    elapsed_s=$(((now_ms - start_ms) / 1000))
     echo "waiting for etcd... elapsed ${elapsed_s}s, max ${MAX_WAIT_S}s, next check in ${sleep_s}s"
     sleep "${sleep_s}"
-    elapsed_s=$((elapsed_s + sleep_s))
 done
 
 # start yuanrong worker

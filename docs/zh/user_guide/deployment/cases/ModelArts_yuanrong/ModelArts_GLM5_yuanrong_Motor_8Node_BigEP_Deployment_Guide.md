@@ -390,6 +390,8 @@ sleep 36000000
 
 [自动化部署脚本 `start.sh`](./auto_deployment_scripts/start.sh) 默认调用 [`yuanrong/start_base_env.sh`](./auto_deployment_scripts/yuanrong/start_base_env.sh)。该脚本等待已部署的 ETCD 服务 `etcd-client-service.default.svc.cluster.local:2379` 通过健康检查后，调用 [`start_yr_worker.sh`](./auto_deployment_scripts/yuanrong/start_yr_worker.sh) 启动元戎 worker。
 
+三个启动脚本均通过 `/proc/uptime` 计算等待时间，避免系统时钟调整影响超时判断，并使用 GNU 的 `timeout` 限制单次健康探测的时长。探测和重试休眠的总等待上限由 `MAX_WAIT_S` 指定，默认 600 秒，设为 0 时直接超时。重试间隔 `CHECK_INTERVAL_S` 默认 10 秒。
+
 下文两种部署方案各有独立的入口脚本，`start_base_env.sh` 不会自动调用它们。
 
 | 部署方案 | 入口脚本 | ETCD 启动方式 |
@@ -471,25 +473,46 @@ fi
 # 等待ETCD启动成功
 MAX_WAIT_S="${MAX_WAIT_S:-600}"
 CHECK_INTERVAL_S="${CHECK_INTERVAL_S:-10}"
-elapsed_s=0
-while ((elapsed_s <= MAX_WAIT_S)); do
-    if etcdctl --endpoints="${ETCD_K8S_SERVICE}" endpoint health >/dev/null 2>&1; then
-        echo "etcd is ready: ${ETCD_K8S_SERVICE}"
-        break
-    fi
 
-    if ((elapsed_s >= MAX_WAIT_S)); then
+# /proc/uptime 以百分之一秒为精度，不受系统时间回拨影响。
+read_uptime_ms() {
+    local seconds centiseconds
+    IFS='. ' read -r seconds centiseconds _ < /proc/uptime || exit 1
+    now_ms=$((seconds * 1000 + 10#$centiseconds * 10))
+}
+
+read_uptime_ms
+start_ms=$now_ms
+deadline_ms=$((start_ms + MAX_WAIT_S * 1000))
+while true; do
+    read_uptime_ms
+    remaining_ms=$((deadline_ms - now_ms))
+    if ((remaining_ms <= 0)); then
         echo "etcd not ready after ${MAX_WAIT_S}s: ${ETCD_K8S_SERVICE}" >&2
         exit 1
     fi
 
-    sleep_s=$((MAX_WAIT_S - elapsed_s))
-    if ((sleep_s > CHECK_INTERVAL_S)); then
-        sleep_s="${CHECK_INTERVAL_S}"
+    # 探测和休眠共用同一截止时间，timeout 和 sleep 的参数单位为秒。
+    printf -v remaining_s '%d.%03d' "$((remaining_ms / 1000))" "$((remaining_ms % 1000))"
+    if timeout --foreground --signal=KILL "${remaining_s}s" \
+        etcdctl --endpoints="${ETCD_K8S_SERVICE}" endpoint health >/dev/null 2>&1 &&
+        read_uptime_ms && ((now_ms < deadline_ms)); then
+        echo "etcd is ready: ${ETCD_K8S_SERVICE}"
+        break
     fi
+
+    read_uptime_ms
+    remaining_ms=$((deadline_ms - now_ms))
+    if ((remaining_ms <= 0)); then
+        continue
+    fi
+    sleep_s="${CHECK_INTERVAL_S}"
+    if ((remaining_ms < CHECK_INTERVAL_S * 1000)); then
+        printf -v sleep_s '%d.%03d' "$((remaining_ms / 1000))" "$((remaining_ms % 1000))"
+    fi
+    elapsed_s=$(((now_ms - start_ms) / 1000))
     echo "waiting for etcd... elapsed ${elapsed_s}s, max ${MAX_WAIT_S}s, next check in ${sleep_s}s"
     sleep "${sleep_s}"
-    elapsed_s=$((elapsed_s + sleep_s))
 done
 
 # 启动元戎worker
@@ -625,25 +648,46 @@ ETCD_K8S_SERVICE=etcd-client-service.default.svc.cluster.local:2379
 # 等待ETCD启动成功
 MAX_WAIT_S="${MAX_WAIT_S:-600}"
 CHECK_INTERVAL_S="${CHECK_INTERVAL_S:-10}"
-elapsed_s=0
-while ((elapsed_s <= MAX_WAIT_S)); do
-    if etcdctl --endpoints="${ETCD_K8S_SERVICE}" endpoint health >/dev/null 2>&1; then
-        echo "etcd is ready: ${ETCD_K8S_SERVICE}"
-        break
-    fi
 
-    if ((elapsed_s >= MAX_WAIT_S)); then
+# /proc/uptime 以百分之一秒为精度，不受系统时间回拨影响。
+read_uptime_ms() {
+    local seconds centiseconds
+    IFS='. ' read -r seconds centiseconds _ < /proc/uptime || exit 1
+    now_ms=$((seconds * 1000 + 10#$centiseconds * 10))
+}
+
+read_uptime_ms
+start_ms=$now_ms
+deadline_ms=$((start_ms + MAX_WAIT_S * 1000))
+while true; do
+    read_uptime_ms
+    remaining_ms=$((deadline_ms - now_ms))
+    if ((remaining_ms <= 0)); then
         echo "etcd not ready after ${MAX_WAIT_S}s: ${ETCD_K8S_SERVICE}" >&2
         exit 1
     fi
 
-    sleep_s=$((MAX_WAIT_S - elapsed_s))
-    if ((sleep_s > CHECK_INTERVAL_S)); then
-        sleep_s="${CHECK_INTERVAL_S}"
+    # 探测和休眠共用同一截止时间，timeout 和 sleep 的参数单位为秒。
+    printf -v remaining_s '%d.%03d' "$((remaining_ms / 1000))" "$((remaining_ms % 1000))"
+    if timeout --foreground --signal=KILL "${remaining_s}s" \
+        etcdctl --endpoints="${ETCD_K8S_SERVICE}" endpoint health >/dev/null 2>&1 &&
+        read_uptime_ms && ((now_ms < deadline_ms)); then
+        echo "etcd is ready: ${ETCD_K8S_SERVICE}"
+        break
     fi
+
+    read_uptime_ms
+    remaining_ms=$((deadline_ms - now_ms))
+    if ((remaining_ms <= 0)); then
+        continue
+    fi
+    sleep_s="${CHECK_INTERVAL_S}"
+    if ((remaining_ms < CHECK_INTERVAL_S * 1000)); then
+        printf -v sleep_s '%d.%03d' "$((remaining_ms / 1000))" "$((remaining_ms % 1000))"
+    fi
+    elapsed_s=$(((now_ms - start_ms) / 1000))
     echo "waiting for etcd... elapsed ${elapsed_s}s, max ${MAX_WAIT_S}s, next check in ${sleep_s}s"
     sleep "${sleep_s}"
-    elapsed_s=$((elapsed_s + sleep_s))
 done
 
 # 启动元戎worker

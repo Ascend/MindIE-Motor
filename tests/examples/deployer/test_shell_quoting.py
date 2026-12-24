@@ -12,6 +12,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,29 @@ def run_shell(tmp_path, command, *args, **env_overrides):
     )
     argv = capture.read_bytes().decode().split("\0")[:-1] if capture.exists() else []
     return result, argv
+
+
+@pytest.mark.parametrize("probe", ["trap '' TERM; exec sleep 15", "sleep 0.5; exit 1", "exec sleep 1.2"])
+def test_yuanrong_etcd_wait_includes_probe_time(tmp_path, probe):
+    case = SOURCE_ROOT / "docs/zh/user_guide/deployment/cases/ModelArts_yuanrong"
+    script = (case / "auto_deployment_scripts/yuanrong/start_base_yr_etcd_pool.sh").read_text(encoding="utf-8")
+    wait = script.split("# 等待ETCD启动成功", 1)[1].split("# 启动元戎worker", 1)[0]
+    fake = tmp_path / "etcdctl"
+    fake.write_text(f"#!/bin/sh\necho probe >> calls\n{probe}\n", encoding="utf-8")
+    fake.chmod(0o700)
+    # Simulate a two-second wall clock rollback once the first probe starts.
+    rollback = """date() {
+    if [[ -f calls ]]; then command date -d '2 seconds ago' "$@"; else command date "$@"; fi
+}
+"""
+    start = time.monotonic()
+    result, _ = run_shell(
+        tmp_path, rollback + wait, PATH=f"{tmp_path}:{os.environ['PATH']}", MAX_WAIT_S="1", CHECK_INTERVAL_S="10"
+    )
+    assert time.monotonic() - start < 2.5
+    assert result.returncode == 1
+    assert "etcd not ready after 1s" in result.stderr
+    assert (tmp_path / "calls").read_text(encoding="utf-8").splitlines() == ["probe"]
 
 
 @pytest.mark.parametrize("role", ["controller", "pre fill", "role*", ""])
