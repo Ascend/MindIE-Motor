@@ -16,6 +16,8 @@ from motor.coordinator.scheduler.runtime.session_affinity import (
     AFFINITY_MAX_ENV,
     AFFINITY_PLACEMENT_ENV,
     AFFINITY_ROUTE_ENV,
+    AFFINITY_SHARED_ENV_FLAG,
+    AFFINITY_SHM_KEY_ENV,
     NEW_PIN_OUTCOMES,
     PLACEMENT_BALANCED,
     PLACEMENT_POLICY,
@@ -26,6 +28,7 @@ from motor.coordinator.scheduler.runtime.session_affinity import (
     session_affinity_placement_mode,
     session_affinity_route_enabled,
 )
+from motor.coordinator.scheduler.runtime.session_affinity_shared import SharedSessionAffinityTable
 
 ROLE_U = "union"
 ROLE_P = "prefill"
@@ -283,6 +286,18 @@ def test_create_from_env_invalid_max_falls_back_to_default(monkeypatch):
     assert isinstance(table, SessionAffinityTable)
     table.record("s-1", 1, ROLE_U)
     assert table.get("s-1", ROLE_U) is not None
+
+
+@pytest.mark.parametrize("key", ["../escape", ".", ".."])
+def test_create_from_env_invalid_shm_key_falls_back_to_in_process(key, monkeypatch):
+    monkeypatch.setenv(AFFINITY_ENV_FLAG, "1")
+    monkeypatch.setenv(AFFINITY_SHARED_ENV_FLAG, "1")
+    monkeypatch.setenv(AFFINITY_SHM_KEY_ENV, key)
+
+    table = create_session_affinity_from_env()
+
+    assert isinstance(table, SessionAffinityTable)
+    assert not isinstance(table, SharedSessionAffinityTable)
 
 
 def test_drop_all_roles_releases_every_role_pin():

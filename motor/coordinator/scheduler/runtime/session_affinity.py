@@ -307,7 +307,7 @@ def create_session_affinity_from_env() -> SessionAffinityTable | None:
 
             logger.info("session affinity table enabled (shared shm) max_entries=%s shm_key=%s", max_entries, shm_key)
             return SharedSessionAffinityTable(max_entries, shm_key=shm_key)
-        except (OSError, ImportError) as exc:
+        except (OSError, ImportError, ValueError) as exc:
             logger.warning("shared session affinity table unavailable (%s); falling back to in-process table", exc)
     logger.info("session affinity table enabled max_entries=%s", max_entries)
     return SessionAffinityTable(max_entries)

@@ -18,7 +18,7 @@ interface on top of a file-backed shared-memory table (``/dev/shm``) guarded
 by an advisory file lock, so every worker process — and any worker restarted
 later — sees the same pins.
 
-Slot layout (128 bytes, little-endian):
+Slot layout (144 bytes, little-endian):
 
 ======  ================================================================
 offset  field
@@ -72,6 +72,8 @@ exclusive ``flock`` on the backing file, so ops are serialized machine-wide
 import fcntl
 import hashlib
 import os
+import re
+import stat
 import struct
 import time
 from collections.abc import Iterable, Mapping
@@ -159,6 +161,11 @@ _SLOT_FMT = "<QQ64s16sqqdddq"
 _TOMB_LO = 1
 _TOMB_HI = 1
 
+# The shm key is appended to _SHM_NAME_PREFIX inside /dev/shm, so only safe
+# filename characters are accepted; separators and traversal sequences must
+# never reach os.path.join.
+_SHM_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
 
 def _key_digest(session_id: str, role: str) -> bytes:
     """Return the 16-byte digest identifying one (role, session_id) pair."""
@@ -193,13 +200,48 @@ class SharedSessionAffinityTable:
     """
 
     def __init__(self, max_entries: int = _DEFAULT_MAX_ENTRIES, shm_key: str = "default") -> None:
+        if not isinstance(shm_key, str) or not _SHM_KEY_RE.fullmatch(shm_key) or shm_key in {".", ".."}:
+            raise ValueError("session affinity shm_key must match [A-Za-z0-9_.-]{1,64} and not be '.' or '..'")
         self._max_entries = max(1, int(max_entries))
         self._slot_count = self._max_entries
         self._path = os.path.join(_SHM_DIR, _SHM_NAME_PREFIX + shm_key + ".bin")
         self._total_size = _SLOT_OFFSET + self._slot_count * _SLOT_SIZE
-        self._fd = os.open(self._path, os.O_RDWR | os.O_CREAT, 0o644)
-        self._init_file()
-        self._rebuild_counters()
+        fd = os.open(self._path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            file_stat = os.fstat(fd)
+            if not stat.S_ISREG(file_stat.st_mode):
+                raise OSError(f"session affinity shm path is not a regular file: {self._path}")
+            if file_stat.st_uid != os.getuid():
+                raise OSError(
+                    "session affinity shm file owner mismatch: "
+                    f"expected uid {os.getuid()}, got {file_stat.st_uid}: {self._path}"
+                )
+            if file_stat.st_nlink != 1:
+                raise OSError(f"session affinity shm file has {file_stat.st_nlink} links: {self._path}")
+            os.fchmod(fd, 0o600)
+        except Exception:
+            os.close(fd)
+            raise
+        self._fd = fd
+        try:
+            self._init_file()
+            self._rebuild_counters()
+        except Exception:
+            os.close(self._fd)
+            self._fd = -1
+            raise
+
+    def close(self) -> None:
+        fd = getattr(self, "_fd", -1)
+        if fd >= 0:
+            self._fd = -1
+            os.close(fd)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
 
     def _init_file(self) -> None:
         fcntl.flock(self._fd, fcntl.LOCK_EX)

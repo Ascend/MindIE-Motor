@@ -135,6 +135,8 @@ Motor 侧只提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/a
    | `MOTOR_SESSION_AFFINITY_SHM_KEY` | 共享表键（多 Coordinator 共享同一 `/dev/shm` 时区分）。 | `default` |
    | `MOTOR_SESSION_AFFINITY_PLACEMENT` | fresh 放置策略：`policy`（默认）或 `balanced`。 | `policy` |
 
+   > `MOTOR_SESSION_AFFINITY_SHM_KEY` 仅允许 `A-Za-z0-9_.-`、长度 1–64（`.`/`..` 除外）；共享表文件以 `0600` 创建。非法 key 会被共享表拒绝并记录告警，回退到进程内表（不阻断启动）。
+
    重启 Coordinator 使配置生效，两种方式如下所示：
 
    - K8s 部署场景：删除 Coordinator Pod 触发重建。
@@ -435,12 +437,13 @@ hint 信号由 Agent 框架（harness）侧的 agent-hint 插件产生；若未�
 
 **原因分析**
 
-`/dev/shm` 不可写、旧版本残留的布局文件被判定为过期，或导入共享表模块失败。
+`/dev/shm` 不可写、旧版本残留的布局文件被判定为过期、`MOTOR_SESSION_AFFINITY_SHM_KEY` 不符合字符集/长度要求，或导入共享表模块失败。
 
 **解决步骤**
 
 1. 检查 `/dev/shm` 是否可写：`ls -ld /dev/shm`。
 2. `session affinity shm reset` 为布局升级/残留清理的正常告警，新表会重建；若反复出现需排查多实例是否共用同一 `MOTOR_SESSION_AFFINITY_SHM_KEY`。
+3. 检查 `MOTOR_SESSION_AFFINITY_SHM_KEY` 仅包含 `A-Za-z0-9_.-`、长度 1–64，且不为 `.` 或 `..`。
 
 ### 配置了priority_reserve_ratio，但高优先级请求仍被429
 
