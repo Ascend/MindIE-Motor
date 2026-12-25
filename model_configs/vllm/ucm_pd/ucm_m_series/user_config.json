@@ -1,0 +1,190 @@
+{
+  "version": "v2.0",
+  "motor_deploy_config": {
+    "p_instances_num": 1,
+    "d_instances_num": 1,
+    "single_p_instance_pod_num": 1,
+    "single_d_instance_pod_num": 1,
+    "p_pod_npu_num": 4,
+    "d_pod_npu_num": 4,
+    "image_name": "<请按实际情况填写镜像名称>",
+    "job_id": "motor-ucm-m",
+    "hardware_type": "Ascend950",
+    "weight_mount_path": "/mnt/weight/DeepSeek-V4-Flash-DSpark",
+    "dshm_size": "32Gi",
+    "storage": [
+      {
+        "type": "hostpath",
+        "path": "<共享数据目录>",
+        "mount_path": "/mnt/ucm-fake",
+        "host_path_type": "Directory",
+        "read_only": false
+      },
+      {
+        "type": "hostpath",
+        "path": "<MindIE-Motor仓库绝对路径>/examples/deployer/startup/roles/kv_store_backends/mooncake/ucm_m_series",
+        "mount_path": "/etc/ucm/ucm_m_series",
+        "host_path_type": "Directory",
+        "read_only": true
+      }
+    ]
+  },
+  "motor_controller_config": {},
+  "motor_coordinator_config": {},
+  "motor_engine_prefill_config": {
+    "engine_type": "vllm",
+    "engine_config": {
+      "data_parallel_size": 1,
+      "tensor_parallel_size": 1,
+      "pipeline_parallel_size": 1,
+      "data_parallel_rpc_port": 9000,
+      "served_model_name": "dsv",
+      "model": "/mnt/weight/DeepSeek-V4-Flash-DSpark",
+      "enable_expert_parallel": true,
+      "max-num-batched-tokens": 8192,
+      "max-num-seqs": 16,
+      "block-size": 32,
+      "enforce-eager": true,
+      "no_disable_hybrid_kv_cache_manager": true,
+      "enable-prefix-caching": true,
+      "trust-remote-code": true,
+      "gpu_memory_utilization": 0.9,
+      "tokenizer-mode": "deepseek_v4",
+      "tool-call-parser": "deepseek_v4",
+      "enable-auto-tool-choice": true,
+      "reasoning-parser": "deepseek_v4",
+      "profiler-config": {
+        "profiler": "torch",
+        "torch_profiler_dir": "./vllm_profile",
+        "torch_profiler_with_stack": false
+      },
+      "kv_transfer_config": {
+        "kv_connector": "MultiConnector",
+        "kv_role": "kv_producer",
+        "kv_port": "30000",
+        "engine_id": "1",
+        "kv_connector_extra_config": {
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_producer",
+              "kv_port": "30000",
+              "kv_connector_extra_config": {}
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_producer",
+              "kv_connector_extra_config": {
+                "backend": "mooncake"
+              }
+            }
+          ]
+        }
+      },
+      "max_model_len": 12288,
+      "api_server_count": 1,
+      "additional_config": {
+        "enable_cpu_binding": true,
+        "multistream_overlap_shared_expert": true,
+        "enable_fused_mc2": 0,
+        "enable_shared_expert_dp": true
+      },
+      "prefill-context-parallel-size": 4,
+      "seed": 1024,
+      "kv-cache-dtype": "fp8",
+      "attention_config": {
+        "indexer_kv_dtype": "fp8"
+      },
+      "safetensors-load-strategy": "lazy",
+      "model-loader-extra-config": {
+        "enable_multithread_load": true,
+        "num_threads": 128
+      }
+    }
+  },
+  "motor_engine_decode_config": {
+    "engine_type": "vllm",
+    "engine_config": {
+      "data_parallel_size": 4,
+      "tensor_parallel_size": 1,
+      "pipeline_parallel_size": 1,
+      "data_parallel_rpc_port": 9000,
+      "served_model_name": "dsv",
+      "model": "/mnt/weight/DeepSeek-V4-Flash-DSpark",
+      "enable_expert_parallel": true,
+      "max-num-batched-tokens": 1024,
+      "max-num-seqs": 4,
+      "async-scheduling": true,
+      "block-size": 32,
+      "no-enable-prefix-caching": true,
+      "no_disable_hybrid_kv_cache_manager": true,
+      "trust-remote-code": true,
+      "tokenizer-mode": "deepseek_v4",
+      "tool-call-parser": "deepseek_v4",
+      "enable-auto-tool-choice": true,
+      "reasoning-parser": "deepseek_v4",
+      "gpu_memory_utilization": 0.95,
+      "enforce-eager": true,
+      "profiler-config": {
+        "profiler": "torch",
+        "torch_profiler_dir": "./vllm_profile",
+        "torch_profiler_with_stack": false
+      },
+      "kv_transfer_config": {
+        "kv_connector": "MultiConnector",
+        "kv_role": "kv_consumer",
+        "kv_port": "30100",
+        "engine_id": "1",
+        "kv_connector_extra_config": {
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_consumer",
+              "kv_port": "30100",
+              "kv_connector_extra_config": {}
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_consumer",
+              "kv_connector_extra_config": {
+                "backend": "mooncake",
+                "enable_lookup": false
+              }
+            }
+          ]
+        }
+      },
+      "max_model_len": 12288,
+      "api_server_count": 1,
+      "additional_config": {
+        "enable_cpu_binding": true,
+        "recompute_scheduler_enable": true,
+        "multistream_overlap_shared_expert": true,
+        "enable_shared_expert_dp": true,
+        "combine_quant_mode": 4
+      },
+      "seed": 1024,
+      "kv-cache-dtype": "fp8",
+      "attention_config": {
+        "indexer_kv_dtype": "fp8"
+      },
+      "safetensors-load-strategy": "lazy",
+      "model-loader-extra-config": {
+        "enable_multithread_load": true,
+        "num_threads": 128
+      }
+    }
+  },
+  "kv_cache_store_config": {
+    "enable": true,
+    "backend": "mooncake",
+    "store_mode": "embedded",
+    "port": 50088,
+    "protocol": "ascend",
+    "metadata_server": "P2PHANDSHAKE",
+    "global_segment_size": "2GB",
+    "local_buffer_size": "1GB",
+    "eviction_high_watermark_ratio": 0.9,
+    "eviction_ratio": 0.1
+  }
+}
