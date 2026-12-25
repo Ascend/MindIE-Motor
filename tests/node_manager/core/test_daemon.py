@@ -1104,7 +1104,8 @@ def test_restart_restores_retired_endpoints_and_invalidates_old_guard(daemon, pr
         daemon._engine_ft_manager.reset_retired_endpoints.assert_not_called()
 
 
-def test_switch_role_reuses_ports_updates_env_in_memory_only(tmp_path):
+@pytest.mark.parametrize("multi", [False, True])
+def test_switch_role_reuses_ports_updates_env_in_memory_only(tmp_path, multi):
     from motor.node_manager.core.daemon import RoleSwitchInvalidStateError
 
     if hasattr(Daemon, "_instances") and Daemon in Daemon._instances:
@@ -1149,6 +1150,16 @@ def test_switch_role_reuses_ports_updates_env_in_memory_only(tmp_path):
             },
         },
     }
+    if multi:
+        user_cfg["motor_engine_prefill_config"]["engine_config"]["kv-transfer-config"] = {
+            "kv_connector": "MultiConnector",
+            "kv_connector_extra_config": {
+                "connectors": [
+                    {"kv_connector": "HiSparseConnector"},
+                    {"kv_connector": "MooncakeConnectorV2", "kv_port": "20001"},
+                ]
+            },
+        }
     cfg_path = tmp_path / "user_config.json"
     cfg_path.write_text(json.dumps(user_cfg), encoding="utf-8")
     env_payload = {

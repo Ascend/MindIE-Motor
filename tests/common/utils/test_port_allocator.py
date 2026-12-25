@@ -18,11 +18,13 @@ from motor.common.utils.port_allocator import (
     PortAllocator,
     PortConflictError,
     _conductor_listens_locally,
+    _kv_transfer_listen_ports,
     _parse_host_port,
     apply_controller_ports,
     apply_coordinator_ports,
     apply_node_manager_ports,
 )
+from motor.common.utils.single_container_ports import _kv_enabled
 from motor.config.etcd import EtcdConfig
 from motor.config.port_allocator_config import PortAllocatorConfig
 
@@ -224,3 +226,40 @@ def test_fixed_controller_ports_report_all_etcd_members_without_probing(persiste
     rows = matrix.call_args.args[0]
     remote = [(row.bind_host, row.port) for row in rows if row.component == "etcd"]
     assert remote == ([("192.0.2.21", 32379), ("192.0.2.22", 32379)] if persistence else [])
+
+
+def test_port_matrix_finds_transport_after_hisparse():
+    config = {
+        "kv_transfer_config": {
+            "kv_connector": "MultiConnector",
+            "kv_connector_extra_config": {
+                "connectors": [
+                    {"kv_connector": "HiSparseConnector", "kv_port": 1234},
+                    {"kv_connector": "MooncakeConnectorV2", "kv_port": 28100},
+                    {"kv_connector": "AscendStoreConnector", "kv_connector_extra_config": {"lookup_rpc_port": 28000}},
+                ],
+            },
+        }
+    }
+    assert _kv_transfer_listen_ports(config) == [(28100, "KV transfer"), (28000, "KV lookup RPC")]
+
+
+def test_decode_hisparse_does_not_enable_external_store(monkeypatch):
+    monkeypatch.delenv("KV_STORE_EXTERNAL", raising=False)
+    children = [{"kv_connector": "HiSparseConnector"}, {"kv_connector": "MooncakeConnectorV2"}]
+    config = {
+        "motor_engine_prefill_config": {
+            "engine_config": {"kv_transfer_config": {"kv_connector": "MooncakeConnectorV2"}}
+        },
+        "motor_engine_decode_config": {
+            "engine_config": {
+                "kv_transfer_config": {
+                    "kv_connector": "MultiConnector",
+                    "kv_connector_extra_config": {"connectors": children},
+                }
+            }
+        },
+    }
+    assert not _kv_enabled(config)
+    config["kv_cache_store_config"] = {"backend": "memcache"}
+    assert _kv_enabled(config)

@@ -110,8 +110,12 @@ engine backends are stateless converters: they turn a validated `LaunchContext` 
 depend on these node-local runtime states.
 
 The vLLM backend derives Mooncake transport DP/TP/PP/PCP metadata for both roles from
-the deployment's parallel configuration, including inside `MultiConnector`. Model presets
-retain connector-specific metadata such as `pp_layer_partition` without duplicating PCP sizes.
+the deployment's parallel configuration, including inside `MultiConnector`. Child connectors
+are classified by name in `motor/common/resources/kv_connector.py` while retaining engine order.
+Dispatch and endpoint port allocation select the first recognized transport; store children
+receive their own configuration and HiSparse or unknown children retain their supplied fields,
+except child engine_id, which vLLM obtains from the outer configuration.
+Model presets retain connector-specific metadata such as `pp_layer_partition` without duplicating PCP sizes.
 
 ### DP Scale-down Proxy Transaction
 

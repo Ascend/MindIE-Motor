@@ -1154,21 +1154,51 @@ def _ensure_dict(parent: dict, key: str) -> dict:
     return current
 
 
+_TRANSPORT_CONNECTORS = frozenset(
+    {
+        "mooncakeconnectorv1",
+        "mooncakeconnectorv2",
+        "mooncakehybridconnector",
+        "mooncakelayerwiseconnector",
+        "nixlconnector",
+    }
+)
+
+
+def _connector_name(config: dict) -> str:
+    return str(config.get("kv_connector") or "").strip().lower()
+
+
+def _multi_connector_children(config: dict) -> list[dict]:
+    if not isinstance(config, dict) or _connector_name(config) not in ("multiconnector", "ascendmulticonnector"):
+        return []
+    extra = config.get("kv_connector_extra_config")
+    children = extra.get("connectors") if isinstance(extra, dict) else None
+    if not isinstance(children, list) or len(children) < 2 or not all(isinstance(child, dict) for child in children):
+        return []
+    return children
+
+
+def _get_transport_connector(config: dict) -> dict | None:
+    if not isinstance(config, dict):
+        return None
+    children = _multi_connector_children(config)
+    if not children:
+        children = [config]
+    return next((child for child in children if _connector_name(child) in _TRANSPORT_CONNECTORS), None)
+
+
 def _apply_kv_port(engine_config: dict, port: int) -> None:
     kv = engine_config.get(C.KV_TRANSFER_CONFIG)
     if not isinstance(kv, dict):
         raise ValueError("--kv-port requires engine_config.kv_transfer_config in user_config.json.")
-    extra = kv.get("kv_connector_extra_config")
-    connectors = extra.get("connectors") if isinstance(extra, dict) else None
-    connector0 = (
-        connectors[0] if isinstance(connectors, list) and connectors and isinstance(connectors[0], dict) else None
-    )
+    transport = _get_transport_connector(kv)
     existing = kv.get("kv_port")
-    if existing is None and connector0 is not None:
-        existing = connector0.get("kv_port")
+    if existing is None and transport is not None:
+        existing = transport.get("kv_port")
     kv["kv_port"] = str(port) if isinstance(existing, str) else port
-    if connector0 is not None:
-        _set_preserving_type(connector0, "kv_port", port)
+    if transport is not None:
+        _set_preserving_type(transport, "kv_port", port)
 
 
 def apply_engine_port_overrides(user_config: dict, role: str, overrides: EnginePortOverrides) -> None:
@@ -1227,14 +1257,10 @@ def _read_kv_port(engine_config: dict) -> int | None:
     kv = engine_config.get(C.KV_TRANSFER_CONFIG)
     if not isinstance(kv, dict):
         return None
-    extra = kv.get("kv_connector_extra_config")
-    connectors = extra.get("connectors") if isinstance(extra, dict) else None
-    connector0 = (
-        connectors[0] if isinstance(connectors, list) and connectors and isinstance(connectors[0], dict) else None
-    )
+    transport = _get_transport_connector(kv)
     value = kv.get("kv_port")
-    if value is None and connector0 is not None:
-        value = connector0.get("kv_port")
+    if value is None and transport is not None:
+        value = transport.get("kv_port")
     return _host_listen_port(value)
 
 

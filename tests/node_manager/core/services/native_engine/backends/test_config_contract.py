@@ -465,21 +465,6 @@ def test_factory_rejects_unknown_engine_type_before_importing_builder():
             },
             "Failed to process kv_transfer_config",
         ),
-        (
-            {
-                "kv_connector": "MultiConnector",
-                "kv_connector_extra_config": {
-                    "connectors": [
-                        {"kv_connector": "NixlConnector"},
-                        {
-                            "kv_connector": "UnsupportedStoreConnector",
-                            "kv_connector_extra_config": {},
-                        },
-                    ]
-                },
-            },
-            "Failed to process kv_transfer_config",
-        ),
     ],
 )
 def test_vllm_invalid_pd_connector_contract(invalid_kv_config, error_pattern):

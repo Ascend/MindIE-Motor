@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from motor.common.http.engine_ft_client import apply_engine_ft_instruction, query_engine_ft_status
 from motor.common.http.http_client import SafeHTTPSClient
 from motor.common.resources.instance import PDRole
+from motor.common.resources.kv_connector import get_transport_connector, is_multi_connector
 from motor.common.resources.endpoint import Endpoint
 from motor.node_manager.core.services.native_engine.models import RuntimeState
 from motor.common.utils.singleton import ThreadSafeSingleton
@@ -740,13 +741,12 @@ class Daemon(ThreadSafeSingleton):
         if kv_port is None:
             kv_cfg = deploy_cfg.engine_config.get("kv_transfer_config", {})
             if isinstance(kv_cfg, dict):
-                raw_kv_port = None
-                if kv_cfg.get("kv_connector") == "MultiConnector":
-                    connectors = (kv_cfg.get("kv_connector_extra_config") or {}).get("connectors")
-                    if isinstance(connectors, list) and connectors and isinstance(connectors[0], dict):
-                        raw_kv_port = connectors[0].get("kv_port")
-                else:
-                    raw_kv_port = kv_cfg.get("kv_port")
+                try:
+                    transport = get_transport_connector(kv_cfg) if is_multi_connector(kv_cfg) else kv_cfg
+                except ValueError as err:
+                    logger.warning("Failed to inspect current role KV port: %s", err)
+                    transport = None
+                raw_kv_port = transport.get("kv_port") if transport is not None else None
                 if raw_kv_port is not None:
                     kv_port = int(raw_kv_port)
 

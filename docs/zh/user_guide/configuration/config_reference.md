@@ -1325,7 +1325,7 @@ Coordinator 的运行时入口为 `motor_coordinator_config.scheduler_config.kv_
 
 同一字段建议只写一处。当前合并按嵌套配置 → 顶层配置 → 旧字段 → 引擎推导的顺序补齐；已有非空、非零值保留，空值或 0 会被后续来源补齐，不应依靠跨层重复配置表达覆盖关系。旧 `prefill_kv_event_config` 迁移仅覆盖 `conductor_service`、`http_server_port`、`engine_type`、`model_path`、`block_size`、`endpoint`、`replay_endpoint` 和 `re_register_interval_sec`，不包含 `query_encoding` 及介质端口等新增字段。
 
-Coordinator 会根据实例角色自动识别 P/D 分离或 union 混部拓扑，并根据 `engine_type` 选择 vLLM handoff 或 SGLang bootstrap Adapter。vLLM Connector 允许列表、`MultiConnector` 取 `connectors[0]` 的规则，以及未知 Connector 在启动期 fail-closed 的处理，详情请参见[PD 分离特性说明](../../design/pd_disaggregation.md#vllm-connector-识别允许列表)与[PD 分离服务部署](../deployment/README.md#k8s-pd-disaggregation)。
+Coordinator 会根据实例角色自动识别 P/D 分离或 union 混部拓扑，并根据 `engine_type` 选择 vLLM handoff 或 SGLang bootstrap Adapter。vLLM Connector 允许列表、`MultiConnector` 按类型查找传输连接器的规则，以及未知 Connector 在启动期 fail-closed 的处理，详情请参见[PD 分离特性说明](../../design/pd_disaggregation.md#vllm-connector-识别允许列表)与[PD 分离服务部署](../deployment/README.md#k8s-pd-disaggregation)。
 
 **表8** kv_conductor_config 自动推导来源
 

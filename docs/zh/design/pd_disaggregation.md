@@ -48,12 +48,12 @@ vLLM 引擎按 `kv_connector` 名称（大小写不敏感）及传输连接器�
 | `MooncakeHybridConnector` | `prefill_handoff_decode` |
 | `NixlConnector` | `prefill_handoff_decode` |
 | `MooncakeLayerwiseConnector` | `concurrent_engine_sync` |
-| `MultiConnector` / `AscendMultiConnector` | 取 `kv_connector_extra_config.connectors[0]`（传输连接器，要求至少 2 个）递归判定 |
+| `MultiConnector` / `AscendMultiConnector` | 在 `kv_connector_extra_config.connectors`（要求至少 2 个）中按名称查找首个已识别的传输连接器并判定 |
 
 > `MooncakeConnectorV1`、`MooncakeConnectorV2` 均仅适用于标准 attention 模型；混合 attention 模型（V4 系列）须用 `MooncakeHybridConnector`。详见 [KV 池化 Connector 选型](../user_guide/features/inference_scheduling/kv_cache_store/README.md#table_Connector)。
 
-- **多连接器包装只看 `connectors[0]`（传输层）**。KV 池/存储类连接器（如 `AscendStoreConnector`、`MooncakeConnectorStoreV1`、`UCMConnector`、`LMCacheAscendConnector`）一般作为 `connectors[1]` 的后端使用，不参与 capability 判定，因此**无需**出现在允许列表中。
-- 不在上表内、且 `connectors[0]` 也无法识别的连接器会被判为 `unknown`，**不产生任何 capability**。
+- 多连接器按类型查找传输连接器，保留用户配置的排列顺序。KV 池/存储类连接器及 HiSparseConnector 不参与 capability 判定。Motor 按 Connector 类型处理传输配置和存储配置，HiSparseConnector 的专有配置原样透传，子项 `engine_id` 由外层统一提供。
+- 未找到已识别的传输连接器时，调度模式为 `unknown`，不产生自动推导的 capability。
 - 上表中已识别的 vLLM Connector 还会生成 `decode_colocation`。显式填写 `dispatch_profile` 只能声明 P/D 协调方式，不会授予 Decode 共部署能力。
 
 > ⚠️ **fail-closed**：原生 vLLM P/D 启动只接受 `handoff` 或 `trigger` 语义；未知或不兼容 Connector 会在 NodeManager 构造启动命令时失败，避免把错误推迟到 KV 传输阶段。

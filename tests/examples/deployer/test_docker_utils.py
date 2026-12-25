@@ -22,6 +22,8 @@ from unittest.mock import patch
 
 import pytest
 
+from motor.common.resources.kv_connector import ConnectorType, _CONNECTOR_TYPES
+
 DEPLOYER_ROOT = Path(__file__).resolve().parents[3] / "examples" / "deployer"
 sys.path.insert(0, str(DEPLOYER_ROOT))
 
@@ -31,6 +33,7 @@ import lib.docker_utils as D  # noqa: E402
 from lib import docker_commands  # noqa: E402
 import lib.in_place_run as in_place_run  # noqa: E402
 from lib.container_ipc import host_ipc_enabled  # noqa: E402
+from lib.rbg.config import kv_enabled as rbg_kv_enabled  # noqa: E402
 
 
 def _pd_config():
@@ -1264,3 +1267,31 @@ def test_docker_preparation_sets_compute_identity_and_preserves_input(tmp_path, 
     assert prepared["motor_engine_decode_env"] == environment["motor_engine_decode_env"]
     assert prepared["motor_common_env"]["COMPUTE_UNIT_LOG_SUBPATH"] == (container_name or "existing-container")
     assert (user_file.read_bytes(), env_file.read_bytes()) == before
+
+
+def test_hisparse_multi_connector_port_override_and_store_detection():
+    hisparse = {"kv_connector": "HiSparseConnector", "kv_connector_extra_config": {"host_pool_gib": 4}}
+    mooncake = {"kv_connector": "MooncakeConnectorV2", "kv_port": "28100"}
+    transfer = {"kv_connector": "MultiConnector", "kv_connector_extra_config": {"connectors": [hisparse, mooncake]}}
+    engine = {"kv_transfer_config": transfer}
+    user_config = {
+        "motor_engine_prefill_config": {
+            "engine_config": {"kv_transfer_config": {"kv_connector": "MooncakeConnectorV2"}}
+        },
+        "motor_engine_decode_config": {"engine_config": engine},
+    }
+    assert D._read_kv_port(engine) == 28100
+    D._apply_kv_port(engine, 28200)
+    assert mooncake["kv_port"] == "28200"
+    assert "kv_port" not in hisparse
+    assert not D.kv_store_enabled(user_config)
+    assert not rbg_kv_enabled(user_config)
+    user_config["kv_cache_store_config"] = {"backend": "memcache"}
+    assert D.kv_store_enabled(user_config)
+    assert rbg_kv_enabled(user_config)
+
+
+def test_docker_transport_names_match_motor_registry():
+    assert D._TRANSPORT_CONNECTORS == {
+        name for name, kind in _CONNECTOR_TYPES.items() if kind == ConnectorType.TRANSPORT
+    }

@@ -16,6 +16,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from motor.common.logger import get_logger
+from motor.common.resources.kv_connector import (
+    ConnectorType,
+    classify_connector,
+    is_multi_connector,
+    multi_connector_children,
+)
 from motor.common.utils.env import Env
 from motor.common.utils.net import detect_family, format_address, split_address
 from motor.common.utils.patch_check import safe_open
@@ -348,24 +354,25 @@ def _kv_transfer_listen_ports(engine_cfg: dict) -> list[tuple[int, str]]:
     ports: list[tuple[int, str]] = []
     extra = kv.get("kv_connector_extra_config")
     extra = extra if isinstance(extra, dict) else {}
-    connector = kv.get("kv_connector")
-    if connector == "MultiConnector":
-        connectors = extra.get("connectors")
-        if isinstance(connectors, list) and connectors:
-            first = connectors[0] if isinstance(connectors[0], dict) else {}
-            kv_port = _as_port(first.get("kv_port"))
-            if kv_port:
-                ports.append((kv_port, "KV transfer"))
-            if len(connectors) > 1 and isinstance(connectors[1], dict):
-                store = connectors[1]
-                if store.get("kv_connector") != "UCMConnector":
-                    lookup = store.get("lookup_rpc_port")
-                    store_extra = store.get("kv_connector_extra_config")
-                    if lookup is None and isinstance(store_extra, dict):
-                        lookup = store_extra.get("lookup_rpc_port")
-                    lookup_port = _as_port(lookup)
-                    if lookup_port:
-                        ports.append((lookup_port, "KV lookup RPC"))
+    if is_multi_connector(kv):
+        try:
+            children = multi_connector_children(kv)
+        except ValueError:
+            return ports
+        for child in children:
+            connector_type = classify_connector(child)
+            if connector_type == ConnectorType.TRANSPORT:
+                kv_port = _as_port(child.get("kv_port"))
+                if kv_port:
+                    ports.append((kv_port, "KV transfer"))
+            elif connector_type == ConnectorType.STORE and child.get("kv_connector") != "UCMConnector":
+                lookup = child.get("lookup_rpc_port")
+                store_extra = child.get("kv_connector_extra_config")
+                if lookup is None and isinstance(store_extra, dict):
+                    lookup = store_extra.get("lookup_rpc_port")
+                lookup_port = _as_port(lookup)
+                if lookup_port:
+                    ports.append((lookup_port, "KV lookup RPC"))
         return ports
     kv_port = _as_port(kv.get("kv_port"))
     if kv_port:

@@ -8,7 +8,7 @@
 
 > [!IMPORTANT]UCM 不是 `AscendStoreConnector` 的 Backend
 >
-> 不要配置 `"backend": "ucm"`。用于 P/D 传输的 Mooncake Connector 位于 `connectors[0]`，`UCMConnector` 位于 `connectors[1]`。Mooncake Connector 的具体类型由 PD 方案决定，并不限定为 `MooncakeConnectorV1`。
+> 不要配置 `"backend": "ucm"`。示例中 Mooncake Connector 位于 `connectors[0]`，`UCMConnector` 位于 `connectors[1]`。Motor 按类型处理子 Connector，保留引擎要求的配置顺序。Mooncake Connector 的具体类型由 PD 方案决定，并不限定为 `MooncakeConnectorV1`。
 
 完整样例位于 `model_configs/vllm/ucm_pd/`。
 
@@ -164,7 +164,7 @@ Prefill 的 `kv_transfer_config` 使用 `MultiConnector`，并将 UCM 配置内�
 
 其中 `storage_backends: "/mnt/ucm"` 对应前面的 `storage[].mount_path`，`posix_capacity_gb` 应小于存储卷的实际可用容量。
 
-`connectors[0]` 也可以按 PD 方案使用 MindIE Motor 当前已识别的其他 Mooncake 传输 Connector，例如 `MooncakeHybridConnector` 或 `MooncakeLayerwiseConnector`。不同 Connector 的执行模式和参数并不相同，应按 [PD分离特性说明](../../../../design/pd_disaggregation.md#connector-驱动执行计划) 配置，并保证 Prefill 与 Decode 使用相互匹配的传输配置；`UCMConnector` 仍保持在 `connectors[1]`。
+`connectors[0]` 也可以按 PD 方案使用 MindIE Motor 当前已识别的其他 Mooncake 传输 Connector，例如 `MooncakeHybridConnector` 或 `MooncakeLayerwiseConnector`。不同 Connector 的执行模式和参数并不相同，应按 [PD分离特性说明](../../../../design/pd_disaggregation.md#connector-驱动执行计划) 配置，并保证 Prefill 与 Decode 使用相互匹配的传输配置；示例将 `UCMConnector` 保持在 `connectors[1]`。
 
 > 混合 attention 模型（V4 系列）须用 `MooncakeHybridConnector`，见 [P/D传输Connector选型](README.md#table_Connector)。
 
@@ -232,7 +232,6 @@ kubectl -n mindie-motor logs "$PREFILL_POD" --since=10m | \
 | 现象 | 检查项 |
 | --- | --- |
 | Prefill 无法导入 `ucm` | 检查 `boot.sh` 中的 wheel 路径，以及 wheel 与 Python/CANN/硬件版本是否匹配 |
-| `UCMConnector must be connectors[1]` | 保持 Mooncake 传输 Connector 为 `connectors[0]`、UCM 为 `connectors[1]` |
 | `/mnt/ucm` 不可写 | 检查 `storage[].mount_path`、PVC/NFS 权限和 `storage_backends` |
 | 第二次请求仍未命中 | 确认两次请求前缀完全一致，并检查所有 Prefill Pod 日志 |
 

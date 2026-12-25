@@ -322,11 +322,12 @@ def test_preempt_offload_store_starts_without_port_injection(role, expected_kv_r
     assert "mooncake_rpc_port" not in extra
 
 
-def test_unknown_store_connector_still_raises():
-    """An unrecognized store connector must still be rejected."""
-    config = _make_prefill_with_store({"kv_connector": "NotARealStore", "kv_connector_extra_config": {}})
-    with pytest.raises(ValueError):
-        config.initialize()
+def test_unknown_connector_is_preserved():
+    connector = {"kv_connector": "NotARealStore", "kv_connector_extra_config": {"custom": 1}}
+    config = _make_prefill_with_store(connector)
+    config.initialize()
+    children = json.loads(config.kv_transfer_config)["kv_connector_extra_config"]["connectors"]
+    assert children[1] == connector
 
 
 def test_standalone_ucm_connector_rejected_in_prefill():
@@ -350,10 +351,8 @@ def test_standalone_ucm_connector_rejected_in_prefill():
         config.initialize()
 
 
-def test_ucm_as_transport_position_rejected():
-    """UCM placed as connectors[0] would silently get mooncake-style keys injected into its
-    inline config (connectors[0] is always processed as the transport) — reject loudly.
-    """
+def test_ucm_before_transport_is_processed_by_type():
+    """UCM keeps its inline configuration regardless of position."""
     endpoint_config = _make_endpoint_config(dp_size=1, tp_size=4)
     endpoint_config.role = "prefill"
     endpoint_config.deploy_config.engine_config.set(
@@ -369,8 +368,10 @@ def test_ucm_as_transport_position_rejected():
         },
     )
     config = VLLMConfig(endpoint_config=endpoint_config)
-    with pytest.raises(ValueError, match=r"connectors\[1\]"):
-        config.initialize()
+    config.initialize()
+    children = json.loads(config.kv_transfer_config)["kv_connector_extra_config"]["connectors"]
+    assert children[0] == _ucm_store()
+    assert children[1]["kv_role"] == "kv_producer"
 
 
 def test_cross_node_overrides_placeholder_master_addr_and_node_rank():
@@ -604,3 +605,63 @@ def test_cli_preserves_all_served_model_names(key):
     assert args.count("--served-model-name") == 1
     start = args.index("--served-model-name") + 1
     assert args[start : start + len(names)] == names
+
+
+def test_hisparse_before_mooncake_preserves_native_config():
+    endpoint = _make_endpoint_config(dp_size=1, tp_size=4)
+    endpoint.role = "decode"
+    hisparse = {
+        "kv_connector": "HiSparseConnector",
+        "kv_role": "kv_consumer",
+        "kv_connector_extra_config": {"host_pool_gib": 4},
+    }
+    expected_hisparse = json.loads(json.dumps(hisparse))
+    endpoint.deploy_config.engine_config.set(
+        "kv_transfer_config",
+        {
+            "kv_connector": "MultiConnector",
+            "kv_connector_extra_config": {
+                "connectors": [
+                    hisparse,
+                    {
+                        "kv_connector": "MooncakeConnectorV2",
+                        "kv_port": "28100",
+                        "kv_connector_extra_config": {
+                            "transfer_backend": "memfabric",
+                        },
+                    },
+                    {"kv_connector": "AscendStoreConnector", "kv_connector_extra_config": {}},
+                ]
+            },
+        },
+    )
+    config = VLLMConfig(endpoint_config=endpoint)
+    config.initialize()
+    transfer = json.loads(config.kv_transfer_config)
+    children = transfer["kv_connector_extra_config"]["connectors"]
+    assert children[0] == expected_hisparse
+    assert children[1]["kv_role"] == "kv_consumer"
+    assert children[1]["kv_connector_extra_config"]["transfer_backend"] == "memfabric"
+    assert children[1]["kv_connector_extra_config"]["decode"]["tp_size"] == 4
+    assert children[2]["kv_connector_extra_config"]["lookup_rpc_port"] == str(endpoint.instance_id)
+
+
+def test_endpoint_injects_port_into_transport_after_hisparse(monkeypatch):
+    endpoint = _make_endpoint_config()
+    endpoint.role = "decode"
+    endpoint.kv_port = 28100
+    transfer = {
+        "kv_connector": "MultiConnector",
+        "kv_connector_extra_config": {
+            "connectors": [
+                {"kv_connector": "HiSparseConnector", "kv_connector_extra_config": {"host_pool_gib": 4}},
+                {"kv_connector": "MooncakeConnectorV2", "kv_port": "20001"},
+            ]
+        },
+    }
+    endpoint.deploy_config.engine_config.set("kv_transfer_config", transfer)
+    monkeypatch.setattr(DeployConfig, "load", lambda *args, **kwargs: endpoint.deploy_config)
+    endpoint.load_deploy_config()
+    children = endpoint.deploy_config.engine_config.get("kv_transfer_config")["kv_connector_extra_config"]["connectors"]
+    assert "kv_port" not in children[0]
+    assert children[1]["kv_port"] == "28100"

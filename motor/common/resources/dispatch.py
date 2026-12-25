@@ -11,6 +11,8 @@
 from enum import Enum
 from typing import Any
 
+from motor.common.resources.kv_connector import get_transport_connector
+
 
 class DispatchPlan(str, Enum):
     """Coordinator dispatch execution plan for P/D separated inference."""
@@ -24,7 +26,6 @@ DISPATCH_PROFILE_KEY = "dispatch_profile"
 KV_TRANSFER_CONFIG_KEY = "kv_transfer_config"
 KV_CONNECTOR_KEY = "kv_connector"
 KV_CONNECTOR_EXTRA_CONFIG_KEY = "kv_connector_extra_config"
-KV_CONNECTORS_KEY = "connectors"
 
 
 class DispatchProfile(str, Enum):
@@ -108,17 +109,11 @@ def _classify_vllm_kv_transfer_config(kv_transfer_config: Any) -> DispatchProfil
 
 
 def _classify_vllm_multi_connector(kv_transfer_config: dict[str, Any]) -> DispatchProfile:
-    extra_config = kv_transfer_config.get(KV_CONNECTOR_EXTRA_CONFIG_KEY, {})
-    if not isinstance(extra_config, dict):
+    try:
+        transport = get_transport_connector(kv_transfer_config)
+    except ValueError:
         return DispatchProfile.UNKNOWN
-    connectors = extra_config.get(KV_CONNECTORS_KEY, [])
-    if not isinstance(connectors, list) or len(connectors) < 2:
-        return DispatchProfile.UNKNOWN
-
-    transport_connector = connectors[0]
-    if not isinstance(transport_connector, dict):
-        return DispatchProfile.UNKNOWN
-    return _classify_vllm_kv_transfer_config(transport_connector)
+    return _classify_vllm_kv_transfer_config(transport)
 
 
 def _parse_explicit_profile(value: Any) -> DispatchProfile | None:

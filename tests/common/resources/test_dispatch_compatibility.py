@@ -88,7 +88,7 @@ def test_mooncake_v2_dispatch_uses_transport_layerwise_only(
 
 
 def test_classify_vllm_dispatch_profile_ascend_multi_connector_follows_transport():
-    # vLLM-Ascend wraps PD transport in AscendMultiConnector; classify by connectors[0].
+    # vLLM-Ascend wraps PD transport in AscendMultiConnector; classify by transport type.
     config = {
         "kv_transfer_config": {
             "kv_connector": "AscendMultiConnector",
@@ -182,10 +182,18 @@ def test_incomplete_multi_connector_fails_closed(extra: object) -> None:
     "connectors,expected",
     [
         ([{"kv_connector": "MooncakeLayerwiseConnector"}, {"kv_connector": "StoreConnector"}], DispatchProfile.TRIGGER),
-        ([{"kv_connector": "StoreConnector"}, {"kv_connector": "MooncakeConnectorV1"}], DispatchProfile.UNKNOWN),
+        ([{"kv_connector": "StoreConnector"}, {"kv_connector": "MooncakeConnectorV1"}], DispatchProfile.HANDOFF),
+        ([{"kv_connector": "HiSparseConnector"}, {"kv_connector": "MooncakeConnectorV2"}], DispatchProfile.HANDOFF),
+        (
+            [
+                {"kv_connector": "HiSparseConnector"},
+                {"kv_connector": "MooncakeConnectorV2", "kv_connector_extra_config": {"use_layerwise": True}},
+            ],
+            DispatchProfile.TRIGGER,
+        ),
     ],
 )
-def test_multi_connector_uses_first_transport_only(connectors: list[dict], expected: DispatchProfile) -> None:
+def test_multi_connector_finds_transport_by_type(connectors: list[dict], expected: DispatchProfile) -> None:
     config = {
         "kv_transfer_config": {
             "kv_connector": "MultiConnector",
@@ -210,3 +218,16 @@ def test_decode_colocation_requires_engine_and_capability(
 ) -> None:
     instance = SimpleNamespace(engine_type=engine, dispatch_capabilities=capabilities)
     assert is_decode_colocation_instance(instance) is expected
+
+
+def test_hisparse_without_transport_has_no_pd_capability():
+    config = {
+        "kv_transfer_config": {
+            "kv_connector": "MultiConnector",
+            "kv_connector_extra_config": {
+                "connectors": [{"kv_connector": "HiSparseConnector"}, {"kv_connector": "AscendStoreConnector"}],
+            },
+        }
+    }
+    assert classify_vllm_dispatch_profile(config) is DispatchProfile.UNKNOWN
+    assert not supports_vllm_decode_colocation(config)

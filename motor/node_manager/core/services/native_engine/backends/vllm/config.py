@@ -15,6 +15,12 @@ from functools import lru_cache
 from typing import Any
 
 from motor.config.endpoint import EndpointConfig
+from motor.common.resources.kv_connector import (
+    ConnectorType,
+    classify_connector,
+    is_multi_connector,
+    multi_connector_children,
+)
 from motor.common.logger import get_logger
 from motor.common.utils.net import format_address
 from motor.common import engine_constants as constants
@@ -109,7 +115,7 @@ class VLLMConfig:
         if kv_config is None:
             raise ValueError(f"{constants.KV_TRANSFER_CONFIG} is None in engine_config")
         try:
-            if kv_config[constants.KV_CONNECTOR] == constants.MULTI_CONNECTOR:
+            if is_multi_connector(kv_config):
                 self._process_multi_connector(kv_config)
             elif kv_config[constants.KV_CONNECTOR] == constants.UCM_CONNECTOR:
                 # Standalone UCMConnector (centralized-PD topology) is out of scope for the
@@ -118,7 +124,7 @@ class VLLMConfig:
                 # config. The union role returns earlier and passes UCM through untouched.
                 raise ValueError(
                     "standalone UCMConnector is only supported in the union role or as "
-                    "connectors[1] of a MultiConnector; wrap it in a MultiConnector for "
+                    "a child of a MultiConnector; wrap it in a MultiConnector for "
                     "prefill/decode roles"
                 )
             else:
@@ -126,7 +132,7 @@ class VLLMConfig:
 
             self.kv_transfer_config = json.dumps(kv_config)
         except Exception as e:
-            logger.error(f"Failed to process kv_transfer_config: {e}")
+            logger.error("Failed to process kv_transfer_config: %s", e)
             raise ValueError(f"Failed to process kv_transfer_config: {e}") from e
 
     def _process_multi_connector(self, kv_config):
@@ -136,23 +142,18 @@ class VLLMConfig:
         elif role == constants.DECODE_ROLE:
             kv_config[constants.KV_ROLE] = constants.KV_CONSUMER
         kv_config[constants.ENGINE_ID] = str(self.endpoint_config.instance_id)
-        if constants.KV_CONNECTOR_EXTRA_CONFIG not in kv_config:
-            raise ValueError("KV connector extra config missing from multi connector")
-        connectors = kv_config[constants.KV_CONNECTOR_EXTRA_CONFIG][constants.CONNECTORS]
-        if len(connectors) < 2:
-            raise ValueError("KV connector extra config at least have 2 connectors")
-        # connectors[0] is processed as the transport; a UCM store placed first would
-        # silently get mooncake-style keys injected into its inline config.
-        if connectors[0].get(constants.KV_CONNECTOR) == constants.UCM_CONNECTOR:
-            raise ValueError(
-                f"{constants.UCM_CONNECTOR} must be connectors[1] (the store) of a "
-                "MultiConnector; put the transport connector first"
-            )
         # vLLM passes the outer engine_id explicitly when constructing each child.
-        for connector in connectors:
+        for connector in multi_connector_children(kv_config):
             connector.pop(constants.ENGINE_ID, None)
-        self._process_mooncake_connector(connectors[0], add_engine_id=False)
-        self._process_store_connector(connectors[1])
+            connector_type = classify_connector(connector)
+            if connector_type == ConnectorType.TRANSPORT:
+                self._process_mooncake_connector(connector, add_engine_id=False)
+            elif connector_type == ConnectorType.STORE:
+                self._process_store_connector(connector)
+            elif connector_type == ConnectorType.UNKNOWN:
+                logger.warning(
+                    "Unknown MultiConnector child %s, passing through", connector.get(constants.KV_CONNECTOR)
+                )
 
     def _process_mooncake_connector(self, kv_config, add_engine_id: bool = True):
         role = self.endpoint_config.role

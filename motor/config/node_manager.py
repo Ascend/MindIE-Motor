@@ -27,6 +27,7 @@ from motor.common.resources.dispatch import (
     dispatch_capabilities_for_profile,
     supports_vllm_decode_colocation,
 )
+from motor.common.resources.kv_connector import get_transport_connector, is_multi_connector
 from motor.config.resolver import ConfigResolver
 from motor.config.tls_config import TLSConfig
 from motor.config.validators import validate_log_level, validate_port, validate_positive
@@ -71,10 +72,6 @@ KV_EVENTS_CONFIG_UNDERSCORE_KEY = "kv_events_config"
 KV_EVENTS_ENDPOINT_KEY = "endpoint"
 KV_EVENTS_REPLAY_ENDPOINT_KEY = "replay_endpoint"
 KV_TRANSFER_CONFIG_KEY = "kv_transfer_config"
-KV_CONNECTOR_KEY = "kv_connector"
-MULTICONNECTOR = "MultiConnector"
-KV_CONNECTOR_EXTRA_CONFIG_KEY = "kv_connector_extra_config"
-CONNECTORS_KEY = "connectors"
 KV_PORT_KEY = "kv_port"
 DISAGGREGATION_BOOTSTRAP_PORT_KEY = "disaggregation_bootstrap_port"
 DISAGGREGATION_BOOTSTRAP_PORT_CLI_KEY = "disaggregation-bootstrap-port"
@@ -427,21 +424,10 @@ class SingleContainerNodemanagerConfig:
 
         kv_config = user_config_data[MOTOR_ENGINE_PREFILL_CONFIG_KEY][ENGINE_CONFIG_KEY].get(KV_TRANSFER_CONFIG_KEY, {})
         if kv_config:
-            if kv_config[KV_CONNECTOR_KEY] == MULTICONNECTOR:
-                extra_config = kv_config.get(KV_CONNECTOR_EXTRA_CONFIG_KEY)
-                connectors = extra_config.get(CONNECTORS_KEY) if isinstance(extra_config, dict) else None
-                if not isinstance(connectors, list) or len(connectors) < 2:
-                    raise ValueError(
-                        f"{KV_TRANSFER_CONFIG_KEY}.{KV_CONNECTOR_EXTRA_CONFIG_KEY}.{CONNECTORS_KEY} "
-                        f"must be a list of at least 2 connectors (transport first, store second) "
-                        f"when {KV_CONNECTOR_KEY} is {MULTICONNECTOR}"
-                    )
-                if not all(isinstance(connector, dict) for connector in connectors[:2]):
-                    raise ValueError(
-                        f"{KV_TRANSFER_CONFIG_KEY}.{KV_CONNECTOR_EXTRA_CONFIG_KEY}.{CONNECTORS_KEY} "
-                        "entries must be objects (connector configs)"
-                    )
-                config.kv_port = int(connectors[0][KV_PORT_KEY]) + kv_port_offset
+            if is_multi_connector(kv_config):
+                transport = get_transport_connector(kv_config)
+                if transport is not None:
+                    config.kv_port = int(transport[KV_PORT_KEY]) + kv_port_offset
             else:
                 config.kv_port = int(kv_config[KV_PORT_KEY]) + kv_port_offset
 

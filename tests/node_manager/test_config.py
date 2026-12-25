@@ -1641,3 +1641,14 @@ def test_fast_recovery_budget_uses_controller_default_timeouts(monkeypatch):
     monkeypatch.setattr("motor.config.controller.InstanceConfig", UpdatedInstanceConfig)
     config = {"motor_controller_config": {"fault_tolerance_config": {"enable_fast_recovery": True}}}
     assert fast_recovery_budget(config) == 1140
+
+
+def test_single_container_reads_transport_port_after_hisparse(monkeypatch):
+    monkeypatch.setenv("ROLE", "prefill")
+    monkeypatch.setenv("INDEX", "0")
+    config = _single_container_user_config({"kv_connector": "HiSparseConnector"})
+    children = config["motor_engine_prefill_config"]["engine_config"]["kv_transfer_config"][
+        "kv_connector_extra_config"
+    ]["connectors"]
+    children.reverse()
+    assert SingleContainerNodemanagerConfig.from_json(config).kv_port == 20001
