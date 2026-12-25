@@ -8,6 +8,7 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
+import asyncio
 import ipaddress
 import json
 import logging
@@ -69,14 +70,11 @@ API_KEYS = {
 ENGINE_ROLES = ("union", "prefill", "decode")
 KV_STORE_ROLE = "kv_store"
 
-# New MetaService builds expose /livez so kubelet can see kill -19 (SIGSTOP).
-# Released builds answer /health and return 404 for /livez. Try /livez first.
-KV_STORE_LIVEZ_PATH = "/livez"
-KV_STORE_HEALTH_FALLBACK_PATH = "/health"
+KV_STORE_HEALTH_PATH = "/health"
 KV_STORE_PROBE_URLS = {
-    'startup': KV_STORE_LIVEZ_PATH,
-    'readiness': KV_STORE_LIVEZ_PATH,
-    'liveness': KV_STORE_LIVEZ_PATH,
+    'startup': KV_STORE_HEALTH_PATH,
+    'readiness': KV_STORE_HEALTH_PATH,
+    'liveness': "/livez",
 }
 
 ROLE_CONFIG_PATHS = {
@@ -90,8 +88,8 @@ ROLE_CONFIG_PATHS = {
 
 # HTTP request timeout. controller/coordinator/engine keep this value.
 TIMEOUT = 600
-# Short timeout so a SIGSTOP'd MetaService fails the probe instead of hanging.
-KV_STORE_HTTP_TIMEOUT = 3
+# Share the 3s kubelet timeout across both requests, leaving time for process startup.
+KV_STORE_HTTP_TIMEOUT = 2.5
 
 
 def format_address(host, port):
@@ -202,25 +200,26 @@ def get_probe_url(role, probe_type):
     return PROBE_URLS[probe_type]
 
 
-def _http_get_status(ip, port, url_path, config, timeout=TIMEOUT):
-    """Return the HTTP status code, or None when the request does not complete."""
-    host_port = format_address(ip, port)
-    url = f"http://{host_port}{url_path}"
+def _http_options(ip, port, config, timeout):
     headers = {'User-Agent': 'sh-probe', 'Content-Type': 'application/json'}
     enable_tls = get_val_by_key_path(config, f'{MGMT_TLS_CONFIG}.{ENABLE_TLS}')
-    client_kwargs = {"headers": headers, "timeout": timeout}
+    scheme = "https" if enable_tls else "http"
+    options = {"base_url": f"{scheme}://{format_address(ip, port)}", "headers": headers, "timeout": timeout}
+    if enable_tls:
+        cert_file = get_val_by_key_path(config, f'{MGMT_TLS_CONFIG}.{CERT_FILE}')
+        key_file = get_val_by_key_path(config, f'{MGMT_TLS_CONFIG}.{KEY_FILE}')
+        ca_file = get_val_by_key_path(config, f'{MGMT_TLS_CONFIG}.{CA_FILE}')
+        password = get_val_by_key_path(config, f'{MGMT_TLS_CONFIG}.passwd_file')
+        options["cert"] = (cert_file, key_file, password if password else None)
+        options["verify"] = ca_file
+    return options
 
+
+def _http_get_status(ip, port, url_path, config, timeout=TIMEOUT):
+    """Return the HTTP status code, or None when the request does not complete."""
     try:
-        if enable_tls:
-            url = f"https://{host_port}{url_path}"
-            cert_file = get_val_by_key_path(config, f'{MGMT_TLS_CONFIG}.{CERT_FILE}')
-            key_file = get_val_by_key_path(config, f'{MGMT_TLS_CONFIG}.{KEY_FILE}')
-            ca_file = get_val_by_key_path(config, f'{MGMT_TLS_CONFIG}.{CA_FILE}')
-            password = get_val_by_key_path(config, f'{MGMT_TLS_CONFIG}.passwd_file')
-            client_kwargs["cert"] = (cert_file, key_file, password if password else None)
-            client_kwargs["verify"] = ca_file
-        with httpx.Client(**client_kwargs) as client:
-            response = client.get(url)
+        with httpx.Client(**_http_options(ip, port, config, timeout)) as client:
+            response = client.get(url_path)
         return response.status_code
     except Exception as exc:
         logger.error("HTTP probe %s failed: %s", url_path, exc)
@@ -247,20 +246,38 @@ def send_http_request(ip, port, url_path, config, timeout=TIMEOUT):
     return False
 
 
-def probe_kv_store(ip, port, config, timeout=KV_STORE_HTTP_TIMEOUT):
-    """Probe MetaService without dropping kill -19 detection on new builds.
+async def _check_kv_store(probe_type, options):
+    async with httpx.AsyncClient(**options) as client:
+        response = await client.get(KV_STORE_PROBE_URLS[probe_type])
+        if probe_type == "liveness":
+            if response.status_code == 404:
+                logger.debug("kv_store /livez returned 404, probing /health")
+                response = await client.get(KV_STORE_HEALTH_PATH)
+            return response.status_code == 200
 
-    /livez is the liveness path added for SIGSTOP. Released memcache builds
-    do not implement it and return 404, so only that status falls back to
-    /health. Timeouts and other errors still fail the probe.
-    """
-    livez_status = _http_get_status(ip, port, KV_STORE_LIVEZ_PATH, config, timeout)
-    if livez_status == 200:
-        return True
-    if livez_status == 404:
-        logger.info("kv_store /livez returned 404, probing /health")
-        return _http_get_status(ip, port, KV_STORE_HEALTH_FALLBACK_PATH, config, timeout) == 200
-    logger.error("kv_store /livez probe failed, status=%s", livez_status)
+        if response.status_code != 200:
+            return False
+        # MemCache 1.0 returns plain OK. Newer versions can return an error JSON with HTTP 200.
+        if response.content.strip() == b"OK":
+            return True
+        health = response.json()
+        if not isinstance(health, dict) or health.get("status") != "ok" or health.get("service_ready") is not True:
+            return False
+        if health.get("ha_state") == "starting":
+            return False
+        # Non-HA deployments report unknown. A standby can start but must not receive traffic.
+        return probe_type == "startup" or (health.get("role") != "standby" and health.get("ha_state") != "standby")
+
+
+def probe_kv_store(ip, port, config, probe_type, timeout=KV_STORE_HTTP_TIMEOUT):
+    """Bound both requests and body validation without changing process-wide timers."""
+    options = _http_options(ip, port, config, timeout)
+    try:
+        return asyncio.run(asyncio.wait_for(_check_kv_store(probe_type, options), timeout))
+    except asyncio.TimeoutError:
+        logger.error("kv_store probe timed out")
+    except (httpx.HTTPError, ValueError, OSError) as exc:
+        logger.error("kv_store %s probe failed: %s", probe_type, exc)
     return False
 
 
@@ -334,7 +351,7 @@ def main():
         http_timeout,
     )
     if role == KV_STORE_ROLE:
-        success = probe_kv_store(pod_ip, port, config, http_timeout)
+        success = probe_kv_store(pod_ip, port, config, probe_type, http_timeout)
     else:
         success = send_http_request(pod_ip, port, url_path, config, http_timeout)
 

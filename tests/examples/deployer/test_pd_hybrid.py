@@ -225,6 +225,17 @@ def test_scale_in_pod_grace_covers_migration_budget(tmp_path, monkeypatch, mode,
     assert workload[C.SPEC][C.TEMPLATE][C.SPEC][field] == expected
 
 
+@pytest.mark.parametrize("mode", [C.DEPLOY_MODE_INFER_SERVICE_SET, C.DEPLOY_MODE_MULTI_DEPLOYMENT_YAML])
+def test_zero_decode_requires_rbg(mode):
+    deploy = {C.DEPLOY_MODE_CONFIG_KEY: mode, C.P_INSTANCES_NUM: 1, C.D_INSTANCES_NUM: 0}
+    with pytest.raises(ValueError, match=C.D_INSTANCES_NUM):
+        validate_instance_nums({C.MOTOR_DEPLOY_CONFIG: deploy})
+    deploy[C.D_INSTANCES_NUM] = 1
+    validate_instance_nums({C.MOTOR_DEPLOY_CONFIG: deploy})
+    deploy.update({C.DEPLOY_MODE_CONFIG_KEY: C.DEPLOY_MODE_RBG, C.D_INSTANCES_NUM: 0})
+    validate_instance_nums({C.MOTOR_DEPLOY_CONFIG: deploy})
+
+
 def test_validate_pd_hybrid_config_accepts_union_schema():
     user_config = make_pd_hybrid_user_config()
 

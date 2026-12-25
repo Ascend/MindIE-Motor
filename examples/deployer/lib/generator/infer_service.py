@@ -374,9 +374,7 @@ def _configure_kv_store_role(infer_doc, user_config):
         return
     container = containers[0]
     set_container_env(container, gen_kv_store_env(kv_store_config))
-    logger.info(role)
     k8s_utils.apply_additional_labels_annotations(role, kv_store_config)
-    logger.info(role)
 
 
 def _configure_kv_conductor_role(infer_doc, user_config):

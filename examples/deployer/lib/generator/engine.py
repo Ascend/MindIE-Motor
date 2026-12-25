@@ -540,8 +540,9 @@ def validate_instance_nums(user_config):
         raise ValueError(f"{C.P_INSTANCES_NUM} must be greater than {C.INSTANCE_NUM_ZERO}")
     if p_total > C.INSTANCE_NUM_MAX:
         raise ValueError(f"{C.P_INSTANCES_NUM} must not exceed {C.INSTANCE_NUM_MAX}")
-    if d_total < C.INSTANCE_NUM_ZERO:
-        raise ValueError(f"{C.D_INSTANCES_NUM} must be greater than or equal to {C.INSTANCE_NUM_ZERO}")
+    min_decode = 0 if deploy_config.get(C.DEPLOY_MODE_CONFIG_KEY) == C.DEPLOY_MODE_RBG else 1
+    if d_total < min_decode:
+        raise ValueError(f"{C.D_INSTANCES_NUM} must be greater than or equal to {min_decode}")
     if d_total > C.INSTANCE_NUM_MAX:
         raise ValueError(f"{C.D_INSTANCES_NUM} must not exceed {C.INSTANCE_NUM_MAX}")
 
