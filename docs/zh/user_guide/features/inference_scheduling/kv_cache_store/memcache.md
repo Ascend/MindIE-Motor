@@ -102,6 +102,12 @@ MemCache 由集中式的 `MetaService`（管理全局元数据）和运行在各
 
    先根据表 2 选择当前硬件支持的 `local_service_mode`，再按对应模式配置 DRAM 容量和 `user_config.json`。
 
+   >[!NOTE] 说明
+   >两份 `.conf` 配置模板中的以下参数适用于两种部署模式。
+   >- `ock.mmc.local_service.dram.best_effort.enabled` 默认为 `true`，建议保持开启。当配置的 DRAM 容量超过实际可用内存时，LocalService 会尝试按实际可用内存分配。
+   >- `ock.mmc.local_service.max.dram.size` 表示单个进程的 DRAM 池容量上限，默认为 `1024GB`。
+   >- `ock.mmc.local_service.world_size` 表示最大支持的 Rank 数量，默认为 `256`，请根据实际部署规模配置。
+
    **表 2** `local_service_mode` 硬件支持情况
 
    | 硬件平台 | 支持的 `local_service_mode` |
@@ -139,7 +145,7 @@ MemCache 由集中式的 `MetaService`（管理全局元数据）和运行在各
 
      >[!NOTE] 说明
      >Ascend 950PR&950DT系列产品启用 Device UB `standalone` 时的补充要点：
-     >- 仅支持纯 DRAM 池（不启用 SSD）。
+     >- 仅支持纯 DRAM 池，不启用 SSD，`ock.mmc.local_service.hbm.size` 须保持为 `0GB`。
      >- 每个计算节点最多运行一个独立 `LocalService`（优先由同节点 Prefill 提供池段，无 Prefill 时由 Decode 提供，已有池段不抢占；同节点其他引擎 Pod 作为客户端共享访问）。
 
    **表 3** `kv_cache_store_config` 参数说明
