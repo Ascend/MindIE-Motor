@@ -7,8 +7,12 @@
 | 目标 | 映射设计 | 判据 |
 | --- | --- | --- |
 | spec/legacy 协议解析与通道边界 | §2、§4.1 | 全字段落位、未知字段进 raw_extra、畸形 WARN 丢弃、body 通道拒绝 spec 键 |
+| 主流 harness 原生 session 身份 | §2、§4.12 | Claude/Codex/DSH/OpenCode 原生头与 `/v1/responses` body 优先级、根/子会话 parent、256 字节与控制字符校验、`session_source` 日志、不污染引擎 body |
 | 会话亲和角色隔离/epoch/parent | §4.2 | P/U/D 命名空间互不可见、epoch 失配失效、parent 传播、LRU 边界、env 开关 |
-| fresh 均衡放置 | §4.3 | 三元组各键生效、burst 确定性摊匀、eligible 空回退、共享表计数 |
+| fresh 均衡放置 | §4.3 | `policy/affinity.py` 的三元组算法各键生效、burst 确定性摊匀、eligible 空回退、共享表计数 |
+| 统一调度策略插件 | §4.2、§4.3、§4.11 | 复用 `policy_plugin` / `mindie_motor.scheduling_policies`；API v3 `decide()` 仅返回 `placement`/`migration`/`ranked`，Motor 内部推导 pin 状态与清理、校验迁移并由 v2 `rank()` 保持排序兼容；异常/超时/冷却回退 |
+| 软 pin 再平衡 | §4.11 | 9 项参数统一配置在 `scheduler_config.session_affinity_rebalance`；无插件时由 `BuiltinRebalancePolicy`/`MigrationScore` 评分；插件 `migration` 候选与内置候选共用 `RebalanceGuard.admit_migration()` 的 role/cooldown/budget/sidecar 准入；目标失败两跳回退与指标 |
+| 请求负载估算分层 | §4.3、§4.11 | `domain/request_workload.py` 通过 `tokenizer_factory` 注入 tokenizer，不反向 import `policy.TokenizerManager`；token 快照复用与 Render/无 tokenizer 回退 |
 | 软优先级准入 | §4.4 | 预留消费语义（普通/高优/边界）、热更新重算、header 提取、门槛过滤与兜底 |
 | strict_priority 信任机制 | §4.5 | 可信/剥离/伪造路径、配置校验、旁路与豁免行为 |
 | agent_status 带外通道 | §4.6 | 上报迁移契约（乱序容忍/finalize 幂等/终态不可逆）、结构错误 400、字段畸形 200+applied=false、finalize 跨进程释放 pin |
@@ -21,16 +25,24 @@
 | 测试文件 | 覆盖 |
 | --- | --- |
 | tests/coordinator/domain/test_agent_hint.py | spec schema、cache_control（ephemeral/ttl_s/range unit 收敛，pin 已删除）、ttl_explicit、畸形输入 |
+| tests/coordinator/domain/test_session_identity.py | 原生 session 身份提取优先级、Responses body 兼容、父子关系与长度/非法值校验 |
+| tests/coordinator/domain/test_request_workload.py | 缓存 token_ids、注入 tokenizer、Render/启发值回退，以及 `domain.request_workload` 不反向依赖 `scheduler.policy` |
 | tests/coordinator/domain/test_agent_hint_wire.py | header 解码、spec→legacy 映射、body wins、golden vector |
 | tests/coordinator/domain/test_agent_session_status.py | 状态机迁移契约、TTL、LRU |
 | tests/coordinator/domain/test_block_offset_translator.py | 块坐标换算与 None 守卫 |
 | tests/coordinator/domain/test_cache_declaration.py | 声明表语义：入账/钳制/惰性过期入队/sweep/renew/finalize/容量驱逐/env 构建 |
 | tests/coordinator/middleware/test_rate_limiter.py | 预留额度、strict 旁路、热更新 |
-| tests/coordinator/scheduler/runtime/__init__.py + test_session_affinity.py | 角色/epoch/parent/LRU/env |
+| tests/coordinator/scheduler/runtime/test_session_affinity.py | 角色/epoch/parent/LRU/env |
 | tests/coordinator/scheduler/runtime/test_session_affinity_shared.py | 共享表语义、drop_all_roles、count_pins_by_instance |
+| tests/coordinator/scheduler/runtime/test_pin_rebalance.py | 9 项配置默认值/JSON/非法值、`BuiltinRebalancePolicy`/`MigrationScore` 评分、role/cooldown/budget 准入、sidecar v2、并发预算与 histogram |
+| tests/coordinator/scheduler/affinity/test_runtime.py | Motor 内置状态推导、`placement`/`migration` 校验、load gate、revision 条件提交、内置 balanced 放置、`SessionAffinityStore` 契约与分层依赖方向、内置与插件迁移准入、回退链 |
 | tests/coordinator/scheduler/runtime/test_agent_status_channel.py | notify/PUB 分支、finalize drop 联动 |
 | tests/coordinator/scheduler/runtime/test_cache_lifecycle.py | keeper 集成：门控、never-raise、sweep→drop、touch、任务启停 |
-| tests/coordinator/scheduler/test_scheduler_client.py | pin 解析集成、门槛过滤、balanced 放置 |
+| tests/coordinator/scheduler/test_scheduler_client.py | pin 解析集成、门槛过滤、balanced 放置、demand 时机、再平衡目标回退 |
+| tests/coordinator/scheduler/test_scheduler_connection_manager.py | `scheduler_config.session_affinity_rebalance` 转发到 Worker 客户端 |
+| tests/coordinator/scheduler/test_kv_cache_affinity.py | 开启调度插件或再平衡配置时的本地 tokenizer 触发条件 |
+| tests/coordinator/scheduler/test_policy_plugin.py | API v2 选点兼容、配置校验、角色隔离、故障/超时/繁忙回退、Worker metaserver 指标 |
+| tests/coordinator/scheduler/test_policy_plugin_v3.py | API v3 Entry Point、公开 `AffinityContext` 解码、`placement`/`migration`/`ranked` 局部覆盖、Motor 状态推导、内置路径与故障回退 |
 | tests/coordinator/scheduler/test_cache_lifecycle_e2e.py | 声明→保活→到期释放→finalize 全链路 |
 | tests/coordinator/api_server/test_agent_status_endpoint.py | 端点协议：400/200+applied=false、GET、skip_paths |
 | tests/coordinator/core/test_config.py | 新增配置段校验与默认值 |
@@ -42,6 +54,8 @@
 - 容器化环境：openEuler 24.03 + Python 3.11（与门禁编译/UT 镜像口径一致），`TORCH_DEVICE_BACKEND_AUTOLOAD=0`（无 NPU 透传的开发机跳过 TorchNPU 后端加载），`bash tests/run_tests.sh`（pytest 封装，-n 6 并行）。
 
 ## 4. 执行记录
+
+> §4.1–§4.7 为历史阶段记录；本轮 API v3 契约收敛、再平衡配置化与分层重构的验证结果见 §4.8，不以历史数据替代本轮结论。
 
 ### 4.1 单元与集成测试
 
@@ -153,9 +167,35 @@ device 1）** 发起真实推理流量，agent-hint 全链路 **23/23 检查通�
 | `replacing` 只看新 key（恒真），满表驱逐活条目时按新请求 role 给旧实例计数、并把被驱逐会话的 retention 原样写入新会话 | **修复**：按占据者区分「同 key 重绑 / 空槽·墓碑 / 驱逐活条目」——驱逐按占据者自身 role/instance 递减、retention 置 0；回归 `test_eviction_decrements_evicted_occupant_counter_across_roles`、`test_eviction_does_not_inherit_retention` |
 | 驱逐候选只按 `last_used` 选择，声明期内的 `cache_control` pin 仍会被 LRU 驱逐 | **修复**：`_find_slot` 驱逐优先跳过 `retention_expires > now` 的槽，全部受保护时回退最旧条目；回归 `test_eviction_skips_retention_protected_pins`、`test_eviction_falls_back_when_all_pins_protected` |
 
+### 4.8 会话亲和插件与再平衡
+
+| 范围 | 验证要点 |
+| --- | --- |
+| 插件契约与加载 | 复用 `policy_plugin` 与 `mindie_motor.scheduling_policies`；同步 `decide()` 校验；Entry Point 唯一匹配；API v2 `rank()` 与 API v3 `decide()` 共存；不再提供独立亲和插件插座或源码路径加载 |
+| API v3 公共契约 | `AffinityContext` 只暴露业务快照，不再含 `pin_snapshot_revision`/`placement_seq`；`SchedulingDecision` 仅含 `placement`、`migration`、`ranked`；`PlacementDecision` 为 `instance_id+endpoint_id`；`MigrationDecision` 为 `instance_id+migration_cost+migration_benefit`；插件不再返回 `pin`/`outcome`/`drop_own`/`expected_own`，`hit/parent/fresh/stale/epoch` 状态与清理全部由 Motor 内部推导；API v2 `rank()` 兼容不变 |
+| 分层与状态存储 | 纯算法位于 `policy/affinity.py`（`BuiltinAffinityPolicy.uses_balanced_placement` + `select_balanced_instance`）与 `policy/rebalance.py`（`BuiltinRebalancePolicy`/`MigrationScore`）；`policy/rebalance.py` 仅依赖标量配置 Protocol；`runtime/pin_rebalance.py` 只保留角色、冷却、预算 sidecar 准入与指标，并通过 `create_rebalance_guard_from_config()` 组装；`affinity/runtime.py` 不再 import `runtime.*`；`SessionAffinityStore` Protocol 位于 `affinity/store.py`，内存表与共享表统一实现，runtime 不再用 `getattr` 探测；`domain/request_workload.py` 不反向 import `policy.TokenizerManager` |
+| 再平衡配置 | 9 项参数（`enabled`、`roles`、`budget`、`budget_window_s`、`cooldown_s`、`load_weight`、`min_cost`、`skew_ratio`、`state_dir`）全部位于 `motor_coordinator_config.scheduler_config.session_affinity_rebalance`，不再从环境变量读取；默认关闭、非法值及 JSON 显式 `null` fail-closed、显式 `state_dir`/`shm_key` 创建 sidecar；配置/JSON/校验用例位于 `test_pin_rebalance.py`，转发用例位于 `test_scheduler_connection_manager.py`，tokenizer 触发条件位于 `test_kv_cache_affinity.py` |
+| 运行时与调度 | `placement`/`migration`/`ranked` 独立可选，`None` 或缺省字段回退对应 Motor 内置能力；非法 `placement`/`migration` 只拒绝该能力；迁移候选经完整 eligible 校验并进入统一准入；active-token 快照复用；demand 按需计算；`migrate -> own pin -> policy` 有界回退 |
+| 共享表与再平衡 | 无插件时 Motor 由 `BuiltinRebalancePolicy.evaluate()` 生成 `MigrationScore` 并继续迁移；`MSAFF8` per-role revision；sidecar v2 预算、冷却与跨重启恢复；损坏或 I/O 失败 fail-closed；`stale`/`epoch` 由 Motor 推导并条件清理 |
+| 测试资产 | `test_request_workload.py`、`test_runtime.py`、`test_session_affinity.py`、`test_session_affinity_shared.py`、`test_pin_rebalance.py`、`test_policy_plugin.py`、`test_policy_plugin_v3.py`、`test_scheduler_client.py`、`test_scheduler_connection_manager.py`、`test_kv_cache_affinity.py` |
+
+### 4.9 本轮验证结果（2026-12-26）
+
+| 范围 | 命令/环境 | 结果 |
+| --- | --- | --- |
+| 调度与配置全量回归 | Python 3.11.6，`bash tests/run_tests.sh tests/coordinator/scheduler/ tests/config/` | **1304 passed, 1 skipped, 2 xfailed**（15.36s） |
+| API v3 / 客户端定向回归 | Python 3.11.6，`test_dynamic_bucket.py` + `test_policy_plugin_v3.py` + `test_scheduler_client.py` | **214 passed, 1 skipped**（7.66s） |
+| 请求负载与核心配置 | Python 3.11.6，`test_request_workload.py` + `tests/coordinator/core/test_config.py` | **198 passed**（1.05s） |
+| pre-commit | 全部 34 个本轮变更/新增文件，仓库 pin 版本 | **全部通过**；仅 `gitleaks-offline-scan` 因本地离线二进制不可用显式跳过 |
+| 真实 Motor-only E2E | 2×Ascend950（NPU 4/5）、Qwen3-30B-A3B、union 模式、`policy_plugin=[]`、无 Boost 包/Entry Point、配置化 `session_affinity_rebalance.enabled=false` | **19/19 断言通过**；30 个请求均 HTTP 200，四类 harness 根/子会话、`/v1/responses` 两条 body 路径、非法值、旧 `X-Agent-Hint` 回归及 active_tokens 归零全部通过（13.688s） |
+
+本轮 E2E 结果位于
+`/home/t00887700/agent-hint/perf_out/affinity_native_session_e2e_review_v1/results/motor-only/e2e.json`；
+测试容器、端口和 NPU 4/5 已释放。
+
 ## 5. 兼容性检查
 
-- 默认配置（不设置任何新开关/env）下，基线调度行为不变：全部新逻辑由`MOTOR_SESSION_AFFINITY*` / `MOTOR_CACHE_CONTROL_*` / `agent_status_config.enabled`/ `priority_reserve_ratio` / `priority_load_threshold` / `strict_priority_config.enabled`门控，缺省关闭。
+- 默认配置（不设置任何新开关/env）下，基线调度行为不变：会话亲和由 `MOTOR_SESSION_AFFINITY`/`MOTOR_SESSION_AFFINITY_SHARED`/`MOTOR_SESSION_AFFINITY_PLACEMENT`/`MOTOR_SESSION_AFFINITY_ROUTE`/`MOTOR_SESSION_AFFINITY_SHM_KEY` 门控，再平衡由 `scheduler_config.session_affinity_rebalance.enabled` 与正数 `budget` 门控；其余新逻辑由 `MOTOR_CACHE_CONTROL_*`、`agent_status_config.enabled`、`priority_reserve_ratio`、`priority_load_threshold`、`strict_priority_config.enabled` 等门控，缺省关闭。
 - 既有客户端（不发送 `X-Agent-Hint`）零感知：body legacy 接口冻结，spec 字段不进入 body。
 - `user_config.json` 增量兼容：新增字段均有默认值，既有配置文件无需修改——已用 `examples/deployer/config_tool/output_config/user_config.json` 实际加载并`validate_config()` 通过（全部新开关读出为默认关闭值）。
 - 调度日志 `aff=` outcome 口径不变，新增字段仅追加。
@@ -164,5 +204,5 @@ device 1）** 发起真实推理流量，agent-hint 全链路 **23/23 检查通�
 
 - 引擎侧 KV 动作（offload/prefetch，pause/suspend 钩子）与请求级 priority 引擎透传：依赖引擎消费能力，当前降级为状态跟踪（见设计 §4.6）。
 - strict_priority 信任门为 bootstrap（静态 token），产品决策后平移至密钥表/mTLS，消费点无需改动。
-- Prometheus 指标（hits/misses/stale/声明数）为后续横切项。
-- 端到端实机联调（DSH/Pi/Hermes 三 harness 互操作）在开发仓完成过验证，本次合入以单元/集成测试与默认关闭的兼容性为验收基线。
+- 通用亲和命中/声明聚合指标仍为后续横切项；策略插件与再平衡已暴露 Worker metaserver 指标。
+- 本轮已用真实两实例 Motor-only 流量覆盖 Claude Code、Codex、DSH、OpenCode 原生 session 身份、`/v1/responses` 与旧 `X-Agent-Hint` 回归；更广泛的跨 harness 产品互操作仍按部署验收补充。

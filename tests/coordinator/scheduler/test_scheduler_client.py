@@ -13,6 +13,7 @@
 import asyncio
 import os
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
@@ -29,6 +30,7 @@ from motor.coordinator.domain.agent_hint import PriorityControl, PriorityHint
 from motor.coordinator.models.request import RequestInfo
 from motor.coordinator.scheduler.runtime.zmq_protocol import (
     CANDIDATE_POLICY_LOAD_BALANCE,
+    CANDIDATE_POLICY_ROUND_ROBIN,
     SchedulerRequestType,
     SchedulerResponse,
     SchedulerResponseType,
@@ -38,10 +40,14 @@ from motor.coordinator.scheduler.runtime.scheduler_client import (
     SchedulerClientConfig,
     _SchedulerInstanceCache,
     _collect_active_endpoints_from_cache,
+    _is_manage_request,
 )
+from motor.coordinator.scheduler.runtime.session_affinity import SessionAffinityTable
+from motor.coordinator.scheduler.runtime.workload_shm.layout import FLAG_BLOCKED
 from motor.coordinator.scheduler.runtime.workload_shm.native import (
     STATUS_BLOCKED,
     STATUS_OK,
+    STATUS_SLOT_INVALID,
     NativeWorkloadShmUnavailable,
     load_native_library,
 )
@@ -1318,6 +1324,201 @@ class TestSelectAndAllocateCas:
             writer.release()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("cas_status", [STATUS_BLOCKED, STATUS_SLOT_INVALID])
+    async def test_pinned_target_blocked_drops_pin_and_falls_back(self, native_lib, cas_status):
+        del native_lib
+        config = CoordinatorConfig()
+        im = InstanceManager(config)
+        await im.refresh_instances(
+            EventType.ADD,
+            [_make_cas_instance(1, 10), _make_cas_instance(2, 20)],
+        )
+        name = _cas_shm_name("pinblk")
+        client, writer = await _client_with_shm(im, name)
+        client.get_available_instances = AsyncMock(return_value=im.get_available_instances(PDRole.ROLE_P))
+        _seed_shm_tokens(writer, 1, 10, 50.0)
+        _seed_shm_tokens(writer, 2, 20, 1.0)
+        client._session_affinity = SessionAffinityTable()
+        client._session_affinity.record("s-pinned", 1, PDRole.ROLE_P.value, endpoint_id=10)
+        native = client._workload_reader.native
+        orig = native.cas_add
+        calls = []
+
+        def wrapped(iid, eid, gen, expected, delta, slot=None):
+            calls.append((iid, eid))
+            if (iid, eid) == (1, 10):
+                return (cas_status, expected)
+            return orig(iid, eid, gen, expected, delta, slot=slot)
+
+        native.cas_add = wrapped
+        try:
+            req = RequestInfo(
+                req_id="req-pinned-blocked",
+                req_data={},
+                req_len=4,
+                api="completions",
+                token_ids=[1, 2, 3, 4],
+            )
+            req.agent_hint_info.session_id = "s-pinned"
+
+            result = await client.select_and_allocate(PDRole.ROLE_P, req)
+
+            assert result is not None
+            assert (result[0].id, result[1].id) == (2, 20)
+            assert calls == [(1, 10), (2, 20)]
+            pin = client._session_affinity.get("s-pinned", PDRole.ROLE_P.value)
+            assert (pin.instance_id, pin.endpoint_id) == (2, 20)
+        finally:
+            native.cas_add = orig
+            client._workload_reader.detach()
+            writer.release()
+
+    @pytest.mark.asyncio
+    async def test_pinned_target_blocked_metadata_drops_pin_and_falls_back(self, native_lib):
+        del native_lib
+        config = CoordinatorConfig()
+        im = InstanceManager(config)
+        await im.refresh_instances(
+            EventType.ADD,
+            [_make_cas_instance(1, 10), _make_cas_instance(2, 20)],
+        )
+        name = _cas_shm_name("pinmeta")
+        client, writer = await _client_with_shm(im, name)
+        client.get_available_instances = AsyncMock(return_value=im.get_available_instances(PDRole.ROLE_P))
+        _seed_shm_tokens(writer, 1, 10, 50.0)
+        _seed_shm_tokens(writer, 2, 20, 1.0)
+        client._session_affinity = SessionAffinityTable()
+        client._session_affinity.record("s-meta", 1, PDRole.ROLE_P.value, endpoint_id=10)
+        original_entry_meta = client._workload_reader.entry_meta
+
+        def blocked_entry_meta(instance_id, endpoint_id):
+            meta = original_entry_meta(instance_id, endpoint_id)
+            if (instance_id, endpoint_id) == (1, 10) and meta is not None:
+                return {**meta, "flags": int(meta.get("flags", 0)) | FLAG_BLOCKED}
+            return meta
+
+        client._workload_reader.entry_meta = blocked_entry_meta
+        try:
+            req = RequestInfo(
+                req_id="req-pinned-meta-blocked",
+                req_data={},
+                req_len=4,
+                api="completions",
+                token_ids=[1, 2, 3, 4],
+            )
+            req.agent_hint_info.session_id = "s-meta"
+
+            result = await client.select_and_allocate(PDRole.ROLE_P, req)
+
+            assert result is not None
+            assert (result[0].id, result[1].id) == (2, 20)
+            pin = client._session_affinity.get("s-meta", PDRole.ROLE_P.value)
+            assert (pin.instance_id, pin.endpoint_id) == (2, 20)
+        finally:
+            client._workload_reader.entry_meta = original_entry_meta
+            client._workload_reader.detach()
+            writer.release()
+
+    @pytest.mark.asyncio
+    async def test_pinned_target_changed_retries_same_pair_without_dropping_pin(self, native_lib):
+        del native_lib
+        config = CoordinatorConfig()
+        im = InstanceManager(config)
+        await im.refresh_instances(
+            EventType.ADD,
+            [_make_cas_instance(1, 10), _make_cas_instance(2, 20)],
+        )
+        name = _cas_shm_name("pinchg")
+        client, writer = await _client_with_shm(im, name)
+        client.get_available_instances = AsyncMock(return_value=im.get_available_instances(PDRole.ROLE_P))
+        _seed_shm_tokens(writer, 1, 10, 50.0)
+        _seed_shm_tokens(writer, 2, 20, 1.0)
+        client._session_affinity = SessionAffinityTable()
+        client._session_affinity.record("s-changed", 1, PDRole.ROLE_P.value, endpoint_id=10)
+        native = client._workload_reader.native
+        orig = native.cas_add
+        calls = []
+
+        def wrapped(iid, eid, gen, expected, delta, slot=None):
+            calls.append((iid, eid))
+            if (iid, eid) == (1, 10) and len(calls) == 1:
+                orig(iid, eid, gen, expected, 100.0, slot=slot)
+            return orig(iid, eid, gen, expected, delta, slot=slot)
+
+        native.cas_add = wrapped
+        try:
+            req = RequestInfo(
+                req_id="req-pinned-changed",
+                req_data={},
+                req_len=4,
+                api="completions",
+                token_ids=[1, 2, 3, 4],
+            )
+            req.agent_hint_info.session_id = "s-changed"
+
+            result = await client.select_and_allocate(PDRole.ROLE_P, req)
+
+            assert result is not None
+            assert (result[0].id, result[1].id) == (1, 10)
+            assert calls == [(1, 10), (1, 10)]
+            pin = client._session_affinity.get("s-changed", PDRole.ROLE_P.value)
+            assert (pin.instance_id, pin.endpoint_id) == (1, 10)
+        finally:
+            native.cas_add = orig
+            client._workload_reader.detach()
+            writer.release()
+
+    @pytest.mark.asyncio
+    async def test_pinned_target_fallback_preserves_concurrent_repin(self, native_lib):
+        del native_lib
+        config = CoordinatorConfig()
+        im = InstanceManager(config)
+        await im.refresh_instances(
+            EventType.ADD,
+            [_make_cas_instance(1, 10), _make_cas_instance(2, 20)],
+        )
+        name = _cas_shm_name("pinrace")
+        client, writer = await _client_with_shm(im, name)
+        client.get_available_instances = AsyncMock(return_value=im.get_available_instances(PDRole.ROLE_P))
+        _seed_shm_tokens(writer, 1, 10, 1.0)
+        _seed_shm_tokens(writer, 2, 20, 50.0)
+        client._session_affinity = SessionAffinityTable()
+        client._session_affinity.record("s-race", 1, PDRole.ROLE_P.value, endpoint_id=10)
+        native = client._workload_reader.native
+        orig = native.cas_add
+        calls = []
+
+        def wrapped(iid, eid, gen, expected, delta, slot=None):
+            calls.append((iid, eid))
+            if (iid, eid) == (1, 10) and len(calls) == 1:
+                client._session_affinity.record("s-race", 2, PDRole.ROLE_P.value, endpoint_id=20)
+                return (STATUS_BLOCKED, expected)
+            return orig(iid, eid, gen, expected, delta, slot=slot)
+
+        native.cas_add = wrapped
+        try:
+            req = RequestInfo(
+                req_id="req-pinned-race",
+                req_data={},
+                req_len=4,
+                api="completions",
+                token_ids=[1, 2, 3, 4],
+            )
+            req.agent_hint_info.session_id = "s-race"
+
+            result = await client.select_and_allocate(PDRole.ROLE_P, req)
+
+            assert result is not None
+            assert (result[0].id, result[1].id) == (2, 20)
+            assert calls == [(1, 10), (2, 20)]
+            pin = client._session_affinity.get("s-race", PDRole.ROLE_P.value)
+            assert (pin.instance_id, pin.endpoint_id) == (2, 20)
+        finally:
+            native.cas_add = orig
+            client._workload_reader.detach()
+            writer.release()
+
+    @pytest.mark.asyncio
     async def test_select_and_allocate_load_balance_concurrent_burst_spreads(self, native_lib):
         """Two equal-load endpoints must not both receive a concurrent allocate.
 
@@ -1671,3 +1872,720 @@ class TestAffinityEligibleInstanceIds:
             2: _make_instance(instance_id=2, role="union", engine_type="sglang"),
         }
         assert client._affinity_eligible_instance_ids(pool, None, None) == {1, 2}
+
+    def test_rebalance_can_bypass_the_soft_load_gate_for_own_pins(self):
+        client = self._client()
+        client._affinity_load_gate_ratio = 0.5
+        client._instance_active_tokens = lambda: {1: 1000.0, 2: 100.0}
+        pool = {
+            1: _make_instance(instance_id=1, role="union"),
+            2: _make_instance(instance_id=2, role="union"),
+        }
+
+        assert client._affinity_eligible_instance_ids(pool, None, None) == {2}
+        assert client._affinity_eligible_instance_ids(pool, None, None, apply_load_gate=False) == {1, 2}
+
+
+class TestIsManageRequest:
+    """KVC management requests must keep their hard pin during rebalancing."""
+
+    @pytest.mark.parametrize("control_type", ["pause", "stop", "compact", "resume"])
+    def test_session_control_manage_types(self, control_type):
+        request = SimpleNamespace(
+            agent_hint_info=SimpleNamespace(
+                context_management=None,
+                session_control=SimpleNamespace(type=control_type),
+            )
+        )
+        assert _is_manage_request(request) is True
+
+    def test_context_management_manage_request(self):
+        request = SimpleNamespace(
+            agent_hint_info=SimpleNamespace(
+                context_management=SimpleNamespace(manage_request=True),
+                session_control=None,
+            )
+        )
+        assert _is_manage_request(request) is True
+
+    @pytest.mark.parametrize("control_type", [None, "start"])
+    def test_plain_and_start_requests_are_not_manage(self, control_type):
+        request = SimpleNamespace(
+            agent_hint_info=SimpleNamespace(
+                context_management=SimpleNamespace(manage_request=False),
+                session_control=SimpleNamespace(type=control_type) if control_type else None,
+            )
+        )
+        assert _is_manage_request(request) is False
+
+
+@pytest.mark.asyncio
+async def test_rebalance_own_lookup_bypasses_gate_but_new_placement_does_not():
+    client = AsyncSchedulerClient(SchedulerClientConfig())
+    client._session_affinity = object()
+    client._affinity_load_gate_ratio = 0.5
+    client._instance_active_tokens = Mock(return_value={1: 1000.0, 2: 100.0})
+    client._refresh_cache_from_workload_reader = AsyncMock()
+    client._workload_reader = SimpleNamespace(native=object())
+    client.get_available_instances = AsyncMock(
+        return_value={
+            1: _make_instance(instance_id=1, role="union"),
+            2: _make_instance(instance_id=2, role="union"),
+        }
+    )
+    client._select_endpoint_candidates_with_policy = AsyncMock(return_value=([], "load_balance"))
+
+    runtime = SimpleNamespace(
+        rebalance_enabled_for=lambda role: True,
+        external_policy_available=lambda: True,
+        resolve=Mock(
+            return_value=SimpleNamespace(
+                outcome="fresh",
+                instance_id=None,
+                endpoint_id=None,
+                expected_own=None,
+            )
+        ),
+        place=Mock(
+            return_value=SimpleNamespace(
+                instance_id=None,
+                endpoint_id=None,
+                mode="fallback",
+                policy_name="test",
+            )
+        ),
+    )
+    client._affinity_runtime = runtime
+
+    req_info = RequestInfo(req_id="req-rebalance-gate", req_data={}, api="/v1/chat/completions", req_len=10)
+    req_info.agent_hint_info.session_id = "s-1"
+
+    result = await client.select_and_allocate(PDRole.ROLE_U, req_info)
+
+    assert result is None
+    resolve_args = runtime.resolve.call_args.args
+    resolve_kwargs = runtime.resolve.call_args.kwargs
+    place_args = runtime.place.call_args.args
+    assert resolve_args[4] == {1, 2}
+    assert resolve_args[5] == {1: 1000.0, 2: 100.0}
+    assert resolve_kwargs["gated_eligible_instance_ids"] == {2}
+    assert resolve_kwargs["parent_eligible_instance_ids"] == {2}
+    assert resolve_kwargs["request_active_tokens"] > 0.0
+    assert resolve_kwargs["migration_allowed"] is True
+    assert place_args[5] == {2}
+    assert client._instance_active_tokens.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_rebalance_target_failure_retries_without_rebalance():
+    client = AsyncSchedulerClient(SchedulerClientConfig())
+    client._session_affinity = object()
+    client._affinity_load_gate_ratio = 0.0
+    client._instance_active_tokens = lambda: {1: 1000.0, 2: 100.0}
+    client._refresh_cache_from_workload_reader = AsyncMock()
+    client._workload_reader = SimpleNamespace(native=object())
+
+    own_instance = _make_instance(instance_id=1, role="union", endpoints={})
+    target_instance = _make_instance(instance_id=2, role="union")
+    pool = {1: own_instance, 2: target_instance}
+    own_only = {1: own_instance}
+    client.get_available_instances = AsyncMock(side_effect=[pool, own_only, own_only, own_only])
+    client._select_endpoint_candidates_with_policy = AsyncMock(return_value=([], "load_balance"))
+
+    expected_own = SimpleNamespace(instance_id=1, endpoint_id=7, epoch=None)
+
+    def resolve(*args, **kwargs):
+        if kwargs["migration_allowed"]:
+            return SimpleNamespace(
+                instance_id=2,
+                endpoint_id=None,
+                outcome="migrate",
+                expected_own=expected_own,
+            )
+        return SimpleNamespace(
+            instance_id=1,
+            endpoint_id=7,
+            outcome="hit",
+            expected_own=expected_own,
+        )
+
+    runtime = SimpleNamespace(
+        rebalance_enabled_for=lambda role: True,
+        external_policy_available=lambda: True,
+        resolve=Mock(side_effect=resolve),
+        place=Mock(),
+        drop_session_if_instance=Mock(return_value=True),
+    )
+    client._affinity_runtime = runtime
+
+    req_info = RequestInfo(req_id="req-rebalance-fallback", req_data={}, api="/v1/chat/completions", req_len=10)
+    req_info.agent_hint_info.session_id = "s-1"
+
+    result = await client.select_and_allocate(PDRole.ROLE_U, req_info)
+
+    assert result is None
+    assert runtime.resolve.call_count == 2
+    assert runtime.resolve.call_args_list[0].kwargs["migration_allowed"] is True
+    assert runtime.resolve.call_args_list[1].kwargs["migration_allowed"] is False
+    client._select_endpoint_candidates_with_policy.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_builtin_rebalance_bypasses_gate_but_new_placement_stays_gated():
+    client = AsyncSchedulerClient(SchedulerClientConfig())
+    client._session_affinity = object()
+    client._affinity_load_gate_ratio = 0.5
+    client._instance_active_tokens = Mock(return_value={1: 1000.0, 2: 100.0})
+    client._refresh_cache_from_workload_reader = AsyncMock()
+    client._workload_reader = SimpleNamespace(native=object())
+    client.get_available_instances = AsyncMock(
+        return_value={
+            1: _make_instance(instance_id=1, role="union"),
+            2: _make_instance(instance_id=2, role="union"),
+        }
+    )
+    client._select_endpoint_candidates_with_policy = AsyncMock(return_value=([], "load_balance"))
+
+    runtime = SimpleNamespace(
+        rebalance_enabled_for=lambda role: True,
+        external_policy_available=lambda: False,
+        resolve=Mock(
+            return_value=SimpleNamespace(
+                outcome="fresh",
+                instance_id=None,
+                endpoint_id=None,
+                expected_own=None,
+            )
+        ),
+        place=Mock(
+            return_value=SimpleNamespace(
+                instance_id=None,
+                endpoint_id=None,
+                mode="fallback",
+                policy_name="test",
+            )
+        ),
+    )
+    client._affinity_runtime = runtime
+
+    req_info = RequestInfo(req_id="req-gate-fallback", req_data={}, api="/v1/chat/completions", req_len=10)
+    req_info.agent_hint_info.session_id = "s-1"
+
+    assert await client.select_and_allocate(PDRole.ROLE_U, req_info) is None
+    assert runtime.resolve.call_args.args[4] == {1, 2}
+    assert runtime.resolve.call_args.kwargs["gated_eligible_instance_ids"] == {2}
+    assert runtime.resolve.call_args.kwargs["request_active_tokens"] > 0.0
+    assert runtime.place.call_args.args[5] == {2}
+    assert client._instance_active_tokens.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scheduler_type",
+    [CANDIDATE_POLICY_ROUND_ROBIN, CANDIDATE_POLICY_LOAD_BALANCE, "dynamic_bucket"],
+)
+async def test_external_affinity_workload_is_independent_of_builtin_policy(native_lib, scheduler_type):
+    """The same tokenized demand is passed to the plugin and committed to SHM."""
+    del native_lib
+    config = CoordinatorConfig()
+    im = InstanceManager(config)
+    await im.refresh_instances(
+        EventType.ADD,
+        [_make_cas_instance(1, 10), _make_cas_instance(2, 20)],
+    )
+    client, writer = await _client_with_shm(im, _cas_shm_name(f"aff-{scheduler_type[:2]}"))
+    client._prefill_scheduler_type = scheduler_type
+    client._decode_scheduler_type = scheduler_type
+    client.get_available_instances = AsyncMock(return_value=im.get_available_instances(PDRole.ROLE_P))
+    client._session_affinity = SessionAffinityTable()
+    client._session_affinity.record("s-aff-workload", 1, PDRole.ROLE_P.value, endpoint_id=10)
+    runtime = SimpleNamespace(
+        rebalance_enabled_for=lambda role: True,
+        external_policy_available=lambda: True,
+        resolve=Mock(
+            return_value=SimpleNamespace(
+                instance_id=1,
+                endpoint_id=10,
+                outcome="hit",
+                expected_own=None,
+            )
+        ),
+        place=Mock(),
+        record_after_allocation=Mock(),
+        drop_session_if_instance=Mock(return_value=False),
+    )
+    client._affinity_runtime = runtime
+    req = RequestInfo(
+        req_id=f"req-aff-workload-{scheduler_type}",
+        req_data={"messages": [{"role": "user", "content": "hello"}]},
+        req_len=10,
+        api="v1/chat/completions",
+    )
+    req.agent_hint_info.session_id = "s-aff-workload"
+
+    def tokenize(request, **_kwargs):
+        request.token_ids = [1] * 37
+        return 37
+
+    try:
+        with patch(
+            "motor.coordinator.domain.request_workload.get_request_token_length",
+            side_effect=tokenize,
+        ):
+            result = await client.select_and_allocate(PDRole.ROLE_P, req)
+
+        assert result is not None
+        assert (result[0].id, result[1].id) == (1, 10)
+        assert result[2].active_tokens == 37.0
+        assert runtime.resolve.call_args.kwargs["request_active_tokens"] == 37.0
+        meta = client._workload_reader.entry_meta(1, 10)
+        assert meta is not None
+        assert meta["active_tokens"] == pytest.approx(37.0)
+    finally:
+        client._workload_reader.detach()
+        writer.release()
+
+
+@pytest.mark.asyncio
+async def test_external_affinity_fresh_placement_uses_same_workload(native_lib):
+    """Fresh placement must not fall back to round_robin's zero demand after selection."""
+    del native_lib
+    config = CoordinatorConfig()
+    im = InstanceManager(config)
+    await im.refresh_instances(
+        EventType.ADD,
+        [_make_cas_instance(1, 10), _make_cas_instance(2, 20)],
+    )
+    client, writer = await _client_with_shm(im, _cas_shm_name("aff-fresh"))
+    client._prefill_scheduler_type = CANDIDATE_POLICY_ROUND_ROBIN
+    client._decode_scheduler_type = CANDIDATE_POLICY_ROUND_ROBIN
+    client.get_available_instances = AsyncMock(return_value=im.get_available_instances(PDRole.ROLE_P))
+    client._session_affinity = SessionAffinityTable()
+    placement_pin = object()
+    runtime = SimpleNamespace(
+        rebalance_enabled_for=lambda role: True,
+        external_policy_available=lambda: True,
+        resolve=Mock(
+            return_value=SimpleNamespace(
+                instance_id=None,
+                endpoint_id=None,
+                outcome="fresh",
+                expected_own=None,
+            )
+        ),
+        place=Mock(
+            return_value=SimpleNamespace(
+                instance_id=2,
+                endpoint_id=20,
+                mode="balanced",
+                policy_name="test",
+                pin=placement_pin,
+            )
+        ),
+        record_after_allocation=Mock(),
+    )
+    client._affinity_runtime = runtime
+    req = RequestInfo(
+        req_id="req-aff-fresh",
+        req_data={"messages": [{"role": "user", "content": "hello"}]},
+        req_len=10,
+        api="v1/chat/completions",
+    )
+    req.agent_hint_info.session_id = "s-aff-fresh"
+
+    def tokenize(request, **_kwargs):
+        request.token_ids = [1] * 29
+        return 29
+
+    try:
+        with patch(
+            "motor.coordinator.domain.request_workload.get_request_token_length",
+            side_effect=tokenize,
+        ):
+            result = await client.select_and_allocate(PDRole.ROLE_P, req)
+
+        assert result is not None
+        assert (result[0].id, result[1].id) == (2, 20)
+        assert result[2].active_tokens == 29.0
+        assert runtime.resolve.call_args.kwargs["request_active_tokens"] == 29.0
+        assert runtime.record_after_allocation.call_args.kwargs["expected_pin"] is placement_pin
+        meta = client._workload_reader.entry_meta(2, 20)
+        assert meta is not None
+        assert meta["active_tokens"] == pytest.approx(29.0)
+    finally:
+        client._workload_reader.detach()
+        writer.release()
+
+
+@pytest.mark.asyncio
+async def test_external_affinity_tokenizer_fallback_matches_plugin_and_commit(native_lib):
+    """When tokenization is unavailable, both sides use the same non-zero fallback."""
+    del native_lib
+    config = CoordinatorConfig()
+    im = InstanceManager(config)
+    await im.refresh_instances(EventType.ADD, [_make_cas_instance(1, 10)])
+    client, writer = await _client_with_shm(im, _cas_shm_name("aff-fallback"))
+    client._prefill_scheduler_type = CANDIDATE_POLICY_ROUND_ROBIN
+    client._decode_scheduler_type = CANDIDATE_POLICY_ROUND_ROBIN
+    client.get_available_instances = AsyncMock(return_value=im.get_available_instances(PDRole.ROLE_P))
+    client._session_affinity = SessionAffinityTable()
+    client._session_affinity.record("s-aff-fallback", 1, PDRole.ROLE_P.value, endpoint_id=10)
+    runtime = SimpleNamespace(
+        rebalance_enabled_for=lambda role: True,
+        external_policy_available=lambda: True,
+        resolve=Mock(
+            return_value=SimpleNamespace(
+                instance_id=1,
+                endpoint_id=10,
+                outcome="hit",
+                expected_own=None,
+            )
+        ),
+        place=Mock(),
+        record_after_allocation=Mock(),
+        drop_session_if_instance=Mock(return_value=False),
+    )
+    client._affinity_runtime = runtime
+    req = RequestInfo(
+        req_id="req-aff-fallback",
+        req_data={},
+        req_len=80,
+        api="v1/chat/completions",
+    )
+    req.agent_hint_info.session_id = "s-aff-fallback"
+
+    try:
+        with patch(
+            "motor.coordinator.domain.request_workload.get_request_token_length",
+            return_value=None,
+        ):
+            result = await client.select_and_allocate(PDRole.ROLE_P, req)
+
+        assert result is not None
+        plugin_cost = runtime.resolve.call_args.kwargs["request_active_tokens"]
+        assert plugin_cost > 0.0
+        assert result[2].active_tokens == plugin_cost
+        meta = client._workload_reader.entry_meta(1, 10)
+        assert meta is not None
+        assert meta["active_tokens"] == pytest.approx(plugin_cost)
+    finally:
+        client._workload_reader.detach()
+        writer.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("token_ids", "expected_cost"),
+    [
+        ([1] * 42, 42.0),
+        (None, 80 / 4.0 * 0.0345 + 120.0745),
+    ],
+)
+async def test_external_affinity_render_enabled_skips_local_tokenizer(
+    native_lib,
+    token_ids,
+    expected_cost,
+):
+    """Render-owned token IDs are reused; missing IDs fall back without loading a local tokenizer."""
+    del native_lib
+    config = CoordinatorConfig()
+    im = InstanceManager(config)
+    await im.refresh_instances(EventType.ADD, [_make_cas_instance(1, 10)])
+    tag = "affr-cached" if token_ids is not None else "affr-missing"
+    client, writer = await _client_with_shm(im, _cas_shm_name(tag))
+    client._render_enabled = True
+    client._prefill_scheduler_type = CANDIDATE_POLICY_ROUND_ROBIN
+    client._decode_scheduler_type = CANDIDATE_POLICY_ROUND_ROBIN
+    client.get_available_instances = AsyncMock(return_value=im.get_available_instances(PDRole.ROLE_P))
+    client._session_affinity = SessionAffinityTable()
+    client._session_affinity.record("s-aff-render", 1, PDRole.ROLE_P.value, endpoint_id=10)
+    runtime = SimpleNamespace(
+        rebalance_enabled_for=lambda role: True,
+        external_policy_available=lambda: True,
+        resolve=Mock(
+            return_value=SimpleNamespace(
+                instance_id=1,
+                endpoint_id=10,
+                outcome="hit",
+                expected_own=None,
+            )
+        ),
+        place=Mock(),
+        record_after_allocation=Mock(),
+    )
+    client._affinity_runtime = runtime
+    req = RequestInfo(
+        req_id=f"req-aff-render-{tag}",
+        req_data={"prompt": "hello"},
+        req_len=80,
+        token_ids=token_ids,
+        api="v1/completions",
+    )
+    req.agent_hint_info.session_id = "s-aff-render"
+
+    try:
+        with patch("motor.coordinator.scheduler.policy.kv_cache_affinity.TokenizerManager") as tokenizer_cls:
+            result = await client.select_and_allocate(PDRole.ROLE_P, req)
+
+        assert result is not None
+        plugin_cost = runtime.resolve.call_args.kwargs["request_active_tokens"]
+        assert plugin_cost == pytest.approx(expected_cost)
+        assert result[2].active_tokens == pytest.approx(expected_cost)
+        assert req.token_ids == token_ids
+        tokenizer_cls.assert_not_called()
+        meta = client._workload_reader.entry_meta(1, 10)
+        assert meta is not None
+        assert meta["active_tokens"] == pytest.approx(expected_cost)
+    finally:
+        client._workload_reader.detach()
+        writer.release()
+
+
+def test_local_tokenizer_factory_respects_render_enabled():
+    render_client = AsyncSchedulerClient(SchedulerClientConfig(render_enabled=True))
+    local_client = AsyncSchedulerClient(SchedulerClientConfig(render_enabled=False))
+
+    assert render_client._local_tokenizer_factory() is None
+    assert callable(local_client._local_tokenizer_factory())
+
+
+def test_prepare_local_request_token_ids_skips_tokenizer_when_render_enabled():
+    client = AsyncSchedulerClient(SchedulerClientConfig(render_enabled=True))
+    request = RequestInfo(
+        req_id="req-render-enabled",
+        req_data={"prompt": "hello"},
+        req_len=80,
+        api="v1/completions",
+    )
+
+    with patch("motor.coordinator.scheduler.policy.kv_cache_affinity.TokenizerManager") as tokenizer_cls:
+        client._prepare_local_request_token_ids(request)
+
+    tokenizer_cls.assert_not_called()
+    assert request.token_ids is None
+
+
+def test_prepare_local_request_token_ids_injects_local_tokenizer_when_render_disabled():
+    client = AsyncSchedulerClient(SchedulerClientConfig(render_enabled=False))
+    request = RequestInfo(
+        req_id="req-render-disabled",
+        req_data={"prompt": "hello"},
+        req_len=80,
+        api="v1/completions",
+    )
+    tokenizer = Mock()
+    tokenizer.encode.return_value = [1, 2, 3, 4]
+
+    with patch(
+        "motor.coordinator.scheduler.policy.kv_cache_affinity.TokenizerManager",
+        return_value=tokenizer,
+    ) as tokenizer_cls:
+        client._prepare_local_request_token_ids(request)
+
+    tokenizer_cls.assert_called_once_with()
+    tokenizer.encode.assert_called_once_with("hello")
+    assert request.token_ids == [1, 2, 3, 4]
+
+
+@pytest.mark.asyncio
+async def test_manage_request_keeps_hard_pin_bypass_without_allowing_migration():
+    client = AsyncSchedulerClient(SchedulerClientConfig())
+    client._session_affinity = object()
+    client._affinity_load_gate_ratio = 0.5
+    client._instance_active_tokens = Mock(return_value={1: 1000.0, 2: 100.0})
+    client._refresh_cache_from_workload_reader = AsyncMock()
+    client._workload_reader = SimpleNamespace(native=object())
+    client.get_available_instances = AsyncMock(
+        return_value={
+            1: _make_instance(instance_id=1, role="union"),
+            2: _make_instance(instance_id=2, role="union"),
+        }
+    )
+    client._select_endpoint_candidates_with_policy = AsyncMock(return_value=([], "load_balance"))
+
+    runtime = SimpleNamespace(
+        rebalance_enabled_for=lambda role: True,
+        external_policy_available=lambda: True,
+        resolve=Mock(
+            return_value=SimpleNamespace(
+                outcome="fresh",
+                instance_id=None,
+                endpoint_id=None,
+                expected_own=None,
+            )
+        ),
+        place=Mock(
+            return_value=SimpleNamespace(
+                instance_id=None,
+                endpoint_id=None,
+                mode="fallback",
+                policy_name="test",
+            )
+        ),
+    )
+    client._affinity_runtime = runtime
+
+    req_info = RequestInfo(req_id="req-manage", req_data={}, api="/v1/chat/completions", req_len=10)
+    req_info.agent_hint_info.session_id = "s-1"
+    req_info.agent_hint_info.session_control = SimpleNamespace(type="pause")
+
+    assert await client.select_and_allocate(PDRole.ROLE_U, req_info) is None
+    assert runtime.resolve.call_args.args[4] == {1, 2}
+    assert runtime.resolve.call_args.kwargs["gated_eligible_instance_ids"] == {1, 2}
+    assert runtime.resolve.call_args.kwargs["parent_eligible_instance_ids"] == {2}
+    assert runtime.resolve.call_args.kwargs["migration_allowed"] is False
+    assert runtime.place.call_args.args[5] == {2}
+
+
+@pytest.mark.asyncio
+async def test_manage_request_keeps_pin_on_load_gated_instance():
+    client = AsyncSchedulerClient(SchedulerClientConfig())
+    client._session_affinity = SessionAffinityTable()
+    client._session_affinity.record("s-manage", 1, PDRole.ROLE_P.value, endpoint_id=7)
+    client._affinity_load_gate_ratio = 0.5
+    client._instance_active_tokens = Mock(return_value={1: 1000.0, 2: 100.0})
+    client._refresh_cache_from_workload_reader = AsyncMock()
+    instance_one = _make_instance(
+        instance_id=1,
+        role="prefill",
+        endpoints={"pod": {7: _make_endpoint(endpoint_id=7)}},
+    )
+    instance_two = _make_instance(
+        instance_id=2,
+        role="prefill",
+        endpoints={"pod": {1: _make_endpoint(endpoint_id=1)}},
+    )
+    client.get_available_instances = AsyncMock(return_value={1: instance_one, 2: instance_two})
+    client._select_endpoint_candidates_with_policy = AsyncMock(return_value=([], "load_balance"))
+    native = Mock()
+    native.cas_add.side_effect = lambda *args, **kwargs: (STATUS_OK, args[3] + args[4])
+    client._workload_reader = Mock(native=native)
+    client._workload_reader.entry_meta.return_value = {"generation": 1, "slot": 0, "flags": 2}
+    await client._cache.replace_all(PDRole.ROLE_P, [instance_one, instance_two])
+    request = RequestInfo(
+        req_id="req-manage-pin",
+        req_data={"model": "model"},
+        req_len=10,
+        api="v1/chat/completions",
+        token_ids=list(range(10)),
+    )
+    request.agent_hint_info.session_id = "s-manage"
+    request.agent_hint_info.session_control = SimpleNamespace(type="pause")
+    try:
+        result = await client.select_and_allocate(PDRole.ROLE_P, request)
+        assert result is not None
+        assert (result[0].id, result[1].id) == (1, 7)
+        assert client._session_affinity.peek("s-manage", PDRole.ROLE_P.value).instance_id == 1
+        assert native.cas_add.call_args.args[:2] == (1, 7)
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_unavailable_policy_reuses_gate_snapshot_for_place():
+    client = AsyncSchedulerClient(SchedulerClientConfig())
+    client._session_affinity = object()
+    client._affinity_load_gate_ratio = 0.5
+    client._instance_active_tokens = Mock(return_value={1: 1000.0, 2: 100.0})
+    client._refresh_cache_from_workload_reader = AsyncMock()
+    client._workload_reader = SimpleNamespace(native=object())
+    client.get_available_instances = AsyncMock(
+        return_value={
+            1: _make_instance(instance_id=1, role="union"),
+            2: _make_instance(instance_id=2, role="union"),
+        }
+    )
+    client._select_endpoint_candidates_with_policy = AsyncMock(return_value=([], "load_balance"))
+
+    def place(*args, **_kwargs):
+        assert args[6]() == {1: 1000.0, 2: 100.0}
+        return SimpleNamespace(
+            instance_id=None,
+            endpoint_id=None,
+            mode="balanced",
+            policy_name="test",
+        )
+
+    runtime = SimpleNamespace(
+        rebalance_enabled_for=lambda role: True,
+        external_policy_available=lambda: False,
+        resolve=Mock(
+            return_value=SimpleNamespace(
+                outcome="fresh",
+                instance_id=None,
+                endpoint_id=None,
+                expected_own=None,
+            )
+        ),
+        place=Mock(side_effect=place),
+    )
+    client._affinity_runtime = runtime
+
+    req_info = RequestInfo(req_id="req-gate-place", req_data={}, api="/v1/chat/completions", req_len=10)
+    req_info.agent_hint_info.session_id = "s-1"
+
+    assert await client.select_and_allocate(PDRole.ROLE_U, req_info) is None
+    assert client._instance_active_tokens.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_repin_to_other_instance_re_resolves_affinity():
+    client = AsyncSchedulerClient(SchedulerClientConfig())
+    client._session_affinity = object()
+    client._affinity_load_gate_ratio = 0.0
+    client._instance_active_tokens = lambda: {1: 10.0, 2: 20.0}
+    client._refresh_cache_from_workload_reader = AsyncMock()
+    client._workload_reader = SimpleNamespace(native=object())
+
+    own_instance = _make_instance(instance_id=1, role="union", endpoints={})
+    target_instance = _make_instance(instance_id=2, role="union")
+    pool = {1: own_instance, 2: target_instance}
+    own_only = {1: own_instance}
+    other_pool = {2: target_instance}
+    client.get_available_instances = AsyncMock(side_effect=[pool, own_only, pool, own_only, other_pool])
+    client._select_endpoint_candidates_with_policy = AsyncMock(return_value=([], "load_balance"))
+    expected_own = SimpleNamespace(instance_id=1, endpoint_id=7, epoch=None)
+
+    decisions = [
+        SimpleNamespace(
+            instance_id=2,
+            endpoint_id=None,
+            outcome="migrate",
+            expected_own=expected_own,
+        ),
+        SimpleNamespace(
+            instance_id=1,
+            endpoint_id=7,
+            outcome="hit",
+            expected_own=expected_own,
+        ),
+        SimpleNamespace(
+            instance_id=None,
+            endpoint_id=None,
+            outcome="fresh",
+            expected_own=None,
+        ),
+    ]
+    runtime = SimpleNamespace(
+        rebalance_enabled_for=lambda role: True,
+        external_policy_available=lambda: True,
+        resolve=Mock(side_effect=decisions),
+        place=Mock(
+            return_value=SimpleNamespace(
+                instance_id=None,
+                endpoint_id=None,
+                mode="fallback",
+                policy_name="test",
+            )
+        ),
+        drop_session_if_instance=Mock(return_value=False),
+    )
+    client._affinity_runtime = runtime
+
+    req_info = RequestInfo(req_id="req-repin-race", req_data={}, api="/v1/chat/completions", req_len=10)
+    req_info.agent_hint_info.session_id = "s-1"
+
+    assert await client.select_and_allocate(PDRole.ROLE_U, req_info) is None
+    assert runtime.resolve.call_count == 3
+    assert runtime.drop_session_if_instance.call_count == 1
+    client._select_endpoint_candidates_with_policy.assert_awaited_once()

@@ -52,8 +52,8 @@ multi-byte ids are stored and looked up without truncation. Tags exist for
 ``drop_all_roles`` (which matches on the tag instead of the digest, so one
 digest collision across roles cannot false-positive) and for diagnostics.
 
-File layout: ``MAGIC(8) | reserved(8) | counters[4 roles][64 instances + 1
-overflow] u64`` followed by the slot array. ``counters`` lets
+File layout: ``MAGIC(8) | revisions[4 roles] u64 | counters[4 roles][64
+instances + 1 overflow] u64`` followed by the slot array. ``counters`` lets
 :meth:`count_pins_by_instance` answer in O(1) on the new-pin placement path
 instead of scanning all slots under the file lock; they are maintained
 incrementally on record/drop and rebuilt once per attach (compensating any
@@ -76,68 +76,22 @@ import re
 import stat
 import struct
 import time
-from collections.abc import Iterable, Mapping
-from typing import NamedTuple
+from collections.abc import Callable, Iterable, Mapping
 
 from motor.common.logger import get_logger
+from motor.coordinator.scheduler.affinity.store import (
+    _DEFAULT_MAX_ENTRIES,
+    SessionPin,
+    _pin_reusable,
+)
+from motor.coordinator.scheduler.policy.affinity import select_balanced_instance
 
 logger = get_logger(__name__)
 
-_DEFAULT_MAX_ENTRIES = 65536
-
-
-class SessionPin(NamedTuple):
-    """A pinned instance for one (role, session) pair.
-
-    ``epoch`` mirrors the session context version of the request that created
-    the pin; ``None`` when the client did not send one (no invalidation).
-
-    Defined here so the shared table and the in-process table share one type
-    without a module-level cycle: this module must stay importable from
-    ``session_affinity`` (which instantiates the shared table lazily), while
-    it only depends on stdlib itself.
-    """
-
-    instance_id: int
-    epoch: int | None
-    endpoint_id: int | None = None
-
-
-def select_balanced_instance(
-    eligible_instance_ids: Iterable[int],
-    pin_counts: Mapping[int, int],
-    instance_active_tokens: Mapping[int, float],
-    placement_seq: int,
-) -> int | None:
-    """Pick the new-pin instance minimizing (pinned sessions, active tokens, seq).
-
-    Lexicographic keys: stickiness commitment, instantaneous in-flight load,
-    then a monotonic per-worker counter as the race-free spread for sub-100ms
-    bursts where concurrent coroutines read the same stale snapshot. Lives
-    here (next to the shared table) so :meth:`record_balanced` can use it
-    without importing the in-process table module; ``session_affinity``
-    re-exports it.
-
-    Returns the chosen instance id, or ``None`` when ``eligible`` is empty.
-    """
-    ids = sorted({int(iid) for iid in eligible_instance_ids})
-    if not ids:
-        return None
-
-    def score(iid: int) -> tuple[int, float]:
-        return (int(pin_counts.get(iid, 0)), float(instance_active_tokens.get(iid, 0.0)))
-
-    best = min(score(iid) for iid in ids)
-    tied = [iid for iid in ids if score(iid) == best]
-    if len(tied) == 1:
-        return tied[0]
-    return tied[placement_seq % len(tied)]
-
-
 _SHM_DIR = "/dev/shm"  # nosec B108 -- POSIX shared memory namespace, not a temp file
 _SHM_NAME_PREFIX = "motor_session_affinity_"
-_MAGIC = b"MSAFF7"
-_HEADER_SIZE = 16
+_MAGIC = b"MSAFF8\x00\x00"
+_REVISION_OFFSET = 8
 _COUNTER_INSTANCES = 64
 # One extra counter per role block tracks pins whose instance id is outside
 # the id-indexed region (>= _COUNTER_INSTANCES). Those pins have no per-id
@@ -146,6 +100,8 @@ _COUNTER_INSTANCES = 64
 _COUNTER_SLOTS = _COUNTER_INSTANCES + 1
 _ROLES = ("prefill", "decode", "union", "encode")
 _ROLE_COUNTER_IDX = {role: idx for idx, role in enumerate(_ROLES)}
+_REVISION_SIZE = len(_ROLES) * 8
+_HEADER_SIZE = len(_MAGIC) + _REVISION_SIZE
 _COUNTERS_SIZE = _COUNTER_SLOTS * len(_ROLES) * 8
 _SLOT_OFFSET = _HEADER_SIZE + _COUNTERS_SIZE
 _SLOT_SIZE = 144
@@ -191,12 +147,11 @@ def _unpack_text(raw: bytes) -> str:
 
 
 class SharedSessionAffinityTable:
-    """Bounded (role, session_id) → instance_id mapping shared machine-wide.
+    """Shared-memory SessionAffinityStore mapping (role, session_id) to instance.
 
-    Drop-in replacement for :class:`SessionAffinityTable`: same public
-    interface, but the state lives in a ``/dev/shm`` file shared by every
-    process that attaches with the same ``shm_key`` — and it survives
-    InferenceWorker restarts.
+    Drop-in replacement for :class:`SessionAffinityTable`: bounded state lives
+    in a ``/dev/shm`` file shared by every process that attaches with the same
+    ``shm_key`` — and it survives InferenceWorker restarts.
     """
 
     def __init__(self, max_entries: int = _DEFAULT_MAX_ENTRIES, shm_key: str = "default") -> None:
@@ -255,10 +210,25 @@ class SharedSessionAffinityTable:
                         size,
                         magic,
                     )
+                os.ftruncate(self._fd, 0)
                 os.ftruncate(self._fd, self._total_size)
                 os.pwrite(self._fd, _MAGIC, 0)
         finally:
             fcntl.flock(self._fd, fcntl.LOCK_UN)
+
+    def _read_revision_locked(self, role: str) -> int:
+        role_idx = _ROLE_COUNTER_IDX.get(role)
+        if role_idx is None:
+            return 0
+        raw = os.pread(self._fd, 8, _REVISION_OFFSET + role_idx * 8)
+        return int(struct.unpack("<Q", raw)[0]) if len(raw) == 8 else 0
+
+    def _bump_revision_locked(self, role: str) -> None:
+        role_idx = _ROLE_COUNTER_IDX.get(role)
+        if role_idx is None:
+            return
+        revision = (self._read_revision_locked(role) + 1) & ((1 << 64) - 1)
+        os.pwrite(self._fd, struct.pack("<Q", revision), _REVISION_OFFSET + role_idx * 8)
 
     def _counter_offset(self, role: str, instance_id: int) -> int | None:
         """Byte offset of one (role, instance) counter; None when out of range."""
@@ -418,6 +388,7 @@ class SharedSessionAffinityTable:
     def _make_tombstone(self, slot: int, role: str, instance_id: int) -> None:
         """Turn a live slot into a tombstone, keeping the probe chain intact."""
         self._counter_add(role, instance_id, -1)
+        self._bump_revision_locked(role)
         os.pwrite(
             self._fd,
             struct.pack(
@@ -436,9 +407,10 @@ class SharedSessionAffinityTable:
             _SLOT_OFFSET + slot * _SLOT_SIZE,
         )
 
-    def _prepare_slot_overwrite_locked(self, slot: int, key_lo: int, key_hi: int, role: str, instance_id: int) -> float:
-        """Adjust pin counters for the slot about to be overwritten; return the
-        retention expiry the new pin inherits.
+    def _prepare_slot_overwrite_locked(
+        self, slot: int, key_lo: int, key_hi: int, role: str, instance_id: int
+    ) -> tuple[float, tuple[str, ...]]:
+        """Adjust pin counters and return retention plus count-changing roles.
 
         :meth:`_find_slot` hands back either the same-key match, an
         empty/tombstone slot, or a live different-key slot chosen for eviction.
@@ -453,18 +425,23 @@ class SharedSessionAffinityTable:
         lo, hi, _session, role_raw, old_instance, _epoch, _last, _renewed, retention, _endpoint = self._read_slot(slot)
         if (lo, hi) in ((0, 0), (_TOMB_LO, _TOMB_HI)):
             self._counter_add(role, instance_id, 1)
-            return 0.0
+            return 0.0, (role,)
         occupant_role = _unpack_text(role_raw)
         if lo == key_lo and hi == key_hi and occupant_role == role:
             # Same-key rebind: keep the strongest promise made for this pin.
             if int(old_instance) != int(instance_id):
                 self._counter_add(role, int(old_instance), -1)
                 self._counter_add(role, int(instance_id), 1)
-            return float(retention or 0.0)
+                return float(retention or 0.0), (role,)
+            return float(retention or 0.0), ()
         # Live different-key entry evicted from its slot.
         self._counter_add(occupant_role, int(old_instance), -1)
         self._counter_add(role, instance_id, 1)
-        return 0.0
+        if occupant_role == role:
+            if int(old_instance) == int(instance_id):
+                return 0.0, ()
+            return 0.0, (role,)
+        return 0.0, (occupant_role, role)
 
     def _find_slot(self, key_lo: int, key_hi: int) -> tuple[int | None, int | None]:
         """Return (matching_slot, free_slot_for_insert) for the key.
@@ -550,6 +527,67 @@ class SharedSessionAffinityTable:
         finally:
             fcntl.flock(self._fd, fcntl.LOCK_UN)
 
+    def peek(self, session_id: str, role: str) -> SessionPin | None:
+        """Return a pin without refreshing its LRU recency."""
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        tag = _slot_session(session_id)
+        digest = _key_digest(session_id, role)
+        key_lo = int.from_bytes(digest[:8], "little")
+        key_hi = int.from_bytes(digest[8:], "little")
+        fcntl.flock(self._fd, fcntl.LOCK_EX)
+        try:
+            slot, _ = self._find_slot(key_lo, key_hi)
+            if slot is None:
+                return None
+            _, _, session, role_raw, instance_id, epoch, _, _, _, pinned_endpoint = self._read_slot(slot)
+            if _unpack_text(session) != tag or _unpack_text(role_raw) != role:
+                return None
+            return SessionPin(
+                instance_id=instance_id,
+                epoch=None if epoch == _EPOCH_NONE else epoch,
+                endpoint_id=None if pinned_endpoint == -1 else pinned_endpoint,
+            )
+        finally:
+            fcntl.flock(self._fd, fcntl.LOCK_UN)
+
+    def _record_locked(
+        self,
+        session_id: str,
+        instance_id: int,
+        role: str,
+        epoch: int | None,
+        endpoint_id: int | None,
+    ) -> bool:
+        tag = _slot_session(session_id)
+        digest = _key_digest(session_id, role)
+        key_lo = int.from_bytes(digest[:8], "little")
+        key_hi = int.from_bytes(digest[8:], "little")
+        match, free = self._find_slot(key_lo, key_hi)
+        slot = match if match is not None else free
+        if slot is None:
+            logger.warning("session affinity shm full (%s slots); pin dropped", self._slot_count)
+            return False
+        slot_retention, changed_roles = self._prepare_slot_overwrite_locked(
+            slot, key_lo, key_hi, role, int(instance_id)
+        )
+        self._write_slot(
+            slot,
+            key_lo,
+            key_hi,
+            _pack_text(tag, _SESSION_BYTES),
+            _pack_text(role, _ROLE_BYTES),
+            int(instance_id),
+            _EPOCH_NONE if epoch is None else int(epoch),
+            time.monotonic(),
+            time.time(),
+            slot_retention,
+            -1 if endpoint_id is None else int(endpoint_id),
+        )
+        for changed_role in changed_roles:
+            self._bump_revision_locked(changed_role)
+        return True
+
     def record(
         self,
         session_id: str,
@@ -561,31 +599,111 @@ class SharedSessionAffinityTable:
         """Pin session_id to instance_id for role (machine-wide, serialized)."""
         if not isinstance(session_id, str) or not session_id:
             return
+        fcntl.flock(self._fd, fcntl.LOCK_EX)
+        try:
+            self._record_locked(session_id, instance_id, role, epoch, endpoint_id)
+        finally:
+            fcntl.flock(self._fd, fcntl.LOCK_UN)
+
+    def record_if_revision(
+        self,
+        session_id: str,
+        instance_id: int,
+        role: str,
+        epoch: int | None = None,
+        endpoint_id: int | None = None,
+        expected_revision: int = 0,
+    ) -> bool:
+        """Record only when no count-affecting mutation happened since the snapshot."""
+        if not isinstance(session_id, str) or not session_id:
+            return False
+        fcntl.flock(self._fd, fcntl.LOCK_EX)
+        try:
+            if self._read_revision_locked(role) != int(expected_revision):
+                return False
+            return self._record_locked(session_id, instance_id, role, epoch, endpoint_id)
+        finally:
+            fcntl.flock(self._fd, fcntl.LOCK_UN)
+
+    def record_if_revision_or_reuse(
+        self,
+        session_id: str,
+        instance_id: int,
+        role: str,
+        epoch: int | None = None,
+        endpoint_id: int | None = None,
+        expected_revision: int = 0,
+        eligible_instance_ids: Iterable[int] | None = None,
+    ) -> tuple[bool, SessionPin | None]:
+        """Reuse a compatible existing pin, otherwise commit under the expected revision."""
+        if not isinstance(session_id, str) or not session_id:
+            return False, None
         tag = _slot_session(session_id)
         digest = _key_digest(session_id, role)
         key_lo = int.from_bytes(digest[:8], "little")
         key_hi = int.from_bytes(digest[8:], "little")
         fcntl.flock(self._fd, fcntl.LOCK_EX)
         try:
-            match, free = self._find_slot(key_lo, key_hi)
-            slot = match if match is not None else free
+            slot, _ = self._find_slot(key_lo, key_hi)
+            if slot is not None:
+                _, _, session, role_raw, current_instance, current_epoch, _, _, _, current_endpoint = self._read_slot(
+                    slot
+                )
+                if _unpack_text(session) == tag and _unpack_text(role_raw) == role:
+                    existing = SessionPin(
+                        instance_id=current_instance,
+                        epoch=None if current_epoch == _EPOCH_NONE else current_epoch,
+                        endpoint_id=None if current_endpoint == -1 else current_endpoint,
+                    )
+                    if _pin_reusable(existing, epoch, eligible_instance_ids):
+                        return False, existing
+            if self._read_revision_locked(role) != int(expected_revision):
+                return False, None
+            return self._record_locked(session_id, instance_id, role, epoch, endpoint_id), None
+        finally:
+            fcntl.flock(self._fd, fcntl.LOCK_UN)
+
+    def record_if_matches(
+        self,
+        session_id: str,
+        instance_id: int,
+        role: str,
+        expected: SessionPin,
+        epoch: int | None = None,
+        endpoint_id: int | None = None,
+    ) -> bool:
+        """Record a new location only when the pin still equals the observed snapshot."""
+        if not isinstance(session_id, str) or not session_id:
+            return False
+        tag = _slot_session(session_id)
+        digest = _key_digest(session_id, role)
+        key_lo = int.from_bytes(digest[:8], "little")
+        key_hi = int.from_bytes(digest[8:], "little")
+        fcntl.flock(self._fd, fcntl.LOCK_EX)
+        try:
+            slot, _ = self._find_slot(key_lo, key_hi)
             if slot is None:
-                logger.warning("session affinity shm full (%s slots); pin dropped", self._slot_count)
-                return
-            slot_retention = self._prepare_slot_overwrite_locked(slot, key_lo, key_hi, role, int(instance_id))
-            self._write_slot(
-                slot,
-                key_lo,
-                key_hi,
-                _pack_text(tag, _SESSION_BYTES),
-                _pack_text(role, _ROLE_BYTES),
-                int(instance_id),
-                _EPOCH_NONE if epoch is None else int(epoch),
-                time.monotonic(),
-                time.time(),
-                slot_retention,
-                -1 if endpoint_id is None else int(endpoint_id),
+                return False
+            _, _, session, role_raw, current_instance, current_epoch, _, _, _, current_endpoint = self._read_slot(slot)
+            actual = SessionPin(
+                instance_id=current_instance,
+                epoch=None if current_epoch == _EPOCH_NONE else current_epoch,
+                endpoint_id=None if current_endpoint == -1 else current_endpoint,
             )
+            if _unpack_text(session) != tag or _unpack_text(role_raw) != role or actual != expected:
+                return False
+            return self._record_locked(session_id, instance_id, role, epoch, endpoint_id)
+        finally:
+            fcntl.flock(self._fd, fcntl.LOCK_UN)
+
+    def placement_snapshot(self, role: str) -> tuple[dict[int, int], int]:
+        """Return a consistent pin-count snapshot and its revision."""
+        fcntl.flock(self._fd, fcntl.LOCK_EX)
+        try:
+            counts, incomplete = self._read_counters_locked(role)
+            if incomplete:
+                counts = self._scan_counts_locked(role)
+            return counts, self._read_revision_locked(role)
         finally:
             fcntl.flock(self._fd, fcntl.LOCK_UN)
 
@@ -636,13 +754,39 @@ class SharedSessionAffinityTable:
         finally:
             fcntl.flock(self._fd, fcntl.LOCK_UN)
 
+    def drop_if_matches(self, session_id: str, role: str, expected: SessionPin) -> bool:
+        """Drop a pin only when it still equals the policy's snapshot."""
+        if not isinstance(session_id, str) or not session_id:
+            return False
+        tag = _slot_session(session_id)
+        digest = _key_digest(session_id, role)
+        key_lo = int.from_bytes(digest[:8], "little")
+        key_hi = int.from_bytes(digest[8:], "little")
+        fcntl.flock(self._fd, fcntl.LOCK_EX)
+        try:
+            slot, _ = self._find_slot(key_lo, key_hi)
+            if slot is None:
+                return False
+            _, _, session, role_raw, instance_id, epoch, _, _, _, endpoint_id = self._read_slot(slot)
+            actual = SessionPin(
+                instance_id=instance_id,
+                epoch=None if epoch == _EPOCH_NONE else epoch,
+                endpoint_id=None if endpoint_id == -1 else endpoint_id,
+            )
+            if _unpack_text(session) != tag or _unpack_text(role_raw) != role or actual != expected:
+                return False
+            self._make_tombstone(slot, role, int(instance_id))
+            return True
+        finally:
+            fcntl.flock(self._fd, fcntl.LOCK_UN)
+
     def record_balanced(
         self,
         session_id: str,
         candidate_instance_ids: Iterable[int],
         role: str,
         epoch: int | None,
-        load_fn,
+        load_fn: Callable[[], Mapping[int, float]],
         placement_seq: int,
         endpoint_id: int | None = None,
     ) -> int | None:
@@ -692,7 +836,7 @@ class SharedSessionAffinityTable:
             # instance; evicting another key subtracts that occupant's own count.
             # Both also decide whether the cache_control retention promise is
             # carried over (same-key rebind only) — see the helper docstring.
-            slot_retention = self._prepare_slot_overwrite_locked(slot, key_lo, key_hi, role, int(chosen))
+            slot_retention, changed_roles = self._prepare_slot_overwrite_locked(slot, key_lo, key_hi, role, int(chosen))
             self._write_slot(
                 slot,
                 key_lo,
@@ -706,12 +850,14 @@ class SharedSessionAffinityTable:
                 slot_retention,
                 -1 if endpoint_id is None else int(endpoint_id),
             )
+            for changed_role in changed_roles:
+                self._bump_revision_locked(changed_role)
             return chosen
         finally:
             fcntl.flock(self._fd, fcntl.LOCK_UN)
 
     def peek_last_used(self, session_id: str, role: str) -> float | None:
-        """Return the slot's ``last_used`` wall stamp without refreshing it.
+        """Return the slot's ``last_used`` monotonic stamp without refreshing it.
 
         Lets the cache-declaration keeper compare recency against its own
         declaration age (multi-worker renewal) without extending the pin's

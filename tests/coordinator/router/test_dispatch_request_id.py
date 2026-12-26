@@ -272,3 +272,95 @@ async def test_engine_hint_strip_keeps_manage_requests(monkeypatch):
     req_info = await __create_request_info(raw, request_manager)
 
     assert req_info.req_data["agent_hint"]["session_id"] == "s-manage"
+
+
+@pytest.mark.asyncio
+async def test_create_request_info_native_headers_do_not_inject_engine_hint(caplog):
+    caplog.set_level(logging.DEBUG, logger=_DISPATCH_LOGGER)
+    payload = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+    raw = _IngressRequest(
+        b'{"messages":[]}',
+        payload,
+        headers={
+            "x-claude-code-session-id": "claude-root",
+            "x-claude-code-agent-id": "claude-child",
+            "x-claude-code-parent-agent-id": "claude-parent",
+        },
+    )
+    request_manager = AsyncMock()
+    request_manager.generate_request_id.return_value = "req-native"
+
+    req_info = await __create_request_info(raw, request_manager)
+
+    assert (req_info.agent_hint_info.session_id, req_info.agent_hint_info.parent_session_id) == (
+        "claude-child",
+        "claude-parent",
+    )
+    assert req_info.agent_hint_info.session_source == "claude_code"
+    assert "agent_hint" not in req_info.req_data
+    assert "agent_hint" not in payload
+    records = [rec for rec in caplog.records if "session_source=claude_code" in rec.getMessage()]
+    assert len(records) == 1
+    assert records[0].levelno == logging.DEBUG
+    assert "req_id=req-native" in records[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_create_request_info_responses_body_identity():
+    payload = {
+        "model": "m",
+        "input": "hello",
+        "conversation_params": {"conversation_id": "responses-conversation"},
+    }
+    raw = _IngressRequest(b'{"input":"hello"}', payload)
+    raw.url.path = "/v1/responses"
+    request_manager = AsyncMock()
+    request_manager.generate_request_id.return_value = "req-responses"
+
+    req_info = await __create_request_info(raw, request_manager)
+
+    assert (req_info.agent_hint_info.session_id, req_info.agent_hint_info.parent_session_id) == (
+        "responses-conversation",
+        "responses-conversation",
+    )
+    assert req_info.agent_hint_info.session_source == "responses_conversation"
+    assert req_info.req_data == payload
+
+
+@pytest.mark.asyncio
+async def test_create_request_info_responses_client_metadata_identity():
+    payload = {"model": "m", "input": "hello", "client_metadata": {"thread_id": "metadata-thread"}}
+    raw = _IngressRequest(b'{"input":"hello"}', payload)
+    raw.url.path = "/v1/responses"
+    request_manager = AsyncMock()
+    request_manager.generate_request_id.return_value = "req-responses-metadata"
+
+    req_info = await __create_request_info(raw, request_manager)
+
+    assert (req_info.agent_hint_info.session_id, req_info.agent_hint_info.parent_session_id) == (
+        "metadata-thread",
+        "metadata-thread",
+    )
+    assert req_info.agent_hint_info.session_source == "responses_client_metadata"
+    assert req_info.req_data == payload
+
+
+@pytest.mark.asyncio
+async def test_create_request_info_ignores_invalid_native_session_id(caplog):
+    caplog.set_level(logging.DEBUG, logger=_DISPATCH_LOGGER)
+    payload = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+    raw = _IngressRequest(
+        b'{"messages":[]}',
+        payload,
+        headers={"thread-id": "s" * 257},
+    )
+    request_manager = AsyncMock()
+    request_manager.generate_request_id.return_value = "req-invalid-native"
+
+    req_info = await __create_request_info(raw, request_manager)
+
+    assert req_info.agent_hint_info.session_id is None
+    assert req_info.agent_hint_info.parent_session_id is None
+    assert req_info.agent_hint_info.session_source is None
+    assert "agent_hint" not in req_info.req_data
+    assert not any("session identity resolved" in record.getMessage() for record in caplog.records)

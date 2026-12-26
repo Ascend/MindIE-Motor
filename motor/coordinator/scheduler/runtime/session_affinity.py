@@ -37,14 +37,21 @@ affinity must never fail a request.
 """
 
 import os
+import time
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import NamedTuple
 
 from motor.common.logger import get_logger
-from motor.coordinator.scheduler.runtime.session_affinity_shared import (
+from motor.coordinator.scheduler.affinity.store import (
     _DEFAULT_MAX_ENTRIES,
+    SessionAffinityStore,
     SessionPin,
+    _pin_reusable,
+)
+from motor.coordinator.scheduler.policy.affinity import (
+    PLACEMENT_BALANCED,
+    PLACEMENT_POLICY,
     select_balanced_instance,
 )
 
@@ -57,29 +64,50 @@ AFFINITY_SHM_KEY_ENV = "MOTOR_SESSION_AFFINITY_SHM_KEY"
 AFFINITY_PLACEMENT_ENV = "MOTOR_SESSION_AFFINITY_PLACEMENT"
 AFFINITY_ROUTE_ENV = "MOTOR_SESSION_AFFINITY_ROUTE"
 
-# Placement modes for decisions that create a NEW pin (fresh/stale/epoch):
-#   policy   — default; fall through to the normal scheduling policy (historical behavior)
-#   balanced — pick the least-sticky-loaded instance so a burst of fresh sessions
-#              spreads instead of clustering on one engine (pin skew is then locked
-#              in by stickiness for the whole session lifetime)
-PLACEMENT_POLICY = "policy"
-PLACEMENT_BALANCED = "balanced"
-_PLACEMENT_MODES = (PLACEMENT_POLICY, PLACEMENT_BALANCED)
-
 
 class SessionAffinityTable:
-    """Bounded LRU mapping of (role, session_id) to a pinned instance."""
+    """In-process SessionAffinityStore backed by a bounded LRU mapping."""
 
     def __init__(self, max_entries: int = _DEFAULT_MAX_ENTRIES) -> None:
         self._max_entries = max(1, int(max_entries))
         self._entries: OrderedDict[tuple[str, str], SessionPin] = OrderedDict()
+        self._last_used: dict[tuple[str, str], float] = {}
+        self._renewed_at: dict[tuple[str, str], float] = {}
+        self._retention_expires: dict[tuple[str, str], float] = {}
+        self._revisions: dict[str, int] = {}
 
     def __len__(self) -> int:
         return len(self._entries)
 
+    def close(self) -> None:
+        """Release resources; the in-process table owns none."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
+
     @staticmethod
     def _key(session_id: str, role: str) -> tuple[str, str]:
         return (str(role), session_id)
+
+    def _forget_key(self, key: tuple[str, str]) -> SessionPin | None:
+        pin = self._entries.pop(key, None)
+        if pin is not None:
+            self._last_used.pop(key, None)
+            self._renewed_at.pop(key, None)
+            self._retention_expires.pop(key, None)
+        return pin
+
+    def _eviction_key(self, now_wall: float) -> tuple[str, str] | None:
+        oldest_key: tuple[str, str] | None = None
+        for key in self._entries:
+            if oldest_key is None:
+                oldest_key = key
+            if self._retention_expires.get(key, 0.0) <= now_wall:
+                return key
+        return oldest_key
 
     def get(self, session_id: str, role: str) -> SessionPin | None:
         """Return the pinned entry, refreshing recency on hit; None when absent."""
@@ -89,7 +117,56 @@ class SessionAffinityTable:
         entry = self._entries.get(key)
         if entry is not None:
             self._entries.move_to_end(key)
+            self._last_used[key] = time.monotonic()
         return entry
+
+    def peek(self, session_id: str, role: str) -> SessionPin | None:
+        """Return a pin without refreshing its LRU recency."""
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        return self._entries.get(self._key(session_id, role))
+
+    def placement_snapshot(self, role: str) -> tuple[dict[int, int], int]:
+        """Return pin counts and a revision for optimistic placement."""
+        return self.count_pins_by_instance(role), self._revisions.get(str(role), 0)
+
+    def record_if_revision(
+        self,
+        session_id: str,
+        instance_id: int,
+        role: str,
+        epoch: int | None = None,
+        endpoint_id: int | None = None,
+        expected_revision: int = 0,
+    ) -> bool:
+        """Record only when no count-affecting mutation happened since the snapshot."""
+        if not isinstance(session_id, str) or not session_id:
+            return False
+        if expected_revision != self._revisions.get(str(role), 0):
+            return False
+        self.record(session_id, instance_id, role, epoch=epoch, endpoint_id=endpoint_id)
+        return True
+
+    def record_if_revision_or_reuse(
+        self,
+        session_id: str,
+        instance_id: int,
+        role: str,
+        epoch: int | None = None,
+        endpoint_id: int | None = None,
+        expected_revision: int = 0,
+        eligible_instance_ids: Iterable[int] | None = None,
+    ) -> tuple[bool, SessionPin | None]:
+        """Reuse a compatible existing pin, otherwise commit under the expected revision."""
+        if not isinstance(session_id, str) or not session_id:
+            return False, None
+        existing = self._entries.get(self._key(session_id, role))
+        if _pin_reusable(existing, epoch, eligible_instance_ids):
+            return False, existing
+        if expected_revision != self._revisions.get(str(role), 0):
+            return False, None
+        self.record(session_id, instance_id, role, epoch=epoch, endpoint_id=endpoint_id)
+        return True, None
 
     def record(
         self,
@@ -103,18 +180,78 @@ class SessionAffinityTable:
         if not isinstance(session_id, str) or not session_id:
             return
         normalized_epoch = int(epoch) if epoch is not None else None
-        self._entries[self._key(session_id, role)] = SessionPin(
+        key = self._key(session_id, role)
+        old = self._entries.get(key)
+        new_pin = SessionPin(
             int(instance_id),
             normalized_epoch,
             None if endpoint_id is None else int(endpoint_id),
         )
-        self._entries.move_to_end(self._key(session_id, role))
-        while len(self._entries) > self._max_entries:
-            self._entries.popitem(last=False)
+        evicted: list[tuple[tuple[str, str], SessionPin]] = []
+        if old is None and len(self._entries) >= self._max_entries:
+            eviction_key = self._eviction_key(time.time())
+            if eviction_key is not None:
+                evicted_pin = self._forget_key(eviction_key)
+                if evicted_pin is not None:
+                    evicted.append((eviction_key, evicted_pin))
+        retention = self._retention_expires.get(key, 0.0) if old is not None else 0.0
+        self._entries[key] = new_pin
+        self._entries.move_to_end(key)
+        self._last_used[key] = time.monotonic()
+        self._renewed_at[key] = time.time()
+        self._retention_expires[key] = retention
+
+        changed_roles: set[str] = set()
+        if old is not None:
+            if old.instance_id != new_pin.instance_id:
+                changed_roles.add(key[0])
+        else:
+            changed_roles.add(key[0])
+            for evicted_key, evicted_pin in evicted:
+                if evicted_key[0] == key[0] and evicted_pin.instance_id == new_pin.instance_id:
+                    changed_roles.discard(key[0])
+                else:
+                    changed_roles.add(evicted_key[0])
+        for changed_role in changed_roles:
+            self._revisions[changed_role] = self._revisions.get(changed_role, 0) + 1
 
     def drop(self, session_id: str, role: str) -> None:
         """Forget the pin for (role, session_id); no-op when absent."""
-        self._entries.pop(self._key(session_id, role), None)
+        if not isinstance(session_id, str) or not session_id:
+            return
+        key = self._key(session_id, role)
+        removed = self._forget_key(key)
+        if removed is not None:
+            self._revisions[key[0]] = self._revisions.get(key[0], 0) + 1
+
+    def drop_if_matches(self, session_id: str, role: str, expected: SessionPin) -> bool:
+        """Drop a pin only when it is still the snapshot the policy observed."""
+        if not isinstance(session_id, str) or not session_id:
+            return False
+        key = self._key(session_id, role)
+        if self._entries.get(key) != expected:
+            return False
+        self._forget_key(key)
+        self._revisions[key[0]] = self._revisions.get(key[0], 0) + 1
+        return True
+
+    def record_if_matches(
+        self,
+        session_id: str,
+        instance_id: int,
+        role: str,
+        expected: SessionPin,
+        epoch: int | None = None,
+        endpoint_id: int | None = None,
+    ) -> bool:
+        """Record a new location only when the pin is still the observed snapshot."""
+        if not isinstance(session_id, str) or not session_id:
+            return False
+        key = self._key(session_id, role)
+        if self._entries.get(key) != expected:
+            return False
+        self.record(session_id, instance_id, role, epoch=epoch, endpoint_id=endpoint_id)
+        return True
 
     def count_pins_by_instance(self, role: str) -> dict[int, int]:
         """Count pinned sessions per instance for one role pool.
@@ -136,16 +273,16 @@ class SessionAffinityTable:
         candidate_instance_ids: Iterable[int],
         role: str,
         epoch: int | None,
-        load_fn,
+        load_fn: Callable[[], Mapping[int, float]],
         placement_seq: int,
         endpoint_id: int | None = None,
     ) -> int | None:
         """Select-and-commit one balanced fresh pin.
 
-        Duck-compatible with :meth:`SharedSessionAffinityTable.record_balanced`:
-        the shared variant performs count-read, selection and commit under one
-        file lock (review 194528732); in-process there is no cross-process
-        race, so this simply selects then records.
+        Implements the same contract as the shared-memory table, whose variant
+        performs count-read, selection and commit under one file lock (review
+        194528732); in-process there is no cross-process race, so this simply
+        selects then records.
 
         A missing/blank session id has nothing to pin (e.g. a request carrying
         only a parent id whose parent pin is absent): return None so the caller
@@ -154,10 +291,13 @@ class SessionAffinityTable:
         """
         if not isinstance(session_id, str) or not session_id:
             return None
+        ids = sorted({int(iid) for iid in candidate_instance_ids})
+        if not ids:
+            return None
         counts = self.count_pins_by_instance(role)
         active_tokens = load_fn()
-        loads = {int(iid): float(active_tokens.get(int(iid), 0.0)) for iid in candidate_instance_ids}
-        chosen = select_balanced_instance(candidate_instance_ids, counts, loads, placement_seq)
+        loads = {int(iid): float(active_tokens.get(int(iid), 0.0)) for iid in ids}
+        chosen = select_balanced_instance(ids, counts, loads, placement_seq)
         if chosen is None:
             return None
         self.record(session_id, chosen, role, epoch=epoch, endpoint_id=endpoint_id)
@@ -173,8 +313,46 @@ class SessionAffinityTable:
             return 0
         dropped_keys = [key for key in self._entries if key[1] == session_id]
         for key in dropped_keys:
-            del self._entries[key]
+            self._forget_key(key)
+        for dropped_role in {key[0] for key in dropped_keys}:
+            self._revisions[dropped_role] = self._revisions.get(dropped_role, 0) + 1
         return len(dropped_keys)
+
+    def peek_last_used(self, session_id: str, role: str) -> float | None:
+        """Return the monotonic last-used stamp without refreshing recency."""
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        key = self._key(session_id, role)
+        if key not in self._entries:
+            return None
+        return self._last_used.get(key)
+
+    def peek_renewal(self, session_id: str, role: str) -> float | None:
+        """Return the wall-clock record timestamp without mutating the pin."""
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        key = self._key(session_id, role)
+        if key not in self._entries:
+            return None
+        return self._renewed_at.get(key)
+
+    def declare_retention(self, session_id: str, role: str, expires_at: float) -> None:
+        """Max-merge a wall-clock retention expiry onto an existing pin."""
+        if not isinstance(session_id, str) or not session_id:
+            return
+        key = self._key(session_id, role)
+        if key not in self._entries:
+            return
+        self._retention_expires[key] = max(self._retention_expires.get(key, 0.0), float(expires_at))
+
+    def peek_retention_expires(self, session_id: str, role: str) -> float:
+        """Return the retention expiry, or ``0.0`` when absent."""
+        if not isinstance(session_id, str) or not session_id:
+            return 0.0
+        key = self._key(session_id, role)
+        if key not in self._entries:
+            return 0.0
+        return float(self._retention_expires.get(key, 0.0))
 
 
 # Outcome of a pin resolution:
@@ -210,7 +388,7 @@ class AffinityDecision(NamedTuple):
 
 
 def resolve_session_pin(
-    table: SessionAffinityTable | None,
+    table: SessionAffinityStore | None,
     session_id: str | None,
     parent_session_id: str | None,
     epoch: int | None,
@@ -280,7 +458,7 @@ def session_affinity_placement_mode() -> str:
     return PLACEMENT_POLICY
 
 
-def create_session_affinity_from_env() -> SessionAffinityTable | None:
+def create_session_affinity_from_env() -> SessionAffinityStore | None:
     """Build the affinity table when MOTOR_SESSION_AFFINITY=1; otherwise None.
 
     MOTOR_SESSION_AFFINITY_MAX optionally bounds the table (default

@@ -20,10 +20,19 @@ import time
 from asyncio.subprocess import Process
 from collections import Counter
 from dataclasses import asdict
+from typing import Any
 
 from motor.common.logger import get_logger
 from motor.config.coordinator import PolicyPluginConfig
-from motor.coordinator.scheduler.policy.api import CandidateId, RankedCandidate, SelectionInput
+from motor.coordinator.scheduler.policy.api import (
+    SUPPORTED_POLICY_API_VERSIONS,
+    CandidateId,
+    MigrationDecision,
+    PlacementDecision,
+    RankedCandidate,
+    SchedulingDecision,
+    SelectionInput,
+)
 from motor.coordinator.scheduler.policy.plugin_worker import MAX_MESSAGE_BYTES, reject_json_constant
 
 logger = get_logger(__name__)
@@ -34,6 +43,7 @@ _FALLBACK_REASONS = (
     "cooldown",
     "declined",
     "invalid_input",
+    "invalid_output",
     "timeout",
     "plugin_error",
     "no_eligible_candidates",
@@ -57,6 +67,7 @@ class PolicyRunner:
         self._lock = asyncio.Lock()
         self._restart_task: asyncio.Task | None = None
         self._rank_task: asyncio.Task | None = None
+        self.api_version: int | None = None
         self._retry_after = 0.0
         self._closed = False
         self._counts: Counter = Counter()
@@ -85,8 +96,21 @@ class PolicyRunner:
                 )
                 if response.get("ready") is not True:
                     raise ValueError(response.get("error", "Missing plugin ready response"))
+                api_version = response.get("api_version")
+                if (
+                    isinstance(api_version, bool)
+                    or not isinstance(api_version, int)
+                    or api_version not in SUPPORTED_POLICY_API_VERSIONS
+                ):
+                    raise ValueError("Missing or unsupported scheduling policy API version")
+                self.api_version = api_version
                 self._counts["loads"] += 1
-                logger.info("Scheduling plugin loaded name=%s role=%s api_version=2", self.config.name, self.role)
+                logger.info(
+                    "Scheduling plugin loaded name=%s role=%s api_version=%d",
+                    self.config.name,
+                    self.role,
+                    api_version,
+                )
             except asyncio.CancelledError:
                 await self._stop()
                 raise
@@ -95,8 +119,28 @@ class PolicyRunner:
                     self._counts["load_errors"] += 1
                     await self._fail(exc)
 
+    async def decide(self, selection: SelectionInput) -> SchedulingDecision | None:
+        """Return optional policy overrides, never wait behind another call."""
+        result = await self._call(selection, v3=self.api_version == 3)
+        if self.api_version == 3:
+            return result
+        if result is None:
+            return None
+        return SchedulingDecision(ranked=result)
+
     async def rank(self, selection: SelectionInput) -> tuple[RankedCandidate, ...] | None:
-        """Return None to request the existing built-in policy, never wait behind another call."""
+        """Compatibility wrapper for v2 callers and existing regression tests."""
+        if self.api_version != 3:
+            return await self._call(selection, v3=False)
+        decision = await self._call(selection, v3=True)
+        return None if decision is None else decision.ranked
+
+    async def _call(
+        self,
+        selection: SelectionInput,
+        *,
+        v3: bool,
+    ) -> SchedulingDecision | tuple[RankedCandidate, ...] | None:
         if self._closed:
             self.record_fallback("unavailable")
             return None
@@ -113,16 +157,26 @@ class PolicyRunner:
         await self._lock.acquire()
         # Keep the single-flight slot until the reply is consumed or the timeout
         # expires. Caller cancellation does not cancel the protocol exchange.
-        self._rank_task = asyncio.create_task(self._rank_once(selection))
+        self._rank_task = asyncio.create_task(self._decide_once(selection, v3=v3))
         return await asyncio.shield(self._rank_task)
 
-    async def _rank_once(self, selection: SelectionInput) -> tuple[RankedCandidate, ...] | None:
+    async def _decide_once(
+        self,
+        selection: SelectionInput,
+        *,
+        v3: bool,
+    ) -> SchedulingDecision | tuple[RankedCandidate, ...] | None:
         started = time.monotonic()
         self._counts["calls"] += 1
         try:
             payload = asdict(selection)
             payload["excluded"] = [asdict(item) for item in selection.excluded]
             response = await asyncio.wait_for(self._exchange(payload), timeout=self.config.timeout_ms / 1000)
+            if v3:
+                decision = self._validate_decision(response, selection)
+                if decision is None:
+                    self.record_fallback("declined")
+                return decision
             if response == {"ranked": None}:
                 self.record_fallback("declined")
                 return None
@@ -216,9 +270,12 @@ class PolicyRunner:
 
     @staticmethod
     def _validate(response: dict, selection: SelectionInput) -> tuple[RankedCandidate, ...]:
-        raw = response.get("ranked")
+        return PolicyRunner._validate_ranking(response.get("ranked"), selection)
+
+    @staticmethod
+    def _validate_ranking(raw: Any, selection: SelectionInput) -> tuple[RankedCandidate, ...]:
         if not isinstance(raw, list) or not raw or len(raw) > len(selection.candidates):
-            raise ValueError(response.get("error", "Empty or invalid policy ranking"))
+            raise ValueError("Empty or invalid policy ranking")
         allowed = {item.id for item in selection.candidates} - selection.excluded
         seen = set()
         ranked = []
@@ -240,6 +297,63 @@ class PolicyRunner:
             seen.add(candidate)
             ranked.append(RankedCandidate(candidate, score))
         return tuple(ranked)
+
+    @classmethod
+    def _validate_decision(cls, response: dict, selection: SelectionInput) -> SchedulingDecision | None:
+        if set(response) != {"decision"}:
+            raise ValueError(response.get("error", "Missing or invalid scheduling decision"))
+        raw = response["decision"]
+        if raw is None:
+            return None
+        if not isinstance(raw, dict) or set(raw) - {"placement", "migration", "ranked"}:
+            raise ValueError("Scheduling decision must contain placement, migration and ranked fields")
+        placement = cls._validate_placement(raw.get("placement"))
+        migration = cls._validate_migration(raw.get("migration"))
+        ranked = None
+        if raw.get("ranked") is not None:
+            ranked = cls._validate_ranking(raw["ranked"], selection)
+        decision = SchedulingDecision(
+            placement=placement,
+            migration=migration,
+            ranked=ranked,
+        )
+        if decision.placement is None and decision.migration is None and decision.ranked is None:
+            return None
+        return decision
+
+    @staticmethod
+    def _validate_placement(raw: Any) -> PlacementDecision | None:
+        if raw is None:
+            return None
+        allowed = {"instance_id", "endpoint_id"}
+        if not isinstance(raw, dict) or set(raw) != allowed:
+            raise ValueError("Invalid placement decision fields")
+        if isinstance(raw["instance_id"], bool) or not isinstance(raw["instance_id"], int):
+            raise ValueError("Placement instance_id must be an integer")
+        if raw["endpoint_id"] is not None and (
+            isinstance(raw["endpoint_id"], bool) or not isinstance(raw["endpoint_id"], int)
+        ):
+            raise ValueError("Placement endpoint_id must be an integer or null")
+        if raw["endpoint_id"] is not None and raw["endpoint_id"] < 0:
+            raise ValueError("Placement endpoint_id must be non-negative")
+        return PlacementDecision(**raw)
+
+    @staticmethod
+    def _validate_migration(raw: Any) -> MigrationDecision | None:
+        if raw is None:
+            return None
+        allowed = {"instance_id", "migration_cost", "migration_benefit"}
+        if not isinstance(raw, dict) or set(raw) != allowed:
+            raise ValueError("Invalid migration decision fields")
+        if isinstance(raw["instance_id"], bool) or not isinstance(raw["instance_id"], int):
+            raise ValueError("Migration instance_id must be an integer")
+        for key in ("migration_cost", "migration_benefit"):
+            value = raw[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError("Migration %s must be finite" % key)
+            if value < 0.0:
+                raise ValueError("Migration %s must be non-negative" % key)
+        return MigrationDecision(**raw)
 
     async def _fail(self, exc: Exception) -> None:
         logger.warning(

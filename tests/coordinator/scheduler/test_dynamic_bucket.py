@@ -683,6 +683,64 @@ async def test_selection_uses_token_ids_instead_of_request_body_length():
     assert get_request_token_length(request) == _SHORT_LENGTH
 
 
+@pytest.mark.asyncio
+async def test_dynamic_bucket_selection_injects_local_tokenizer_when_render_disabled():
+    role = PDRole.ROLE_P
+    request = _request(length=8, token_ids=None, req_data={"prompt": "hello"})
+    tokenizer = Mock()
+    tokenizer.encode.return_value = [1] * _SHORT_LENGTH
+
+    with (
+        _open_bucket_client(
+            [_bucket_instance(1, 1, role=role), _bucket_instance(2, 2, role=role)],
+            render_enabled=False,
+        ) as client,
+        patch(
+            "motor.coordinator.scheduler.policy.kv_cache_affinity.TokenizerManager",
+            return_value=tokenizer,
+        ) as tokenizer_cls,
+    ):
+        candidates, policy = await client._select_endpoint_candidates_with_policy(request, role)
+
+    assert policy == CANDIDATE_POLICY_DYNAMIC_BUCKET
+    assert [instance.id for instance, _, _ in candidates] == [1]
+    assert request.token_ids == [1] * _SHORT_LENGTH
+    tokenizer_cls.assert_called_once_with()
+    tokenizer.encode.assert_called_once_with("hello")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("token_ids", "expected_policy"),
+    [
+        (None, CANDIDATE_POLICY_LOAD_BALANCE),
+        ([1] * _SHORT_LENGTH, CANDIDATE_POLICY_DYNAMIC_BUCKET),
+    ],
+)
+async def test_dynamic_bucket_selection_render_enabled_never_loads_local_tokenizer(
+    token_ids,
+    expected_policy,
+):
+    role = PDRole.ROLE_P
+    request = _request(length=8, token_ids=token_ids, req_data={"prompt": "hello"})
+
+    with (
+        _open_bucket_client(
+            [_bucket_instance(1, 1, role=role), _bucket_instance(2, 2, role=role)],
+            render_enabled=True,
+        ) as client,
+        patch("motor.coordinator.scheduler.policy.kv_cache_affinity.TokenizerManager") as tokenizer_cls,
+    ):
+        candidates, policy = await client._select_endpoint_candidates_with_policy(request, role)
+
+    assert policy == expected_policy
+    assert len(candidates) == 1
+    if expected_policy == CANDIDATE_POLICY_DYNAMIC_BUCKET:
+        assert candidates[0][0].id == 1
+    assert request.token_ids == token_ids
+    tokenizer_cls.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("role", "content", "token_ids", "expected_tokens"),
     [
@@ -711,6 +769,7 @@ async def test_dynamic_bucket_allocation_preserves_role_specific_workload(role, 
     with (
         _open_bucket_client([instance]) as client,
         patch.object(client, "_refresh_cache_from_workload_reader", new_callable=AsyncMock),
+        patch("motor.coordinator.scheduler.policy.kv_cache_affinity.TokenizerManager") as tokenizer_cls,
         patch(
             "motor.coordinator.scheduler.runtime.scheduler_client.select_authoritative_allocate_candidate",
             return_value=(instance, endpoint, 0.0),
@@ -726,6 +785,100 @@ async def test_dynamic_bucket_allocation_preserves_role_specific_workload(role, 
     assert result is not None
     assert result[2].active_tokens == expected_tokens
     assert reader.native.cas_add.call_args.args[4] == expected_tokens
+    tokenizer_cls.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_dynamic_bucket_prepares_local_token_ids_when_render_disabled():
+    instances = [_bucket_instance(1, 1), _bucket_instance(2, 2)]
+    endpoint = instances[0].get_all_endpoints()[0]
+    request = _request(length=8, token_ids=None, req_data={"prompt": "hello"})
+    tokenizer = Mock()
+    tokenizer.encode.return_value = [1] * _SHORT_LENGTH
+    reader = Mock()
+    reader.entry_meta.return_value = {"generation": 1, "flags": 0}
+    reader.native.cas_add.return_value = (STATUS_OK, 100.0 + _SHORT_LENGTH)
+
+    with (
+        _open_bucket_client(instances, render_enabled=False) as client,
+        patch.object(client, "_refresh_cache_from_workload_reader", new_callable=AsyncMock),
+        patch(
+            "motor.coordinator.scheduler.policy.kv_cache_affinity.TokenizerManager",
+            return_value=tokenizer,
+        ) as tokenizer_cls,
+        patch(
+            "motor.coordinator.scheduler.runtime.scheduler_client.select_authoritative_allocate_candidate",
+            return_value=(instances[0], endpoint, 0.0),
+        ),
+        patch(
+            "motor.coordinator.scheduler.runtime.scheduler_client.select_valid_candidate",
+            return_value=(instances[0], endpoint, 0.0),
+        ),
+    ):
+        client._workload_reader = reader
+        result = await client.select_and_allocate(PDRole.ROLE_P, request)
+
+    tokenizer_cls.assert_called_once_with()
+    tokenizer.encode.assert_called_once_with("hello")
+    assert request.token_ids == [1] * _SHORT_LENGTH
+    assert result is not None
+    assert result[2].active_tokens == _SHORT_LENGTH
+    assert reader.native.cas_add.call_args.args[4] == _SHORT_LENGTH
+
+
+@pytest.mark.asyncio
+async def test_dynamic_bucket_explicit_target_prepares_local_token_ids_when_render_disabled():
+    instances = [_bucket_instance(1, 1), _bucket_instance(2, 2)]
+    endpoint = instances[0].get_all_endpoints()[0]
+    request = _request(length=8, token_ids=None, req_data={"prompt": "hello"})
+    tokenizer = Mock()
+    tokenizer.encode.return_value = [1] * _SHORT_LENGTH
+    reader = Mock()
+    reader.entry_meta.return_value = {"generation": 1, "flags": 0}
+    reader.native.cas_add.return_value = (STATUS_OK, 100.0 + _SHORT_LENGTH)
+
+    with (
+        _open_bucket_client(instances, render_enabled=False) as client,
+        patch.object(client, "_refresh_cache_from_workload_reader", new_callable=AsyncMock),
+        patch(
+            "motor.coordinator.scheduler.policy.kv_cache_affinity.TokenizerManager",
+            return_value=tokenizer,
+        ) as tokenizer_cls,
+        patch(
+            "motor.coordinator.scheduler.runtime.scheduler_client.select_valid_candidate",
+            return_value=(instances[0], endpoint, 0.0),
+        ),
+    ):
+        client.get_available_instances = AsyncMock(return_value={instance.id: instance for instance in instances})
+        client._workload_reader = reader
+        result = await client.select_and_allocate(
+            PDRole.ROLE_P,
+            request,
+            target_instance_id=instances[0].id,
+        )
+
+    tokenizer_cls.assert_called_once_with()
+    tokenizer.encode.assert_called_once_with("hello")
+    assert request.token_ids == [1] * _SHORT_LENGTH
+    assert result is not None
+    assert result[2].active_tokens == _SHORT_LENGTH
+    assert reader.native.cas_add.call_args.args[4] == _SHORT_LENGTH
+
+
+def test_dynamic_bucket_demand_uses_injected_tokenizer_factory():
+    request = _request(length=8, token_ids=None, req_data={"prompt": "hello"})
+    tokenizer = Mock()
+    tokenizer.encode.return_value = [1] * _SHORT_LENGTH
+
+    workload = get_builtin_endpoint_policy(CANDIDATE_POLICY_DYNAMIC_BUCKET).calculate_demand(
+        PDRole.ROLE_P,
+        request,
+        tokenizer_factory=lambda: tokenizer,
+    )
+
+    assert workload.active_tokens == _SHORT_LENGTH
+    assert request.token_ids == [1] * _SHORT_LENGTH
+    tokenizer.encode.assert_called_once_with("hello")
 
 
 @pytest.mark.asyncio

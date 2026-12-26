@@ -548,6 +548,96 @@ class PolicyPluginConfig:
             raise ValueError("policy_plugin.cooldown_seconds must be finite and >= 1")
 
 
+SESSION_AFFINITY_REBALANCE_ROLES = ("prefill", "decode", "union", "encode")
+_SESSION_AFFINITY_REBALANCE_FIELDS = frozenset(
+    {
+        "enabled",
+        "roles",
+        "budget",
+        "budget_window_s",
+        "cooldown_s",
+        "load_weight",
+        "min_cost",
+        "skew_ratio",
+        "state_dir",
+    }
+)
+
+
+@dataclass
+class SessionAffinityRebalanceConfig:
+    """Motor-owned admission policy for built-in session-affinity rebalancing."""
+
+    enabled: bool = False
+    roles: list[str] = field(default_factory=lambda: ["prefill", "union"])
+    budget: float = 0.0
+    budget_window_s: float = 10.0
+    cooldown_s: float = 30.0
+    load_weight: float = 1.0
+    min_cost: float = 0.0
+    skew_ratio: float = 0.3
+    state_dir: str = "/dev/shm"  # nosec B108 -- POSIX shared memory namespace
+
+    def validate(self) -> None:
+        """Validate all rebalance settings before workers start."""
+        prefix = "session_affinity_rebalance"
+        if not isinstance(self.enabled, bool):
+            raise ValueError(f"{prefix}.enabled must be a boolean")
+        if not isinstance(self.roles, list) or not self.roles:
+            raise ValueError(f"{prefix}.roles must be a non-empty list of roles")
+        if any(not isinstance(role, str) or role not in SESSION_AFFINITY_REBALANCE_ROLES for role in self.roles):
+            allowed = ", ".join(SESSION_AFFINITY_REBALANCE_ROLES)
+            raise ValueError(f"{prefix}.roles must contain only: {allowed}")
+        if len(set(self.roles)) != len(self.roles):
+            raise ValueError(f"{prefix}.roles must not contain duplicates")
+
+        def require_number(name: str, *, positive: bool = False) -> None:
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"{prefix}.{name} must be a finite number")
+            if positive and value <= 0:
+                raise ValueError(f"{prefix}.{name} must be greater than 0")
+            if not positive and value < 0:
+                raise ValueError(f"{prefix}.{name} cannot be negative")
+
+        require_number("budget")
+        require_number("budget_window_s", positive=True)
+        require_number("cooldown_s")
+        require_number("load_weight")
+        require_number("min_cost")
+        require_number("skew_ratio")
+        if self.enabled and self.budget <= 0:
+            raise ValueError(f"{prefix}.budget must be greater than 0 when enabled")
+        if (
+            not isinstance(self.state_dir, str)
+            or not self.state_dir
+            or self.state_dir != self.state_dir.strip()
+            or "\x00" in self.state_dir
+            or not os.path.isabs(self.state_dir)
+        ):
+            raise ValueError(f"{prefix}.state_dir must be a non-empty absolute path")
+
+
+def normalize_session_affinity_rebalance_config(value: Any) -> SessionAffinityRebalanceConfig:
+    """Normalize and validate the nested rebalance configuration."""
+    if value is None:
+        config = SessionAffinityRebalanceConfig()
+    elif isinstance(value, SessionAffinityRebalanceConfig):
+        config = value
+    elif isinstance(value, dict):
+        unknown = set(value) - _SESSION_AFFINITY_REBALANCE_FIELDS
+        if unknown:
+            raise ValueError("session_affinity_rebalance has unknown key(s): %s" % ", ".join(sorted(unknown)))
+        try:
+            config = SessionAffinityRebalanceConfig(**value)
+        except TypeError as exc:
+            raise ValueError("session_affinity_rebalance: %s" % exc) from exc
+    else:
+        raise ValueError("session_affinity_rebalance must be an object")
+    config.validate()
+    return config
+
+
 def normalize_policy_plugins(value: Any) -> list[PolicyPluginConfig]:
     """Validate and normalize role-scoped plugin entries with indexed errors."""
     if isinstance(value, dict):
@@ -595,6 +685,7 @@ class SchedulerConfig:
     prefill_scheduler_type: SchedulerType = field(default=SchedulerType.LOAD_BALANCE)
     decode_scheduler_type: SchedulerType = field(default=SchedulerType.LOAD_BALANCE)
     policy_plugin: list[PolicyPluginConfig] = field(default_factory=list)
+    session_affinity_rebalance: SessionAffinityRebalanceConfig = field(default_factory=SessionAffinityRebalanceConfig)
     enable_pd_separation_fallback_to_hybrid: bool = True
     # Weight of the instance average workload in endpoint-first load balancing.
     # 0 means pure global endpoint minimum; small values preserve instance pressure awareness.
@@ -636,6 +727,7 @@ class SchedulerConfig:
 
     def __post_init__(self) -> None:
         self.policy_plugin = normalize_policy_plugins(self.policy_plugin)
+        self.session_affinity_rebalance = normalize_session_affinity_rebalance_config(self.session_affinity_rebalance)
 
     def type_for_role(self, role: object | None = None) -> SchedulerType:
         """Return the scheduling policy for a PD role.
@@ -1321,9 +1413,15 @@ class CoordinatorConfig:
                     if enum_value is not None:
                         setattr(obj, key, enum_value)
 
+            def set_session_affinity_rebalance(obj, key, value):
+                if value is None:
+                    raise ValueError("session_affinity_rebalance must be an object")
+                setattr(obj, key, normalize_session_affinity_rebalance_config(value))
+
             scheduler_handlers = {
                 "prefill_scheduler_type": lambda obj, key, value: set_enum_field(obj, key, value, SchedulerType),
                 "decode_scheduler_type": lambda obj, key, value: set_enum_field(obj, key, value, SchedulerType),
+                "session_affinity_rebalance": set_session_affinity_rebalance,
             }
 
             exception_config_data = cfg.get("exception_config", {})
@@ -1553,6 +1651,12 @@ class CoordinatorConfig:
         allowed_scheduler_types = ", ".join(item.value for item in SchedulerType)
         try:
             self.scheduler_config.policy_plugin = normalize_policy_plugins(self.scheduler_config.policy_plugin)
+        except (TypeError, ValueError) as exc:
+            self._errors.append(str(exc))
+        try:
+            self.scheduler_config.session_affinity_rebalance = normalize_session_affinity_rebalance_config(
+                self.scheduler_config.session_affinity_rebalance
+            )
         except (TypeError, ValueError) as exc:
             self._errors.append(str(exc))
         if not isinstance(self.scheduler_config.prefill_scheduler_type, SchedulerType):

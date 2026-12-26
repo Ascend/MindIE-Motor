@@ -22,7 +22,10 @@ from copy import deepcopy
 from motor.common.resources.instance import PDRole
 from motor.config.coordinator import (
     CoordinatorConfig,
+    CONTEXT_BUDGET_OFF,
     CONTEXT_BUDGET_ON,
+    PolicyPluginConfig,
+    SchedulerConfig,
     SchedulerType,
 )
 from motor.coordinator.scheduler.policy.kv_cache_affinity import (
@@ -2193,6 +2196,79 @@ class TestTokenizerManagerFunction(unittest.TestCase):
 
         # verification result
         self.assertEqual(result, [])
+
+    def test_external_affinity_loads_tokenizer_from_engine_model_path(self):
+        """External affinity owns token accounting without depending on the scheduler type."""
+        mock_config = Mock()
+        mock_config.scheduler_config = SchedulerConfig(
+            prefill_scheduler_type=SchedulerType.ROUND_ROBIN,
+            policy_plugin=[PolicyPluginConfig(role=["prefill"], name="mindagent.motor_affinity")],
+        )
+        mock_config.engine_model_paths = ["/path/from/engine"]
+        mock_config.tracer_config.endpoint = ""
+        mock_config.render_config.enable = False
+        mock_config.context_budget_mode = CONTEXT_BUDGET_OFF
+        mock_tokenizer = Mock()
+        transformers_mod = Mock()
+        transformers_mod.AutoTokenizer.from_pretrained.return_value = mock_tokenizer
+
+        with (
+            patch.dict("sys.modules", {"transformers": transformers_mod}),
+            patch.object(TokenizerManager, "_deepseek_tokenizer_mode", return_value=None),
+        ):
+            manager = TokenizerManager(mock_config)
+
+        self.assertEqual(manager.model_path, "/path/from/engine")
+        self.assertIs(manager.tokenizer, mock_tokenizer)
+        transformers_mod.AutoTokenizer.from_pretrained.assert_called_once_with(
+            "/path/from/engine",
+            trust_remote_code=True,
+        )
+
+    def test_external_affinity_render_enabled_does_not_preload_tokenizer(self):
+        mock_config = Mock()
+        mock_config.scheduler_config = SchedulerConfig(
+            prefill_scheduler_type=SchedulerType.ROUND_ROBIN,
+            policy_plugin=[PolicyPluginConfig(role=["prefill"], name="mindagent.motor_affinity")],
+        )
+        mock_config.engine_model_paths = ["/path/from/engine"]
+        mock_config.tracer_config.endpoint = ""
+        mock_config.render_config.enable = True
+        mock_config.context_budget_mode = CONTEXT_BUDGET_OFF
+
+        with patch.object(TokenizerManager, "get_tokenizer") as load_tokenizer:
+            manager = TokenizerManager(mock_config)
+
+        load_tokenizer.assert_not_called()
+        self.assertEqual(manager.model_path, "/path/from/engine")
+        self.assertIsNone(manager.tokenizer)
+
+    def test_builtin_rebalance_loads_tokenizer_without_policy_plugin(self):
+        mock_config = Mock()
+        mock_config.scheduler_config = SchedulerConfig(
+            prefill_scheduler_type=SchedulerType.ROUND_ROBIN,
+            session_affinity_rebalance={
+                "enabled": True,
+                "budget": 1000,
+                "state_dir": "/dev/shm",
+            },
+        )
+        mock_config.engine_model_paths = ["/path/from/engine"]
+        mock_config.tracer_config.endpoint = ""
+        mock_config.render_config.enable = False
+        mock_config.context_budget_mode = CONTEXT_BUDGET_OFF
+        mock_tokenizer = Mock()
+        transformers_mod = Mock()
+        transformers_mod.AutoTokenizer.from_pretrained.return_value = mock_tokenizer
+
+        with (
+            patch.dict("sys.modules", {"transformers": transformers_mod}),
+            patch.object(TokenizerManager, "_deepseek_tokenizer_mode", return_value=None),
+        ):
+            manager = TokenizerManager(mock_config)
+
+        self.assertEqual(manager.model_path, "/path/from/engine")
+        self.assertIs(manager.tokenizer, mock_tokenizer)
 
     def _mock_tokenizer_config(self, engine_type: str):
         mock_config = Mock()

@@ -225,6 +225,32 @@ class TestSchedulerConnectionManager(unittest.TestCase):
             self.assertEqual(client_config.dynamic_bucket_load_scales, [4.0, 3.0, 2.0, 1.0])
             self.assertFalse(client_config.dynamic_bucket_legacy_layout)
 
+    def test_from_config_forwards_policy_plugin_to_workers_only(self):
+        from motor.config.coordinator import CoordinatorConfig, PolicyPluginConfig
+
+        with patch(
+            "motor.coordinator.scheduler.runtime.scheduler_connection_manager.SchedulerClient",
+        ) as mock_cls:
+            mock_cls.return_value = Mock()
+            config = CoordinatorConfig()
+            config.scheduler_config.policy_plugin = [
+                PolicyPluginConfig(
+                    role=["prefill"],
+                    name="mindagent.motor_affinity",
+                    options={"load_weight": 2.0},
+                )
+            ]
+            config.worker_index = 0
+            SchedulerConnectionManager.from_config(config)
+            client_config = mock_cls.call_args[0][0]
+            self.assertEqual(client_config.policy_plugin[0].name, "mindagent.motor_affinity")
+            self.assertEqual(client_config.policy_plugin[0].options, {"load_weight": 2.0})
+
+            mock_cls.reset_mock()
+            config.worker_index = None
+            SchedulerConnectionManager.from_config(config)
+            self.assertIsNone(mock_cls.call_args[0][0].policy_plugin)
+
     def test_from_config_forwards_legacy_bucket_semantics(self):
         from motor.config.coordinator import CoordinatorConfig
 
@@ -235,6 +261,36 @@ class TestSchedulerConnectionManager(unittest.TestCase):
         ) as mock_cls:
             SchedulerConnectionManager.from_config(config)
             self.assertTrue(mock_cls.call_args[0][0].dynamic_bucket_legacy_layout)
+
+    def test_from_config_forwards_render_enabled(self):
+        from motor.config.coordinator import CoordinatorConfig
+
+        config = CoordinatorConfig()
+        with patch(
+            "motor.coordinator.scheduler.runtime.scheduler_connection_manager.SchedulerClient",
+        ) as mock_cls:
+            config.render_config.enable = True
+            SchedulerConnectionManager.from_config(config)
+            self.assertTrue(mock_cls.call_args[0][0].render_enabled)
+
+            mock_cls.reset_mock()
+            config.render_config.enable = False
+            SchedulerConnectionManager.from_config(config)
+            self.assertFalse(mock_cls.call_args[0][0].render_enabled)
+
+    def test_from_config_forwards_session_affinity_rebalance(self):
+        from motor.config.coordinator import CoordinatorConfig
+
+        config = CoordinatorConfig()
+        config.scheduler_config.session_affinity_rebalance.enabled = True
+        config.scheduler_config.session_affinity_rebalance.budget = 1000.0
+        with patch(
+            "motor.coordinator.scheduler.runtime.scheduler_connection_manager.SchedulerClient",
+        ) as mock_cls:
+            SchedulerConnectionManager.from_config(config)
+
+        forwarded = mock_cls.call_args[0][0].session_affinity_rebalance
+        self.assertIs(forwarded, config.scheduler_config.session_affinity_rebalance)
 
     def test_all_workers_emit_1200_allocations_including_final_window(self):
         """Counts must survive repeated windows and graceful disconnect on every worker."""

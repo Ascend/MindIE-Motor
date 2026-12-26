@@ -9,8 +9,11 @@
 # See the Mulan PSL v2 for more details.
 """Unit tests for the session affinity table and pin resolution."""
 
+import time
+
 import pytest
 
+from motor.coordinator.scheduler.affinity.store import SessionAffinityStore, SessionPin
 from motor.coordinator.scheduler.runtime.session_affinity import (
     AFFINITY_ENV_FLAG,
     AFFINITY_MAX_ENV,
@@ -33,6 +36,20 @@ from motor.coordinator.scheduler.runtime.session_affinity_shared import SharedSe
 ROLE_U = "union"
 ROLE_P = "prefill"
 ROLE_D = "decode"
+
+
+def test_in_process_table_satisfies_session_affinity_store_protocol():
+    table = SessionAffinityTable()
+
+    assert isinstance(table, SessionAffinityStore)
+
+
+def test_legacy_store_symbols_remain_importable():
+    from motor.coordinator.scheduler.runtime.session_affinity import SessionPin as runtime_pin
+    from motor.coordinator.scheduler.runtime.session_affinity_shared import SessionPin as shared_pin
+
+    assert runtime_pin is SessionPin
+    assert shared_pin is SessionPin
 
 
 def test_get_returns_none_for_unknown_or_invalid_session():
@@ -121,6 +138,67 @@ def test_drop_removes_entry_and_tolerates_missing():
     assert len(table) == 0
 
 
+def test_record_if_revision_rejects_invalid_session_and_stale_revision():
+    table = SessionAffinityTable()
+    table.record("s-a", 1, ROLE_U)
+    _, revision = table.placement_snapshot(ROLE_U)
+
+    assert table.record_if_revision("", 2, ROLE_U, expected_revision=revision) is False
+    assert table.record_if_revision(None, 2, ROLE_U, expected_revision=revision) is False
+    assert table.record_if_revision(123, 2, ROLE_U, expected_revision=revision) is False
+    assert table.record_if_revision("s-b", 2, ROLE_U, expected_revision=revision - 1) is False
+    assert table.record_if_revision("s-b", 2, ROLE_U, expected_revision=revision) is True
+    assert table.record_if_revision("s-c", 3, ROLE_U, expected_revision=revision) is False
+    assert table.get("s-b", ROLE_U).instance_id == 2
+    assert table.get("s-c", ROLE_U) is None
+
+
+def test_revision_only_advances_on_count_changes_and_is_role_scoped():
+    table = SessionAffinityTable()
+    table.record("s-1", 1, ROLE_P)
+    table.record("s-1", 2, ROLE_D)
+    _, prefill_revision = table.placement_snapshot(ROLE_P)
+    _, decode_revision = table.placement_snapshot(ROLE_D)
+
+    table.record("s-1", 1, ROLE_P, endpoint_id=9)
+    assert table.placement_snapshot(ROLE_P)[1] == prefill_revision
+    assert table.placement_snapshot(ROLE_D)[1] == decode_revision
+
+    table.record("s-2", 3, ROLE_D)
+    assert table.placement_snapshot(ROLE_P)[1] == prefill_revision
+    assert table.placement_snapshot(ROLE_D)[1] == decode_revision + 1
+
+    table.record("s-1", 4, ROLE_P)
+    assert table.placement_snapshot(ROLE_P)[1] == prefill_revision + 1
+    assert table.placement_snapshot(ROLE_D)[1] == decode_revision + 1
+
+    table.drop("s-1", ROLE_P)
+    assert table.placement_snapshot(ROLE_P)[1] == prefill_revision + 2
+    assert table.placement_snapshot(ROLE_D)[1] == decode_revision + 1
+
+
+def test_repeated_hit_re_record_does_not_invalidate_candidate_revision():
+    table = SessionAffinityTable()
+    table.record("s-hot", 1, ROLE_U)
+    _, revision = table.placement_snapshot(ROLE_U)
+
+    for endpoint_id in range(4):
+        table.record("s-hot", 1, ROLE_U, endpoint_id=endpoint_id)
+
+    assert table.placement_snapshot(ROLE_U)[1] == revision
+    assert table.record_if_revision("s-new", 2, ROLE_U, expected_revision=revision) is True
+
+
+def test_drop_if_matches_keeps_a_concurrently_updated_pin():
+    table = SessionAffinityTable()
+    table.record("s-cas", 1, ROLE_U, epoch=2, endpoint_id=7)
+    expected = table.peek("s-cas", ROLE_U)
+    table.record("s-cas", 2, ROLE_U, epoch=2, endpoint_id=7)
+
+    assert table.drop_if_matches("s-cas", ROLE_U, expected) is False
+    assert table.get("s-cas", ROLE_U).instance_id == 2
+
+
 def test_max_entries_floored_to_one():
     table = SessionAffinityTable(max_entries=0)
     table.record("s-a", 1, ROLE_U)
@@ -128,6 +206,98 @@ def test_max_entries_floored_to_one():
 
     assert len(table) == 1
     assert table.get("s-b", ROLE_U) is not None
+
+
+def test_in_process_renewal_stamp_distinct_from_touch():
+    table = SessionAffinityTable()
+    assert table.peek_last_used("s", ROLE_U) is None
+    assert table.peek_renewal("s", ROLE_U) is None
+
+    table.record("s", 1, ROLE_U)
+    last_used = table.peek_last_used("s", ROLE_U)
+    renewed_at = table.peek_renewal("s", ROLE_U)
+    assert last_used is not None
+    assert renewed_at is not None
+
+    time.sleep(0.02)
+    table.get("s", ROLE_U)
+    assert table.peek_renewal("s", ROLE_U) == renewed_at
+    assert table.peek_last_used("s", ROLE_U) > last_used
+
+    table.record("s", 1, ROLE_U)
+    assert table.peek_renewal("s", ROLE_U) > renewed_at
+
+
+def test_in_process_declare_retention_max_merges_and_cleans_up():
+    table = SessionAffinityTable()
+    table.declare_retention("s-missing", ROLE_U, time.time() + 100)
+    assert table.peek_retention_expires("s-missing", ROLE_U) == 0.0
+
+    table.record("s", 1, ROLE_U)
+    assert table.peek_retention_expires("s", ROLE_U) == 0.0
+    expires_at = time.time() + 100
+    table.declare_retention("s", ROLE_U, expires_at)
+    table.declare_retention("s", ROLE_U, expires_at - 10)
+    assert table.peek_retention_expires("s", ROLE_U) == pytest.approx(expires_at)
+
+    table.get("s", ROLE_U)
+    assert table.peek_retention_expires("s", ROLE_U) == pytest.approx(expires_at)
+    table.record("s", 2, ROLE_U)
+    assert table.peek_retention_expires("s", ROLE_U) == pytest.approx(expires_at)
+
+    table.drop("s", ROLE_U)
+    assert table.peek_retention_expires("s", ROLE_U) == 0.0
+
+
+def test_in_process_eviction_skips_retention_protected_pins():
+    table = SessionAffinityTable(max_entries=2)
+    table.record("s-old", 1, ROLE_U)
+    table.record("s-mid", 2, ROLE_U)
+    expires_at = time.time() + 3600
+    table.declare_retention("s-old", ROLE_U, expires_at)
+
+    table.record("s-new", 3, ROLE_U)
+
+    assert table.peek("s-old", ROLE_U) is not None
+    assert table.peek("s-mid", ROLE_U) is None
+    assert table.peek("s-new", ROLE_U) is not None
+    assert table.peek_retention_expires("s-old", ROLE_U) == pytest.approx(expires_at)
+    assert table.peek_retention_expires("s-new", ROLE_U) == 0.0
+    assert table.count_pins_by_instance(ROLE_U) == {1: 1, 3: 1}
+
+
+def test_in_process_eviction_falls_back_when_all_pins_protected():
+    table = SessionAffinityTable(max_entries=1)
+    table.record("s-a", 1, ROLE_U)
+    table.declare_retention("s-a", ROLE_U, time.time() + 3600)
+
+    table.record("s-b", 2, ROLE_U)
+
+    assert table.peek("s-a", ROLE_U) is None
+    assert table.peek("s-b", ROLE_U).instance_id == 2
+    assert table.peek_retention_expires("s-b", ROLE_U) == 0.0
+    assert table.count_pins_by_instance(ROLE_U) == {2: 1}
+
+
+def test_in_process_cas_methods_match_full_pin():
+    table = SessionAffinityTable()
+    table.record("s", 1, ROLE_U, epoch=2, endpoint_id=7)
+    expected = SessionPin(1, 2, 7)
+
+    assert table.record_if_matches("s", 2, ROLE_U, SessionPin(1, 3, 7)) is False
+    assert table.drop_if_matches("s", ROLE_U, SessionPin(2, 2, 7)) is False
+    assert table.record_if_matches("s", 2, ROLE_U, expected, epoch=3, endpoint_id=5) is True
+    current = table.peek("s", ROLE_U)
+    assert current == SessionPin(2, 3, 5)
+    assert table.drop_if_matches("s", ROLE_U, expected) is False
+    assert table.drop_if_matches("s", ROLE_U, current) is True
+    assert table.peek("s", ROLE_U) is None
+
+
+def test_in_process_table_close_is_idempotent():
+    with SessionAffinityTable() as table:
+        table.record("s", 1, ROLE_U)
+    table.close()
 
 
 # ---------------------------------------------------------------------------

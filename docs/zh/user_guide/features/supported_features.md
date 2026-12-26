@@ -58,7 +58,7 @@
       <td>支持</td>
     </tr>
     <tr>
-      <td><a href="./inference_scheduling/scheduler_policy_plugin.md">自定义选点插件快速接入</a></td>
+      <td><a href="./inference_scheduling/scheduler_policy_plugin.md">自定义调度策略插件快速接入</a></td>
       <td>可用</td>
       <td>支持</td>
       <td>支持</td>

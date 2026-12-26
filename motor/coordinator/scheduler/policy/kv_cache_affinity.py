@@ -1171,19 +1171,41 @@ class TokenizerManager(ThreadSafeSingleton):
         dynamic_bucket_enabled = (
             isinstance(scheduler_config, SchedulerConfig) and scheduler_config.uses_dynamic_bucket()
         )
+        external_affinity_enabled = isinstance(scheduler_config, SchedulerConfig) and (
+            bool(scheduler_config.policy_plugin)
+            or bool(getattr(getattr(scheduler_config, "session_affinity_rebalance", None), "enabled", False))
+        )
         eager_load = bool(
             (kv_config and getattr(kv_config, "conductor_service", ""))
             or affinity_enabled
             or dynamic_bucket_enabled
+            or (external_affinity_enabled and not render_enabled)
             or (config.context_budget_mode == CONTEXT_BUDGET_ON and not render_enabled)
         )
         needs_tokenizer = eager_load or render_enabled
         if not needs_tokenizer:
-            logger.info("Token-based scheduling, context budget, and Render are disabled. disable TokenizerManager!")
+            logger.info(
+                "Token-based scheduling, external scheduling, context budget, and Render are disabled. "
+                "disable TokenizerManager!"
+            )
             return
 
         os.environ["TORCH_DEVICE_BACKEND_AUTOLOAD"] = "0"
-        self.model_path = getattr(kv_config, "model_path", "") if kv_config else ""
+        model_path = getattr(kv_config, "model_path", "") if kv_config else ""
+        model_path = model_path.strip() if isinstance(model_path, str) else ""
+        if not model_path:
+            engine_model_paths = getattr(config, "engine_model_paths", None)
+            if isinstance(engine_model_paths, (list, tuple)) and len(engine_model_paths) == 1:
+                model_path_value = next(iter(engine_model_paths))
+                if isinstance(model_path_value, str):
+                    model_path = model_path_value.strip()
+        self.model_path = model_path
+        if external_affinity_enabled and not render_enabled and not self.model_path:
+            logger.warning(
+                "External scheduling or session-affinity rebalance is enabled but no unique tokenizer "
+                "model_path is available; "
+                "request workload accounting will use the heuristic fallback"
+            )
         self.engine_type = str(getattr(kv_config, "engine_type", "vllm") or "vllm").strip().lower()
         self.openai_standard = os.environ.get("OPENAI_STANDARD", "STANDARD")
         if eager_load:

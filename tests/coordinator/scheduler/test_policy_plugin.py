@@ -217,10 +217,10 @@ def test_worker_stops_at_oversized_frame_without_reading_tail(monkeypatch):
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=stream))
     monkeypatch.setattr(sys, "stdout", output)
     monkeypatch.setattr(plugin_worker, "MAX_MESSAGE_BYTES", limit)
-    monkeypatch.setattr(plugin_worker, "load_policy", Mock())
+    monkeypatch.setattr(plugin_worker, "load_policy", Mock(return_value=Mock(api_version=2)))
     plugin_worker.main(output)
     ready, error = map(json.loads, output.getvalue().splitlines())
-    assert ready == {"ready": True}
+    assert ready == {"ready": True, "api_version": 2}
     assert "message limit" in error["error"]
     assert stream.tell() == len(handshake) + limit + 1
 
@@ -587,6 +587,31 @@ async def test_pins_and_role_scope_preserve_core_selection(plugin_distribution):
 
 
 @pytest.mark.asyncio
+async def test_pinned_target_cas_retry_never_reroutes_via_global_load_balance():
+    client, native, request = await scheduler_with_pool()
+    try:
+        # Make the non-target instance the global load-balance minimum. A retry that
+        # incorrectly takes the authoritative path would move the request there.
+        target = client._cache.get_instances(PDRole.ROLE_P)[0]
+        other = client._cache.get_instances(PDRole.ROLE_P)[1]
+        target.get_all_endpoints()[0].workload.active_tokens = 50.0
+        other.get_all_endpoints()[0].workload.active_tokens = 0.0
+        calls = []
+
+        def allocate(*args, **_kwargs):
+            calls.append(args)
+            return (STATUS_CHANGED, 0) if len(calls) == 1 else (STATUS_OK, args[3] + args[4])
+
+        native.cas_add.side_effect = allocate
+        result = await client.select_and_allocate(PDRole.ROLE_P, request, target_instance_id=target.id)
+        assert result is not None
+        assert [args[0] for args in calls] == [target.id, target.id]
+        assert result[0].id == target.id
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_plugin_uses_decision_snapshot_for_cas_expected(plugin_distribution):
     from motor.coordinator.scheduler.policy.api import RankedCandidate
 
@@ -660,6 +685,70 @@ async def test_disabled_plugin_keeps_builtin_allocations(strategy, role, expecte
         await client.disconnect()
 
 
+@pytest.mark.asyncio
+async def test_round_robin_does_not_calculate_workload_demand(monkeypatch):
+    client, native, request = await scheduler_with_pool(scheduler_type="round_robin")
+    demand = Mock(side_effect=AssertionError("round_robin must not calculate demand"))
+    monkeypatch.setattr(
+        "motor.coordinator.scheduler.runtime.scheduler_client.calculate_demand_workload",
+        demand,
+    )
+    try:
+        result = await client.select_and_allocate(PDRole.ROLE_P, request)
+        assert result is not None
+        assert result[2].active_tokens == 0.0
+        assert native.cas_add.call_args.args[4] == 0.0
+        demand.assert_not_called()
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_no_eager_demand_when_builtin_candidate_selection_is_empty(monkeypatch):
+    client, _, request = await scheduler_with_pool(scheduler_type="kv_cache_affinity")
+    client._select_endpoint_candidates_with_policy = AsyncMock(return_value=([], "kv_cache_affinity"))
+    demand = Mock(side_effect=AssertionError("empty candidate path must not calculate demand"))
+    monkeypatch.setattr(
+        "motor.coordinator.scheduler.runtime.scheduler_client.calculate_demand_workload",
+        demand,
+    )
+    try:
+        assert await client.select_and_allocate(PDRole.ROLE_P, request) is None
+        demand.assert_not_called()
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_external_scheduling_plugin_calculates_demand_after_selection(plugin_distribution, monkeypatch):
+    client, native, request = await scheduler_with_pool(plugin_distribution)
+    selected = {"done": False}
+    instances = client._cache.get_instances(PDRole.ROLE_P)
+    chosen = next(instance for instance in instances if instance.id == 2)
+    chosen_endpoint = chosen.get_all_endpoints()[0]
+
+    async def rank_after(*args, **kwargs):
+        selected["done"] = True
+        return chosen, chosen_endpoint, 0.0, 0.0
+
+    def demand_after_selection(role, req_info):
+        assert selected["done"], "demand was calculated before external selection completed"
+        return Workload(active_tokens=10.0)
+
+    client._try_rank_external_policy = AsyncMock(side_effect=rank_after)
+    monkeypatch.setattr(
+        "motor.coordinator.scheduler.runtime.scheduler_client.calculate_demand_workload",
+        demand_after_selection,
+    )
+    try:
+        result = await client.select_and_allocate(PDRole.ROLE_P, request)
+        assert result is not None
+        assert result[2].active_tokens == 10.0
+        assert native.cas_add.call_args.args[:2] == (2, 0)
+    finally:
+        await client.disconnect()
+
+
 def test_only_inference_workers_receive_plugin_config(plugin_distribution):
     from motor.coordinator.scheduler.runtime.scheduler_connection_manager import SchedulerConnectionManager
 
@@ -685,6 +774,24 @@ def test_worker_metaserver_exposes_plugin_metrics(plugin_distribution):
         response = http.get("/metrics")
         assert response.status_code == 200
         assert 'motor_policy_calls_total{policy="customer.test",role="prefill"} 0' in response.text
+
+
+def test_worker_metaserver_exposes_affinity_metrics():
+    from fastapi.testclient import TestClient
+    from types import SimpleNamespace
+    from motor.coordinator.api_server.inference_server import InferenceServer
+
+    client = AsyncSchedulerClient(SchedulerClientConfig())
+    client._affinity_runtime = SimpleNamespace(
+        metrics_text=lambda: "# TYPE motor_affinity_policy_loads_total counter\n"
+        'motor_affinity_policy_loads_total{policy="customer.affinity"} 1\n'
+    )
+    server = InferenceServer.__new__(InferenceServer)
+    server._get_scheduler_client = lambda: client
+    with TestClient(server.create_metaserver_app()) as http:
+        response = http.get("/metrics")
+        assert response.status_code == 200
+        assert 'motor_affinity_policy_loads_total{policy="customer.affinity"} 1' in response.text
 
 
 def test_loader_only_imports_selected_entry_point(monkeypatch):

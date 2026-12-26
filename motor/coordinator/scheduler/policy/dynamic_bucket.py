@@ -12,17 +12,16 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_left
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
 from motor.common.logger import get_logger
 from motor.common.resources.endpoint import Endpoint, Workload
 from motor.common.resources.instance import Instance, PDRole
 from motor.coordinator.domain import InstanceProvider
-from motor.coordinator.models.constants import OpenAIField
+from motor.coordinator.domain.request_workload import RequestTokenizer, get_request_token_length
 from motor.coordinator.models.request import RequestInfo
 from motor.coordinator.scheduler.policy.base import BaseSchedulingPolicy
-from motor.coordinator.scheduler.policy.kv_cache_affinity import TokenizerManager
 from motor.coordinator.scheduler.policy.load_balance import LoadBalancePolicy
 
 
@@ -440,52 +439,11 @@ class DynamicBucketPolicy(BaseSchedulingPolicy):
         return LoadBalancePolicy.select_endpoint_from_instance(instance)
 
 
-def make_dynamic_bucket_allocation_workload(req_info: RequestInfo | None) -> Workload:
+def make_dynamic_bucket_allocation_workload(
+    req_info: RequestInfo | None,
+    *,
+    tokenizer_factory: Callable[[], RequestTokenizer] | None = None,
+) -> Workload:
     """Account dynamic-bucket requests by their tokenized prompt length."""
-    req_length = get_request_token_length(req_info)
+    req_length = get_request_token_length(req_info, tokenizer_factory=tokenizer_factory)
     return Workload(active_tokens=req_length) if req_length is not None else Workload()
-
-
-def _is_token_id_sequence(prompt) -> bool:
-    return isinstance(prompt, (list, tuple)) and all(isinstance(token_id, int) for token_id in prompt)
-
-
-def get_request_token_length(req_info: RequestInfo | None) -> int | None:
-    """Return tokenized prompt length for bucket selection and workload accounting."""
-    if req_info is None:
-        logger.warning("Dynamic bucket tokenization failed, req_info is None")
-        return None
-
-    cached_ids = getattr(req_info, "token_ids", None)
-    if isinstance(cached_ids, list) and cached_ids:
-        return len(cached_ids)
-
-    req_data = req_info.req_data or {}
-    messages = req_data.get(OpenAIField.MESSAGES)
-    tools = req_data.get(OpenAIField.TOOLS)
-    encoded_ids: list[int] = []
-    try:
-        if messages is not None:
-            encoded_ids = TokenizerManager().apply_chat_template(messages, tools, req_data=req_data)
-        else:
-            prompt = req_data.get(OpenAIField.PROMPT)
-            if _is_token_id_sequence(prompt):
-                encoded_ids = list(prompt)
-            elif prompt is not None:
-                encoded_ids = TokenizerManager().encode(prompt)
-    except Exception as error:  # pylint: disable=broad-exception-caught
-        logger.warning("Dynamic bucket tokenization failed req_id=%s error=%s", req_info.req_id, error)
-        return None
-
-    if encoded_ids:
-        req_info.token_ids = encoded_ids
-        return len(encoded_ids)
-    logger.warning(
-        "Dynamic bucket tokenization failed req_id=%s keys=%s has_messages=%s has_prompt=%s tokenizer_ready=%s",
-        req_info.req_id,
-        sorted(str(key) for key in req_data),
-        messages is not None,
-        req_data.get(OpenAIField.PROMPT) is not None,
-        getattr(TokenizerManager(), "tokenizer", None) is not None,
-    )
-    return None

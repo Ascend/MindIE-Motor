@@ -78,6 +78,8 @@ class SchedulerConnectionManager:
                 if coordinator_config.worker_index is not None
                 else None
             ),
+            render_enabled=bool(getattr(getattr(coordinator_config, "render_config", None), "enable", False)),
+            session_affinity_rebalance=coordinator_config.scheduler_config.session_affinity_rebalance,
             client_index=client_index,
             client_count=client_count,
             endpoint_instance_score_weight=(coordinator_config.scheduler_config.endpoint_instance_score_weight),

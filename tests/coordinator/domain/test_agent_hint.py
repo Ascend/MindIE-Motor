@@ -10,6 +10,8 @@
 
 """Unit tests for agent hint parsing and normalization."""
 
+import logging
+
 import pytest
 from pydantic import ValidationError
 
@@ -24,6 +26,16 @@ from motor.coordinator.domain.agent_hint import (
     parse_manage_request,
     session_control_implies_manage_request,
 )
+from motor.coordinator.domain.session_identity import (
+    SOURCE_AGENT_HINT,
+    SOURCE_CLAUDE_CODE,
+    SOURCE_CODEX,
+    SOURCE_DSH,
+    SOURCE_OPENCODE,
+    SOURCE_RESPONSES_CLIENT_METADATA,
+    SOURCE_RESPONSES_CONVERSATION,
+    SOURCE_X_AGENT_HINT,
+)
 
 
 def test_parse_agent_hint_resolves_header_ids_and_preserves_extensions():
@@ -35,6 +47,7 @@ def test_parse_agent_hint_resolves_header_ids_and_preserves_extensions():
 
     assert hint.session_id == "body-session"
     assert hint.parent_session_id == "header-parent"
+    assert hint.session_source == SOURCE_AGENT_HINT
     assert hint.raw_extra == {"extension": {"enabled": True}}
 
 
@@ -404,6 +417,192 @@ def test_parse_agent_hint_resolves_lowercase_headers_from_real_request():
 
     assert hint.session_id == "req-sess"
     assert hint.parent_session_id == "req-parent"
+    assert hint.session_source == "opencode"
+
+
+def test_parse_agent_hint_resolves_claude_child_identity():
+    hint = parse_agent_hint(
+        {"messages": []},
+        headers={
+            "x-claude-code-session-id": "claude-root",
+            "x-claude-code-agent-id": "claude-child",
+            "x-claude-code-parent-agent-id": "claude-parent",
+        },
+    )
+
+    assert (hint.session_id, hint.parent_session_id, hint.session_source) == (
+        "claude-child",
+        "claude-parent",
+        SOURCE_CLAUDE_CODE,
+    )
+
+
+@pytest.mark.parametrize(
+    "headers, session_id, source",
+    [
+        ({"x-claude-code-session-id": "claude-root"}, "claude-root", SOURCE_CLAUDE_CODE),
+        ({"thread-id": "codex-root"}, "codex-root", SOURCE_CODEX),
+        ({"x-deepseek-harness-session-id": "dsh-root"}, "dsh-root", SOURCE_DSH),
+    ],
+)
+def test_parse_agent_hint_native_root_ignores_unrelated_legacy_parent(headers, session_id, source, caplog):
+    caplog.set_level(logging.WARNING, logger="motor.coordinator.domain.agent_hint")
+    hint = parse_agent_hint({"messages": []}, headers={**headers, "x-parent-session-id": "legacy-parent"})
+
+    assert (hint.session_id, hint.parent_session_id, hint.session_source) == (session_id, session_id, source)
+    assert not any("parent_session_id is invalid" in record.getMessage() for record in caplog.records)
+
+
+def test_parse_agent_hint_opencode_keeps_protocol_parent():
+    hint = parse_agent_hint(
+        {"messages": []},
+        headers={"x-session-id": "opencode-child", "x-parent-session-id": "opencode-root"},
+    )
+
+    assert (hint.session_id, hint.parent_session_id, hint.session_source) == (
+        "opencode-child",
+        "opencode-root",
+        SOURCE_OPENCODE,
+    )
+
+
+@pytest.mark.parametrize(
+    "headers, expected",
+    [
+        (
+            {
+                "x-claude-code-session-id": "claude-root",
+                "x-claude-code-agent-id": "claude-child",
+                "x-claude-code-parent-agent-id": "claude-parent",
+                "x-parent-session-id": "legacy-parent",
+            },
+            ("claude-child", "claude-parent", SOURCE_CLAUDE_CODE),
+        ),
+        (
+            {
+                "thread-id": "codex-child",
+                "x-codex-parent-thread-id": "codex-root",
+                "x-parent-session-id": "legacy-parent",
+            },
+            ("codex-child", "codex-root", SOURCE_CODEX),
+        ),
+    ],
+)
+def test_parse_agent_hint_native_child_uses_harness_parent(headers, expected):
+    hint = parse_agent_hint({"messages": []}, headers=headers)
+
+    assert (hint.session_id, hint.parent_session_id, hint.session_source) == expected
+
+
+def test_parse_agent_hint_body_hint_wins_over_native_harness():
+    hint = parse_agent_hint(
+        {"agent_hint": {"session_id": "explicit-session"}},
+        headers={"thread-id": "codex-session"},
+    )
+
+    assert (hint.session_id, hint.parent_session_id, hint.session_source) == (
+        "explicit-session",
+        "explicit-session",
+        SOURCE_AGENT_HINT,
+    )
+
+
+def test_parse_agent_hint_x_agent_hint_wins_over_native_harness():
+    hint = parse_agent_hint(
+        {"messages": []},
+        headers={"thread-id": "codex-session"},
+        header_hint={"session": {"session_id": "hint-session", "epoch": 1}},
+    )
+
+    assert (hint.session_id, hint.parent_session_id, hint.session_source) == (
+        "hint-session",
+        "hint-session",
+        SOURCE_X_AGENT_HINT,
+    )
+
+
+def test_parse_agent_hint_responses_conversation_id():
+    hint = parse_agent_hint(
+        {"conversation_params": {"conversation_id": "responses-conversation"}},
+        headers={"thread-id": "codex-session"},
+        request_path="/v1/responses",
+    )
+
+    assert (hint.session_id, hint.parent_session_id, hint.session_source) == (
+        "responses-conversation",
+        "responses-conversation",
+        SOURCE_RESPONSES_CONVERSATION,
+    )
+
+
+@pytest.mark.parametrize(
+    "metadata, expected",
+    [
+        ({"thread_id": "metadata-thread", "session_id": "metadata-session"}, "metadata-thread"),
+        ({"session_id": "metadata-session"}, "metadata-session"),
+    ],
+)
+def test_parse_agent_hint_responses_client_metadata(metadata, expected):
+    hint = parse_agent_hint({"client_metadata": metadata}, request_path="/v1/responses")
+
+    assert (hint.session_id, hint.parent_session_id, hint.session_source) == (
+        expected,
+        expected,
+        SOURCE_RESPONSES_CLIENT_METADATA,
+    )
+
+
+def test_parse_agent_hint_ignores_responses_body_on_non_responses_path():
+    hint = parse_agent_hint(
+        {"conversation_params": {"conversation_id": "responses-conversation"}},
+        request_path="/foo/v1/responses",
+    )
+
+    assert (hint.session_id, hint.parent_session_id, hint.session_source) == (None, None, None)
+
+
+@pytest.mark.parametrize("value", ["s" * 257, "bad\nsession", "bad\x00session"])
+def test_parse_agent_hint_ignores_invalid_native_session_id(value):
+    hint = parse_agent_hint({"messages": []}, headers={"thread-id": value})
+
+    assert hint.session_id is None
+    assert hint.parent_session_id is None
+    assert hint.session_source is None
+
+
+@pytest.mark.parametrize(
+    "request_json, headers, header_hint",
+    [
+        ({"agent_hint": {"session_id": "s" * 257}}, None, None),
+        ({"messages": []}, None, {"session": {"session_id": "s" * 257}}),
+        ({"messages": []}, {"x-session-id": "bad\nsession"}, None),
+        ({"messages": []}, {"x-claude-code-session-id": "bad\x00session"}, None),
+    ],
+)
+def test_parse_agent_hint_validates_body_and_header_session_sources(request_json, headers, header_hint):
+    hint = parse_agent_hint(request_json, headers=headers, header_hint=header_hint)
+
+    assert (hint.session_id, hint.parent_session_id, hint.session_source) == (None, None, None)
+
+
+def test_parse_agent_hint_accepts_256_byte_multibyte_session_id():
+    session_id = "中" * 85 + "a"
+
+    hint = parse_agent_hint({"messages": []}, headers={"thread-id": session_id})
+
+    assert (hint.session_id, hint.session_source) == (session_id, SOURCE_CODEX)
+
+
+def test_parse_agent_hint_warns_on_invalid_responses_body_identity(caplog):
+    caplog.set_level(logging.WARNING, logger="motor.coordinator.domain.agent_hint")
+
+    hint = parse_agent_hint(
+        {"conversation_params": {"conversation_id": "s" * 257}},
+        request_path="/v1/responses",
+    )
+
+    assert (hint.session_id, hint.parent_session_id, hint.session_source) == (None, None, None)
+    assert any("both missing/empty/non-string" in record.getMessage() for record in caplog.records)
 
 
 @pytest.mark.parametrize(

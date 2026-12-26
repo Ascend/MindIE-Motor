@@ -376,7 +376,79 @@ and `load_weight` affect ranking, not that delta. Release uses the committed wor
 count instead of falling through to the policy; epoch mismatches invalidate the
 pin and parent pins propagate to child sessions. `MOTOR_SESSION_AFFINITY_ROUTE=0`
 keeps the pin as a location ledger only (KVC manage requests use it, routing
-does not). The out-of-band `/agent-status` channel drives the KVC lifecycle
+does not).
+
+Session affinity, placement, and endpoint ranking share the existing
+`scheduler_config.policy_plugin` socket and `mindie_motor.scheduling_policies`
+Entry Point group; there is no separate `session_affinity_policy` config or
+affinity plugin socket. API v2 `EndpointSelectionPolicy.rank()` remains
+supported, while API v3 `SchedulingPolicy.decide(selection)` returns an optional
+`SchedulingDecision(pin, placement, ranked)`. Each field may be `None`, in which
+case Motor runs its built-in capability; returning `None` or an all-`None`
+decision uses the full built-in path. `pin` is a `ResolveDecision` validated
+against Motor-owned pin state (`stale` needs an ineligible own pin, `epoch`
+needs changed non-null epochs, `migrate` requires `migration_allowed=True` and a
+positive finite benefit). `placement` is `fallback`, `balanced`, or `candidate`
+(candidate requires an eligible instance and may carry an optional endpoint;
+`fallback`/`balanced` must not carry IDs). `ranked` is a nonempty,
+duplicate-free subset of live candidates with finite scores. Policies must not
+set `expected_own`; Motor owns all pin
+mutations. API v3 is invoked once per allocation attempt and does not retry the
+plugin after a CAS conflict; it falls back to the built-in path. Candidate pin
+placement uses per-role revision-checked commits and `place()` returns the
+committed/reused pin snapshot for conditional endpoint writeback.
+`AffinityContext.hard_pin=True` marks `SchedulingConstraint` and KV manage
+requests: the own pin bypasses the load gate while migration stays disabled;
+new pin placement still uses the gated placement-eligible set.
+
+Soft pin rebalancing is built into Motor and does not require a plugin.
+`MOTOR_SESSION_AFFINITY_REBALANCE=1` is effective only with finite
+`MOTOR_SESSION_AFFINITY_REBALANCE_BUDGET > 0`.
+Unset/`0`/negative/invalid budget disables migration; roles default to
+`prefill,union`; window defaults to `10s` (invalid/`<=0` warns and uses 10s);
+cooldown defaults to `30s` (`0` disables per-session cooldown; invalid/negative
+warns and uses 30s); built-in scoring uses `load_weight=1.0`,
+`min_cost=0.0`, and `skew_ratio=0.3` by default (all overridable through
+`MOTOR_SESSION_AFFINITY_REBALANCE_{LOAD_WEIGHT,MIN_COST,SKEW_RATIO}`);
+state dir defaults to `/dev/shm`. The built-in score computes
+`effective_cost=max(request_active_tokens, min_cost)` and
+`benefit=load_weight*(pinned_load-candidate_load-skew_ratio*pinned_load)-effective_cost`,
+choosing the maximum positive benefit with `placement_seq` tie rotation. An API
+v3 policy may instead return `ResolveDecision(outcome="migrate", ...)` only
+when `affinity.migration_allowed=true`; Motor validates cost/benefit and sends
+all migrations through the same role/cooldown/budget sidecar. `pin_rebalance_state.py`
+keeps a flock-protected sidecar `motor_session_affinity_rebalance_<key>_s65536_v2.bin`
+(magic `MSRBL2`, v2): each role budget slot stores
+`(window_start_s, window_s, used)`, so changing the window across restart resets
+the window; per-session cooldown stamps are hashed by `(session_id, role)`.
+Corrupt `used` returns `degraded` (with a warning and failure count) for the
+current window, then resets and recovers in a later window; closed fd or I/O
+failure returns `degraded` and holds the pin.
+Own-pin migration lookup uses the unfiltered eligible pool; built-in fallback
+and new `place()` use gated eligible. Target failure uses the bounded
+`migrate -> own pin -> policy` path;
+`drop_session_if_instance()` reports whether affinity resolution should be
+skipped (true for absent/just-dropped/still-failed pins, false for a concurrent
+repin to another instance). A fresh/balanced placement's pin snapshot guards the
+post-allocation endpoint write so a concurrent epoch update or finalize cannot
+be overwritten. `request_active_tokens` is computed only on demand and reused
+for the request; final workload demand is calculated after selection, while
+`round_robin` keeps zero demand.
+
+The shared table uses `MSAFF8` with four per-role revisions in the header and
+144-byte slots. Revisions advance only when a role's pin counts actually change
+(new key, rebind, drop, cross-instance eviction); same-instance hit/re-record is
+stable, and P/D mutations do not invalidate each other's candidate commit.
+Worker metaserver `/metrics` exposes `motor_policy_*` for the shared policy
+runner and `motor_session_affinity_rebalance_*` for Motor-owned admission;
+rebalance cost is a standard cumulative histogram (`_bucket{role,le}` / `_sum` / `_count`, buckets
+256/1024/4096/16384/65536/+Inf) recorded for admitted `migrate` targets with
+their estimated cost; target/cost samples describe admission, not later
+allocation success. Built-in cost uses request active tokens (or `min_cost`);
+an external policy defines its own `migration_cost` unit, which must remain in
+the same unit as the configured budget.
+
+The out-of-band `/agent-status` channel drives the KVC lifecycle
 (`kvc_lifecycle_config`) with four canonical states: `pause` starts Motor-owned
 idle timers (`idle_offload_s` / `idle_evict_s`; 0 disables each stage),
 `resume` cancels them and prefetches an offloaded session, plain `running`
@@ -534,6 +606,11 @@ Hot-reload is driven by a process-local `ConfigWatcher` in the **Inference Worke
 | `motor/coordinator/scheduler/policy/factory.py` | | `SchedulingPolicyFactory` registry |
 | `motor/coordinator/scheduler/runtime/scheduler_server.py` | | `AsyncSchedulerServer`: Mgmt control plane (ROUTER+PUB, CB, precision, SHM owner) |
 | `motor/coordinator/scheduler/runtime/scheduler_client.py` | | `AsyncSchedulerClient`: control-plane DEALER + instance cache + SHM CAS |
+| `motor/coordinator/scheduler/affinity/` | | Motor-owned pin resolution/placement runtime plus compatibility DTO aliases; built-in semantics live here, not in a separate plugin socket |
+| `motor/coordinator/scheduler/policy/{api,plugin_runner,plugin_worker}.py` | | API v2/v3 policy contracts, isolated plugin process, validation, timeout/cooldown, and shared metrics |
+| `motor/coordinator/scheduler/runtime/session_affinity.py` / `session_affinity_shared.py` | | In-process/shared pin tables, MSAFF8 per-role revisions, O(1) pin counters and retention metadata |
+| `motor/coordinator/scheduler/runtime/pin_rebalance.py` | | Built-in migration scoring, env guard, role/cooldown/budget admission, migration metrics |
+| `motor/coordinator/scheduler/runtime/pin_rebalance_state.py` | | Flock-protected `/dev/shm` sidecar ledger (`MSRBL2`, layout v2) |
 | `motor/coordinator/scheduler/runtime/dp_stats.py` | | Per-worker timer: per-DP request counts + shared SHM `active_tokens`; preserve nonzero windows, skip unchanged idle snapshots, flush on disconnect |
 | `motor/coordinator/scheduler/runtime/zmq_protocol.py` | | Request/response types, msgpack framing, topic constants |
 | `motor/coordinator/scheduler/allocate_arbitration.py` | | Shared LB/KVA/RR reselect (R4; no ZMQ) |
@@ -734,6 +811,19 @@ dimensions. Engines that ignore dynamic prefixes are mapped via the returned tar
 
 ```bash
 bash tests/run_tests.sh tests/coordinator/
+```
+
+Targeted session-affinity/rebalance regression:
+
+```bash
+bash tests/run_tests.sh --serial \
+  tests/coordinator/scheduler/affinity/ \
+  tests/coordinator/scheduler/runtime/test_pin_rebalance.py \
+  tests/coordinator/scheduler/runtime/test_session_affinity.py \
+  tests/coordinator/scheduler/runtime/test_session_affinity_shared.py \
+  tests/coordinator/scheduler/test_policy_plugin.py \
+  tests/coordinator/scheduler/test_policy_plugin_v3.py \
+  tests/coordinator/scheduler/test_scheduler_client.py
 ```
 
 For metrics-specific development, read `references/metrics.md`.

@@ -24,12 +24,20 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from motor.common.logger import get_logger
+from motor.coordinator.domain.session_identity import (
+    HEADER_PARENT_SESSION_ID,
+    SOURCE_AGENT_HINT,
+    SOURCE_PARENT_HEADER,
+    SOURCE_X_AGENT_HINT,
+    extract_native_session_identity,
+    has_native_session_identity_input,
+    is_valid_session_id,
+    valid_session_header_value,
+)
 
 logger = get_logger(__name__)
 
 # Header fallback field names (lowercase to match Starlette's header normalization)
-HEADER_SESSION_ID = "x-session-id"
-HEADER_PARENT_SESSION_ID = "x-parent-session-id"
 _AGENT_HINT_KNOWN_FIELDS = frozenset(
     {
         "session_id",
@@ -437,8 +445,8 @@ class SessionHint(BaseModel):
     """Spec-form nested ``session`` block.
 
     session_id / parent_session_id participate in the per-field resolution
-    priority (nested > body flat > header fallback); the remaining fields are
-    stored for the scheduler (Phase 2 consumes derivation / epoch / call_index).
+    priority (body flat > nested > native harness headers); the remaining fields
+    are stored for the scheduler (Phase 2 consumes derivation / epoch / call_index).
     """
 
     session_id: str | None = Field(default=None, description="Session ID; stable within one context.")
@@ -621,6 +629,10 @@ class AgentHintInfo(BaseModel):
     session_id: str | None = Field(default=None, description="Session ID; supplied by client or auto-generated.")
     parent_session_id: str | None = Field(
         default=None, description="Parent session ID; usually the main agent's session."
+    )
+    session_source: str | None = Field(
+        default=None,
+        description="Internal source used to resolve the session identity (never sent to the engine).",
     )
     session_hint: SessionHint | None = Field(
         default=None,
@@ -1394,23 +1406,27 @@ def _parse_prediction(data: Any) -> PredictionHint | None:
 
 
 def _is_valid_session_id(value: Any) -> bool:
-    """Valid session id: must be a non-empty string. None / empty / non-string all invalid."""
-    return isinstance(value, str) and value != ""
+    """Valid session id: non-empty, bounded UTF-8 and control-character free."""
+    return is_valid_session_id(value)
 
 
 def _resolve_session_ids(
     agent_hint_data: Any,
     headers: dict | None = None,
     nested: "SessionHint | None" = None,
-) -> tuple[str | None, str | None]:
+    request_json: dict | None = None,
+    request_path: str | None = None,
+) -> tuple[str | None, str | None, str | None]:
     """
     Resolve and normalize session_id / parent_session_id.
 
     Per-field priority:
       1. The flat field in agent_hint (request body).
       2. The nested spec ``session{}`` block (X-Agent-Hint only).
-      3. Otherwise fall back to x-session-id / x-parent-session-id header
-         (Starlette normalizes header keys to lowercase).
+      3. Native harness identity (Responses body, Claude Code, Codex, DSH,
+         OpenCode) normalized as one complete source.
+      4. Legacy x-parent-session-id fallback when no native harness session
+         identity was selected.
 
     The body-first order matches the wire merge (body wins): a body session id
     must not be overridden by the header payload of the same request.
@@ -1427,7 +1443,8 @@ def _resolve_session_ids(
                                          WARNING.
 
     Returns:
-        (session_id, parent_session_id): both non-empty strings, or both None.
+        (session_id, parent_session_id, session_source): both ids are non-empty
+        strings or both None; source is the resolved identity origin or None.
     """
     # Non-dict agent_hint (e.g. str/list): treat as empty dict to keep .get safe.
     if not isinstance(agent_hint_data, dict):
@@ -1446,55 +1463,85 @@ def _resolve_session_ids(
         or (nested is not None and (nested.session_id is not None or nested.parent_session_id is not None))
     )
 
-    # Fall back through the nested header block then x-session-id headers when
-    # the body's value is invalid. The body flat value (when valid) always wins
-    # over the nested header block — same body-wins rule as the wire merge.
-    if not _is_valid_session_id(session_id):
-        if nested_session_id is not None:
-            session_id = nested_session_id
-        elif headers:
-            session_id = headers.get(HEADER_SESSION_ID)
-            if not _is_valid_session_id(session_id):
-                session_id = None
-        else:
-            session_id = None
+    native_identity = extract_native_session_identity(headers, request_json, request_path)
+    session_source = None
+    parent_source = None
 
-    if not _is_valid_session_id(parent_session_id):
-        if nested_parent_session_id is not None:
-            parent_session_id = nested_parent_session_id
-        elif headers:
-            parent_session_id = headers.get(HEADER_PARENT_SESSION_ID)
-            if not _is_valid_session_id(parent_session_id):
-                parent_session_id = None
+    if _is_valid_session_id(session_id):
+        if _is_valid_session_id(nested_session_id) and session_id == nested_session_id:
+            session_source = SOURCE_X_AGENT_HINT
         else:
-            parent_session_id = None
+            session_source = SOURCE_AGENT_HINT
+    else:
+        session_id = None
+
+    if _is_valid_session_id(parent_session_id):
+        if _is_valid_session_id(nested_parent_session_id) and parent_session_id == nested_parent_session_id:
+            parent_source = SOURCE_X_AGENT_HINT
+        else:
+            parent_source = SOURCE_AGENT_HINT
+    else:
+        parent_session_id = None
+
+    if session_id is None and _is_valid_session_id(nested_session_id):
+        session_id = nested_session_id
+        session_source = SOURCE_X_AGENT_HINT
+    if parent_session_id is None and _is_valid_session_id(nested_parent_session_id):
+        parent_session_id = nested_parent_session_id
+        parent_source = SOURCE_X_AGENT_HINT
+
+    native_session_used = False
+    if session_id is None and native_identity is not None:
+        session_id = native_identity.session_id
+        session_source = native_identity.source
+        native_session_used = True
+
+    if parent_session_id is None:
+        if native_session_used:
+            if native_identity is not None and native_identity.parent_session_id is not None:
+                parent_session_id = native_identity.parent_session_id
+                parent_source = native_identity.source
+        else:
+            header_parent = valid_session_header_value(headers, HEADER_PARENT_SESSION_ID)
+            if header_parent is not None:
+                parent_session_id = header_parent
+                parent_source = SOURCE_PARENT_HEADER
 
     # Apply complement rule to fill in any missing field.
     session_valid = _is_valid_session_id(session_id)
     parent_valid = _is_valid_session_id(parent_session_id)
     if session_valid and not parent_valid:
-        logger.warning("parent_session_id is invalid(missing/empty/non-string), set parent_session_id = session_id")
+        if not native_session_used:
+            logger.warning("parent_session_id is invalid(missing/empty/non-string), set parent_session_id = session_id")
         parent_session_id = session_id
     elif parent_valid and not session_valid:
         logger.warning("session_id is invalid(missing/empty/non-string), set session_id = parent_session_id")
         session_id = parent_session_id
+        if session_source is None:
+            session_source = parent_source
     elif not session_valid and not parent_valid:
         # Neither field has a usable value: normalize to None (overwrites dirty
         # values such as empty strings or non-strings).
-        if body_has_any_session_id or headers:
+        if (
+            body_has_any_session_id
+            or native_identity is not None
+            or has_native_session_identity_input(headers, request_json, request_path)
+        ):
             logger.warning(
                 "session_id and parent_session_id are both missing/empty/non-string; passthrough (both will be None)"
             )
         session_id = None
         parent_session_id = None
+        session_source = None
 
-    return session_id, parent_session_id
+    return session_id, parent_session_id, session_source
 
 
 def parse_agent_hint(
     request_json: dict,
     headers: dict | None = None,
     header_hint: dict | None = None,
+    request_path: str | None = None,
 ) -> AgentHintInfo:
     """Parse the request's agent hint into :class:`AgentHintInfo`.
 
@@ -1508,8 +1555,9 @@ def parse_agent_hint(
       frozen (flat session ids, ephemeral cache_control, context/session
       control, latency/priority control).
 
-    Per-field session-id priority: header nested ``session{}`` > body flat
-    fields > ``x-session-id`` style headers.
+    Per-field session-id priority: body flat fields > header nested
+    ``session{}`` > native harness identity (Responses body, Claude Code,
+    Codex, DSH, OpenCode).
     """
     agent_hint_data = request_json.get("agent_hint", {}) if isinstance(request_json, dict) else {}
     if not isinstance(agent_hint_data, dict):
@@ -1540,7 +1588,13 @@ def parse_agent_hint(
             messages=messages,
         )
 
-    session_id, parent_session_id = _resolve_session_ids(agent_hint_data, headers, nested_session)
+    session_id, parent_session_id, session_source = _resolve_session_ids(
+        agent_hint_data,
+        headers,
+        nested_session,
+        request_json=request_json,
+        request_path=request_path,
+    )
 
     cache_control = _parse_cache_control(
         agent_hint_data.get("cache_control"),
@@ -1575,6 +1629,7 @@ def parse_agent_hint(
     return AgentHintInfo(
         session_id=session_id,
         parent_session_id=parent_session_id,
+        session_source=session_source,
         session_hint=nested_session,
         cache_control=cache_control,
         context_management=context_management,

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 import time
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -21,6 +22,7 @@ from motor.common.logger import get_logger
 from motor.common.resources.endpoint import Endpoint, Workload
 from motor.common.resources.instance import Instance, PDRole
 from motor.config.coordinator import KV_AFFINITY_MODE_UNIFIED
+from motor.coordinator.domain.request_workload import RequestTokenizer
 from motor.coordinator.domain.workload_calculator import calculate_demand_workload
 from motor.coordinator.models.request import RequestInfo
 from motor.coordinator.scheduler.allocate_arbitration import log_load_balance_all_candidates
@@ -81,7 +83,13 @@ class BuiltinEndpointPolicy(ABC):
             {"instance_id": instance.id, "endpoint_id": endpoint.id} for instance, endpoint, _score in candidates
         ], False
 
-    def calculate_demand(self, role: PDRole, req_info: RequestInfo) -> Workload:
+    def calculate_demand(
+        self,
+        role: PDRole,
+        req_info: RequestInfo,
+        *,
+        tokenizer_factory: Callable[[], RequestTokenizer] | None = None,
+    ) -> Workload:
         return calculate_demand_workload(role, req_info)
 
     def candidate_count(self, client: AsyncSchedulerClient, role: PDRole) -> int:
@@ -111,7 +119,13 @@ class _RoundRobin(BuiltinEndpointPolicy):
         instance, endpoint = selected
         return [(instance, endpoint, 0.0)], self.name
 
-    def calculate_demand(self, role: PDRole, req_info: RequestInfo) -> Workload:
+    def calculate_demand(
+        self,
+        role: PDRole,
+        req_info: RequestInfo,
+        *,
+        tokenizer_factory: Callable[[], RequestTokenizer] | None = None,
+    ) -> Workload:
         return Workload()
 
     def select_endpoint(self, client: AsyncSchedulerClient, instance: Instance) -> Endpoint | None:
@@ -264,7 +278,9 @@ class _DynamicBucket(BuiltinEndpointPolicy):
         self, client: AsyncSchedulerClient, instances: list[Instance], role: PDRole, req_info: RequestInfo, top_k: int
     ) -> RankResult:
         if role != PDRole.ROLE_E:
-            req_length = get_request_token_length(req_info)
+            tokenizer_factory_getter = getattr(client, "_local_tokenizer_factory", None)
+            tokenizer_factory = tokenizer_factory_getter() if callable(tokenizer_factory_getter) else None
+            req_length = get_request_token_length(req_info, tokenizer_factory=tokenizer_factory)
             eligible_instances = [instance for instance in instances if not client.is_instance_blocked(instance.id)]
             if req_length is not None:
                 selected = DynamicBucketPolicy.select_endpoint_from_list(
@@ -313,10 +329,16 @@ class _DynamicBucket(BuiltinEndpointPolicy):
             if item.bucket == selected_bucket
         ], False
 
-    def calculate_demand(self, role: PDRole, req_info: RequestInfo) -> Workload:
+    def calculate_demand(
+        self,
+        role: PDRole,
+        req_info: RequestInfo,
+        *,
+        tokenizer_factory: Callable[[], RequestTokenizer] | None = None,
+    ) -> Workload:
         if role == PDRole.ROLE_E:
             return calculate_demand_workload(role, req_info)
-        return make_dynamic_bucket_allocation_workload(req_info)
+        return make_dynamic_bucket_allocation_workload(req_info, tokenizer_factory=tokenizer_factory)
 
 
 _ROUND_ROBIN = _RoundRobin()

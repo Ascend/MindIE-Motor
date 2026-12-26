@@ -112,6 +112,17 @@ Metrics endpoint:
 - **Post-aggregation (service-level worker counts)**: `motor:active_prefill_workers`, `motor:active_decode_workers`, `motor:inactive_prefill_workers`, `motor:inactive_decode_workers` — instance counts per role (inactive = configured count − available count)
 - Inherited metric names are tracked via `get_inherited_metric_names()`
 
+**Worker metaserver metrics:** each Inference Worker's `/metrics` endpoint also renders
+external policy-runner metrics (`motor_policy_*`: loads/load errors, calls/errors/timeouts/
+fallbacks, bounded fallback reasons, and selection-time sum/count) and Motor-owned
+session-affinity rebalance metrics from `SessionAffinityRuntime`:
+`motor_session_affinity_rebalance_*` (admission results, targets, and a standard cumulative
+`motor_session_affinity_rebalance_cost` histogram with `_bucket`/`_sum`/`_count`). These are
+worker-local samples, not `MotorMetricComputer` aggregations; rebalance cost is recorded only
+for admitted `migrate` targets as an estimated cost, and target/cost samples do not imply
+later allocation success. Built-in migration cost uses request active tokens (or `min_cost`);
+an API v3 plugin defines its own cost unit.
+
 ## Five Metric Views
 
 | View | AggregationScope | Label Injection | Use Case |

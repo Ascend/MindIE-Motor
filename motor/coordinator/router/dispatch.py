@@ -597,6 +597,7 @@ async def __create_request_info(
         request_json,
         headers=dict(raw_request.headers),
         header_hint=header_hint,
+        request_path=api,
     )
     # WP-E2: entry trust gate — strip untrusted strict_priority before any
     # consumer can see it (anti-forgery; enabled-off means always stripped).
@@ -616,6 +617,14 @@ async def __create_request_info(
         client_expects_chat_shape=(OpenAIField.MESSAGES in request_json),
         agent_hint_info=agent_hint_info,
     )
+    if agent_hint_info.session_id is not None:
+        logger.debug(
+            "session identity resolved req_id=%s session_id=%s parent_session_id=%s session_source=%s",
+            req_id,
+            agent_hint_info.session_id,
+            agent_hint_info.parent_session_id,
+            agent_hint_info.session_source,
+        )
     context_management = getattr(agent_hint_info, "context_management", None)
     manage_request = context_management is not None and bool(getattr(context_management, "manage_request", False))
     cache_control = getattr(agent_hint_info, "cache_control", None)

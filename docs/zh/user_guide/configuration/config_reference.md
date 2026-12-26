@@ -756,7 +756,7 @@ motor_coordinator_config字段配置样例如下所示：
 | **scheduler_config字段** |-|-|
 | prefill_scheduler_type | string | Prefill / Encode / Union 实例的调度类型，默认值：load_balance。可选 `load_balance` / `round_robin` / `kv_cache_affinity` / `dynamic_bucket`。选择 `dynamic_bucket` 时，Prefill / Union 按输入 token 数分桶，Encode 回退为 `load_balance`。 |
 | decode_scheduler_type | string | Decode 实例的调度类型，默认值：load_balance。可选 `load_balance` / `round_robin` / `dynamic_bucket`，动态分桶详见[动态分桶调度](../features/inference_scheduling/dynamic_bucket.md)。枚举也接受 `kv_cache_affinity`，但 Decode 实例仍按 load_balance 选择并在启动时打印 warning。 |
-| policy_plugin | list[object] | 可选的实例/endpoint 排序插件，默认 `[]`。按角色配置插件名称和参数；未配置或插件不可用时使用内置策略。配置方法和重启要求详见[自定义选点插件](../features/inference_scheduling/scheduler_policy_plugin.md)。 |
+| policy_plugin | list[object] | 可选的统一调度策略插件，默认 `[]`。按角色配置插件名称和参数，支持 API v3 对会话亲和 `pin`、新 pin 放置 `placement` 和 endpoint 排序 `ranked` 做局部或全部覆盖；未配置、返回 `None`、不可用或输出被拒绝时由 Motor 内置能力补齐。仍兼容 API v2 的 `rank()` 选点插件。配置方法和重启要求详见[自定义调度策略插件](../features/inference_scheduling/scheduler_policy_plugin.md)。 |
 | scheduler_type | string | **已废弃**。存量配置仍可使用，读取时把值迁移到未单独配置的 `prefill_scheduler_type` 和 `decode_scheduler_type` 并打 warning。建议分别配置 `prefill_scheduler_type` 和 `decode_scheduler_type`；历史 `scheduler_type=dynamic_bucket` 会为两个调度平面启用动态分桶。 |
 | enable_pd_separation_fallback_to_hybrid | bool | PD 分离场景下，当不存在兼容且未熔断的 P/D pair 时，是否允许降级使用混部路由，默认值为 `true`。读取配置时，若 Prefill/Decode 任一侧 PP > 1，或 Decode 开启 `additional_config.recompute_scheduler_enable`（也支持嵌套在 `scheduler_config` 中），则强制置为 `false` 并输出警告。配置文件不含引擎配置时，须根据实际引擎参数手动关闭。候选优先级为 Union → Prefill → Decode；Decode 兜底仅适用于上报 `decode_colocation` capability 的 vLLM 实例，关闭后无兼容 pair 时返回 503。 |
 | endpoint_instance_score_weight | float | endpoint 优先负载均衡时实例平均负载权重。默认值：`0.05`。 |

@@ -11,9 +11,10 @@
 """Async Scheduler client (zmq.asyncio, works with AsyncSchedulerServer)."""
 
 import asyncio
+import os
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from types import MappingProxyType
 from typing import Any, Awaitable, Callable
@@ -31,7 +32,9 @@ from motor.config.coordinator import (
     KvAffinityConfig,
     KvcLifecycleConfig,
     PolicyPluginConfig,
+    SessionAffinityRebalanceConfig,
     normalize_policy_plugins,
+    normalize_session_affinity_rebalance_config,
 )
 from motor.coordinator.domain import (
     InstanceReadiness,
@@ -43,6 +46,7 @@ from motor.coordinator.domain.cache_declaration import (
     cache_lifecycle_sweep_interval_s,
     create_cache_declaration_table_from_env,
 )
+from motor.coordinator.domain.request_workload import calculate_request_workload, get_request_token_length
 from motor.coordinator.domain.scheduling_pin import (
     resolve_pinned_instance,
     select_endpoint_for_instance,
@@ -60,11 +64,24 @@ from motor.coordinator.scheduler.allocate_arbitration import (
     select_authoritative_allocate_candidate,
     select_valid_candidate,
 )
+from motor.coordinator.scheduler.affinity.api import AffinitySnapshot
+from motor.coordinator.scheduler.affinity.runtime import create_session_affinity_runtime
+from motor.coordinator.scheduler.affinity.store import SessionAffinityStore
 from motor.coordinator.scheduler.policy.dynamic_bucket import (
     MultiBucketSelector,
 )
-from motor.coordinator.scheduler.policy.api import CandidateId, CandidateSnapshot, RequestContext, SelectionInput
+from motor.coordinator.scheduler.policy.affinity import BuiltinAffinityPolicy
+from motor.coordinator.scheduler.policy.api import (
+    CandidateId,
+    CandidateSnapshot,
+    MigrationDecision,
+    PlacementDecision,
+    RequestContext,
+    SchedulingDecision,
+    SelectionInput,
+)
 from motor.coordinator.scheduler.policy.plugin_runner import PolicyRunner
+from motor.coordinator.scheduler.policy.rebalance import BuiltinRebalancePolicy
 from motor.coordinator.scheduler.runtime.agent_hint_lifecycle import (
     build_manage_request_body,
 )
@@ -80,18 +97,18 @@ from motor.coordinator.scheduler.runtime.kv_usage import (
     set_kv_usage_reader,
     update_kv_usage_cache,
 )
+from motor.coordinator.scheduler.runtime.pin_rebalance import create_rebalance_guard_from_config
 from motor.coordinator.scheduler.runtime.session_affinity import (
+    AFFINITY_SHM_KEY_ENV,
     NEW_PIN_OUTCOMES,
-    PLACEMENT_BALANCED,
-    SessionAffinityTable,
     create_session_affinity_from_env,
-    resolve_session_pin,
-    select_balanced_instance,
+    resolve_session_pin,  # noqa: F401 - compatibility import used by existing tests/tools
     session_affinity_placement_mode,
     session_affinity_route_enabled,
 )
 from motor.coordinator.scheduler.runtime.zmq_protocol import (
     AGENT_STATUS_TOPIC,
+    CANDIDATE_POLICY_DYNAMIC_BUCKET,
     CANDIDATE_POLICY_KV_CACHE_AFFINITY,
     CANDIDATE_POLICY_LOAD_BALANCE,
     CIRCUIT_BREAKER_TOPIC,
@@ -180,6 +197,16 @@ def _endpoint_from_dict(data: dict) -> Endpoint | None:
     except Exception as e:
         logger.error("Failed to deserialize endpoint: %s", e, exc_info=True)
         return None
+
+
+def _is_manage_request(req_info: RequestInfo) -> bool:
+    """Return whether this request only manages the session's KV cache."""
+    hint_info = getattr(req_info, "agent_hint_info", None)
+    context_management = getattr(hint_info, "context_management", None)
+    if context_management is not None and bool(getattr(context_management, "manage_request", False)):
+        return True
+    session_control = getattr(hint_info, "session_control", None)
+    return getattr(session_control, "type", None) in {"pause", "stop", "compact", "resume"}
 
 
 class _SchedulerInstanceCache:
@@ -683,6 +710,8 @@ class SchedulerClientConfig:
     # Optional default applied to both roles when the per-role fields are unset (tests).
     scheduler_type: str | None = None
     policy_plugin: list[PolicyPluginConfig] | list[dict] | None = None
+    render_enabled: bool = False
+    session_affinity_rebalance: SessionAffinityRebalanceConfig | dict | None = None
     client_index: int = 0
     client_count: int = 1
     endpoint_instance_score_weight: float = 0.05
@@ -729,6 +758,7 @@ class AsyncSchedulerClient:
     _cache_declarations: CacheDeclarationTable | None = None
     _cache_lifecycle_task: asyncio.Task | None = None
     _policy_runners = MappingProxyType({})
+    _render_enabled: bool = False
 
     def __init__(self, config: SchedulerClientConfig):
         plugin_configs = normalize_policy_plugins(config.policy_plugin if config.policy_plugin is not None else [])
@@ -737,6 +767,10 @@ class AsyncSchedulerClient:
         self.timeout = config.timeout
         self._client_index = max(0, config.client_index)
         self._client_count = max(1, config.client_count)
+        self._render_enabled = bool(config.render_enabled)
+        self._session_affinity_rebalance_config = normalize_session_affinity_rebalance_config(
+            config.session_affinity_rebalance
+        )
         # Per-request ids: one-time full-uuid prefix + monotonic counter, avoiding a uuid4() per call.
         # Correctness only needs client-local uniqueness -- the transport matches replies in its own
         # _pending_requests dict keyed by request_id, on its own DEALER socket; the scheduler only
@@ -816,7 +850,8 @@ class AsyncSchedulerClient:
         self._kvc_lifecycle = config.kvc_lifecycle
         self._tls_config = config.tls_config
         # Session affinity (env-gated; None keeps baseline scheduling untouched)
-        self._session_affinity: SessionAffinityTable | None = create_session_affinity_from_env()
+        self._session_affinity: SessionAffinityStore | None = create_session_affinity_from_env()
+        self._affinity_runtime = self._create_affinity_runtime(self._session_affinity)
         # Optional hook for the worker's agent-session state machine: PUB fan-out
         # events drive it so finalize's terminal semantics hold fleet-wide, not
         # only on the worker that received the POST (review 194528015).
@@ -874,6 +909,13 @@ class AsyncSchedulerClient:
         await self._stop_dp_stats_task()
         await self._stop_cache_lifecycle_task()
         try:
+            affinity_runtime = getattr(self, "_affinity_runtime", None)
+            close_affinity = getattr(affinity_runtime, "close", lambda: None)
+            if callable(close_affinity):
+                try:
+                    close_affinity()
+                except Exception as e:  # noqa: BLE001 - shutdown must continue
+                    logger.warning("Failed to close session affinity runtime: %s", e)
             if self._kv_usage_reader is not None:
                 try:
                     self._kv_usage_reader.detach()
@@ -936,7 +978,7 @@ class AsyncSchedulerClient:
             # Publish the promise on the shared pin slot (max-merged): the keeper
             # compares the slot's promise against its own declaration so a longer
             # declaration made by another worker defers the release (review 194528478).
-            if hasattr(self._session_affinity, "declare_retention") and role:
+            if self._session_affinity is not None and role:
                 try:
                     self._session_affinity.declare_retention(session_id, role, time.time() + declaration.ttl_s)
                 except Exception as e:
@@ -1044,15 +1086,13 @@ class AsyncSchedulerClient:
         for role in roles:
             if not role:
                 continue
-            if hasattr(affinity, "peek_retention_expires"):
-                promise = affinity.peek_retention_expires(declaration.session_id, role)
-                if promise > own_expiry + 1.0:
-                    return False
-            if hasattr(affinity, "peek_renewal"):
-                renewal = affinity.peek_renewal(declaration.session_id, role)
-                if renewal is not None and renewal > own_expiry + 1.0:
-                    # Re-recorded after our promise expired: someone else owns it now.
-                    return False
+            promise = affinity.peek_retention_expires(declaration.session_id, role)
+            if promise > own_expiry + 1.0:
+                return False
+            renewal = affinity.peek_renewal(declaration.session_id, role)
+            if renewal is not None and renewal > own_expiry + 1.0:
+                # Re-recorded after our promise expired: someone else owns it now.
+                return False
         declaration.dropped = affinity.drop_all_roles(declaration.session_id)
         return True
 
@@ -1125,35 +1165,32 @@ class AsyncSchedulerClient:
             tokens[instance_id] = tokens.get(instance_id, 0.0) + active_tokens
         return tokens
 
-    async def _select_balanced_affinity_instance(
-        self,
-        role: "PDRole",
-        normalized_engine_type: str,
-        normalized_dispatch_capability: str,
-    ) -> int | None:
-        """Balanced new-pin placement: min (pinned sessions, active tokens, seq).
+    def _create_affinity_runtime(self, store: SessionAffinityStore | None):
+        """Assemble state storage, policy algorithms and runtime admission guard."""
+        if store is None:
+            return None
+        rebalance_config = normalize_session_affinity_rebalance_config(
+            getattr(self, "_session_affinity_rebalance_config", None)
+        )
+        guard = create_rebalance_guard_from_config(
+            rebalance_config,
+            shm_key=os.getenv(AFFINITY_SHM_KEY_ENV),
+            worker_index=getattr(self, "_client_index", 0),
+        )
+        return create_session_affinity_runtime(
+            store,
+            migration_guard=guard,
+            builtin_rebalance_policy=BuiltinRebalancePolicy(rebalance_config),
+            builtin_affinity_policy=BuiltinAffinityPolicy(session_affinity_placement_mode()),
+        )
 
-        Candidates carry the same engine-type/dispatch-capability/breaker
-        filters the pinned path applies afterwards, so a chosen instance can
-        never fail the subsequent pinned resolution. ``None`` (no eligible
-        candidate) falls back to the normal policy path.
-        """
-        pool = await self.get_available_instances(role)
-        filtered = self._filter_instances(
-            list(pool.values()),
-            normalized_engine_type or None,
-            normalized_dispatch_capability or None,
-        )
-        eligible = {c.id for c in filtered if not self.is_instance_blocked(c.id)}
-        chosen = select_balanced_instance(
-            eligible,
-            self._session_affinity.count_pins_by_instance(getattr(role, "value", "")),
-            self._instance_active_tokens(),
-            self._affinity_placement_seq,
-        )
-        if chosen is not None:
-            self._affinity_placement_seq += 1
-        return chosen
+    def _get_affinity_runtime(self):
+        """Return the runtime, lazily adapting clients built directly in tests."""
+        runtime = getattr(self, "_affinity_runtime", None)
+        if runtime is None and self._session_affinity is not None:
+            runtime = self._create_affinity_runtime(self._session_affinity)
+            self._affinity_runtime = runtime
+        return runtime
 
     async def _send_request_result(self, request: SchedulerRequest) -> SchedulerRequestResult:
         if hasattr(type(self._transport), "send_request_result"):
@@ -1172,6 +1209,25 @@ class AsyncSchedulerClient:
         if role == PDRole.ROLE_D:
             return self._decode_scheduler_type
         return self._prefill_scheduler_type
+
+    def _local_tokenizer_factory(self):
+        """Return a lazy local-tokenizer factory when Render is disabled."""
+        if getattr(self, "_render_enabled", False):
+            return None
+
+        def _build_tokenizer():
+            from motor.coordinator.scheduler.policy.kv_cache_affinity import TokenizerManager
+
+            return TokenizerManager()
+
+        return _build_tokenizer
+
+    def _prepare_local_request_token_ids(self, req_info: RequestInfo) -> None:
+        """Populate token IDs from the local tokenizer only when Render is disabled."""
+        tokenizer_factory = self._local_tokenizer_factory()
+        if tokenizer_factory is None:
+            return
+        get_request_token_length(req_info, tokenizer_factory=tokenizer_factory)
 
     async def _select_endpoint_candidates(
         self,
@@ -1272,6 +1328,8 @@ class AsyncSchedulerClient:
         pool: dict[int, Instance],
         required_engine_type: str | None,
         required_dispatch_capability: str | None,
+        apply_load_gate: bool = True,
+        active_tokens: dict[int, float] | None = None,
     ) -> set[int]:
         """Instance ids an affinity pin may resolve to for this request.
 
@@ -1289,9 +1347,11 @@ class AsyncSchedulerClient:
             )
             if not self.is_instance_blocked(candidate.id)
         }
-        return self._apply_affinity_load_gate(eligible)
+        if not apply_load_gate:
+            return eligible
+        return self._apply_affinity_load_gate(eligible, active_tokens=active_tokens)
 
-    def _apply_affinity_load_gate(self, eligible: set[int]) -> set[int]:
+    def _apply_affinity_load_gate(self, eligible: set[int], active_tokens: dict[int, float] | None = None) -> set[int]:
         """Drop pins to instances much busier than the pool's least-loaded one.
 
         The handoff rejects a hard pin that ignores capacity (§1.1/§4.3): session
@@ -1306,7 +1366,7 @@ class AsyncSchedulerClient:
         ratio = getattr(self, "_affinity_load_gate_ratio", 0.0)
         if ratio <= 0.0 or len(eligible) <= 1:
             return eligible
-        loads = self._instance_active_tokens()
+        loads = self._instance_active_tokens() if active_tokens is None else active_tokens
         if not loads:
             return eligible
         eligible_loads = {iid: max(0.0, float(loads.get(iid, 0.0))) for iid in eligible}
@@ -1532,6 +1592,11 @@ class AsyncSchedulerClient:
                 else:
                     family.append(line)
         lines = [line for family in families.values() for line in family]
+        runtime = getattr(self, "_affinity_runtime", None)
+        if runtime is not None:
+            affinity_text = runtime.metrics_text().rstrip("\n")
+            if affinity_text:
+                lines.append(affinity_text)
         return "\n".join(lines) + ("\n" if lines else "")
 
     async def _try_rank_external_policy(
@@ -1642,6 +1707,144 @@ class AsyncSchedulerClient:
         expected = next(item.active_tokens for item in snapshots if item.id == ranked[0].id)
         return instance, endpoint, ranked[0].score, expected
 
+    async def _try_decide_external_policy(
+        self,
+        role: PDRole,
+        req_info: RequestInfo,
+        instances: list[Instance],
+        eligible_instance_ids: set[int],
+        placement_eligible_instance_ids: set[int],
+        active_tokens: dict[int, float],
+        request_active_tokens: float,
+        route_enabled: bool,
+        migration_allowed: bool,
+        placement_seq: int,
+        hard_pin: bool,
+        excluded: set[tuple[int, int]],
+        attempt: int,
+    ) -> tuple[
+        SchedulingDecision | None,
+        tuple[Instance, Endpoint, float, float] | None,
+        AffinitySnapshot | None,
+    ]:
+        """Build one complete v3 snapshot and invoke the policy at most once."""
+        from motor.coordinator.scheduler.runtime.workload_shm.layout import FLAG_BLOCKED
+
+        role_value = getattr(role, "value", None) or "union"
+        runner = self._policy_runners.get(role_value)
+        if runner is None:
+            return None, None, None
+        try:
+            snapshots: list[CandidateSnapshot] = []
+            pairs: dict[CandidateId, tuple[Instance, Endpoint]] = {}
+            generations: dict[CandidateId, int] = {}
+            expected_tokens: dict[CandidateId, float] = {}
+            for instance in instances:
+                if instance.id not in eligible_instance_ids or self.is_instance_blocked(instance.id):
+                    continue
+                for endpoint in instance.get_all_endpoints():
+                    pair = (instance.id, endpoint.id)
+                    meta = self._workload_reader.entry_meta(*pair)
+                    if pair in excluded or meta is None or int(meta.get("flags", 0)) & FLAG_BLOCKED:
+                        continue
+                    identity = CandidateId(*pair)
+                    pairs[identity] = (instance, endpoint)
+                    generations[identity] = int(meta["generation"])
+                    endpoint_tokens = float(endpoint.workload.active_tokens)
+                    expected_tokens[identity] = endpoint_tokens
+                    snapshots.append(
+                        CandidateSnapshot(
+                            id=identity,
+                            active_tokens=endpoint_tokens,
+                            instance_active_tokens=float(
+                                active_tokens.get(
+                                    instance.id,
+                                    instance.gathered_workload.active_tokens,
+                                )
+                            ),
+                            node_address=str(endpoint.ip),
+                            engine_type=str(instance.engine_type or ""),
+                            kv_cache_usage=get_endpoint_kv_cache_usage(instance, endpoint),
+                        )
+                    )
+
+            candidate_instance_ids = {identity.instance_id for identity in pairs}
+            context_eligible = set(eligible_instance_ids) & candidate_instance_ids
+            context_placement_eligible = set(placement_eligible_instance_ids) & candidate_instance_ids
+            runtime = self._get_affinity_runtime()
+            affinity_snapshot = None
+            if runtime is not None:
+                hint_info = getattr(req_info, "agent_hint_info", None)
+                affinity_snapshot = runtime.build_snapshot(
+                    role=role_value,
+                    session_id=getattr(hint_info, "session_id", None),
+                    parent_session_id=getattr(hint_info, "parent_session_id", None),
+                    epoch=getattr(getattr(hint_info, "session_hint", None), "epoch", None),
+                    eligible_instance_ids=context_eligible,
+                    placement_eligible_instance_ids=context_placement_eligible,
+                    instance_active_tokens=active_tokens,
+                    request_active_tokens=request_active_tokens,
+                    route_enabled=route_enabled,
+                    migration_allowed=migration_allowed,
+                    placement_seq=placement_seq,
+                    hard_pin=hard_pin,
+                )
+            if not snapshots:
+                runner.record_fallback("no_eligible_candidates")
+                return None, None, affinity_snapshot
+            data = req_info.req_data
+            token_ids = getattr(req_info, "token_ids", None)
+            selection = SelectionInput(
+                request=RequestContext(
+                    request_id=req_info.req_id,
+                    role=role_value,
+                    model_name=str(data.get("model", "")),
+                    prompt_tokens=len(token_ids) if isinstance(token_ids, list) else 0,
+                    max_output_tokens=data.get("max_completion_tokens", data.get("max_tokens")),
+                    user=data.get("user") if isinstance(data.get("user"), str) else None,
+                    session_id=getattr(getattr(req_info, "agent_hint_info", None), "session_id", None),
+                ),
+                candidates=tuple(snapshots),
+                excluded=frozenset(CandidateId(*pair) for pair in excluded),
+                attempt=attempt,
+                affinity=None if affinity_snapshot is None else affinity_snapshot.context,
+            )
+            decision = await runner.decide(selection)
+            if decision is None:
+                return None, None, affinity_snapshot
+            ranked_choice = None
+            if decision.ranked:
+                first = decision.ranked[0]
+                selected = pairs.get(first.id)
+                meta = None
+                if selected is not None:
+                    meta = self._workload_reader.entry_meta(selected[0].id, selected[1].id)
+                if selected is None or meta is None or int(meta["generation"]) != generations[first.id]:
+                    runner.record_fallback("membership_changed")
+                    decision = replace(decision, ranked=None)
+                else:
+                    ranked_choice = (
+                        selected[0],
+                        selected[1],
+                        first.score,
+                        expected_tokens[first.id],
+                    )
+            return (
+                decision,
+                ranked_choice,
+                affinity_snapshot,
+            )
+        except Exception as exc:
+            runner.record_fallback("snapshot_error")
+            logger.warning(
+                "Scheduling plugin decision preparation failed role=%s req_id=%s error=%s",
+                role_value,
+                req_info.req_id,
+                exc,
+                exc_info=True,
+            )
+            return None, None, None
+
     async def select_and_allocate(
         self,
         role: "PDRole",
@@ -1651,6 +1854,9 @@ class AsyncSchedulerClient:
         required_engine_type: str | None = None,
         required_dispatch_capability: str | None = None,
         _use_plugin: bool = True,
+        _allow_rebalance: bool = True,
+        _skip_affinity_resolution: bool = False,
+        _allow_affinity_pin_fallback: bool = True,
     ) -> tuple[Instance, Endpoint, Workload] | None:
         """Select locally, then CAS-commit on schema-4 SHM (no ALLOCATE_ONLY ZMQ)."""
         from motor.coordinator.scheduler.runtime.workload_shm.layout import FLAG_BLOCKED
@@ -1675,6 +1881,9 @@ class AsyncSchedulerClient:
             obs_collector.record_select(role, configured_policy, "error", time.perf_counter() - t_select_start)
             return None
 
+        if configured_policy == CANDIDATE_POLICY_DYNAMIC_BUCKET and role != PDRole.ROLE_E:
+            self._prepare_local_request_token_ids(req_info)
+
         builtin_policy = get_builtin_endpoint_policy(self._scheduler_type_for_role(role))
         global_affinity = False
         normalized_engine_type = str(required_engine_type or "").strip().lower()
@@ -1688,9 +1897,21 @@ class AsyncSchedulerClient:
         affinity_session_id: str | None = None
         affinity_parent_session_id: str | None = None
         affinity_epoch: int | None = None
+        affinity_expected_own = None
+        affinity_target_session_id: str | None = None
         affinity_outcome = "-"
+        affinity_workload: Workload | None = None
+        affinity_target_owned = False
+        external_migration: MigrationDecision | None = None
+        external_placement: PlacementDecision | None = None
+        external_ranked_choice: tuple[Instance, Endpoint, float, float] | None = None
+        external_pin_revision: int | None = None
+        external_snapshot: AffinitySnapshot | None = None
+        external_ranked_only = False
         constraint = getattr(req_info, "scheduling_constraint", None)
         strict_endpoint_id = constraint.endpoint_for_role(role) if constraint is not None else None
+        manage_request = _is_manage_request(req_info)
+        preserve_own_pin = manage_request or strict_endpoint_id is not None
         target_endpoint_id: int | None = strict_endpoint_id
         if self._session_affinity is not None:
             hint_info = getattr(req_info, "agent_hint_info", None)
@@ -1698,80 +1919,207 @@ class AsyncSchedulerClient:
             affinity_parent_session_id = getattr(hint_info, "parent_session_id", None)
             affinity_epoch = getattr(getattr(hint_info, "session_hint", None), "epoch", None)
 
-        if (
-            target_instance_id is None
-            and self._session_affinity is not None
-            and (affinity_session_id or affinity_parent_session_id)
-            and session_affinity_route_enabled()
-        ):
+        affinity_enabled = self._session_affinity is not None and bool(
+            affinity_session_id or affinity_parent_session_id
+        )
+        plugin_runner = self._policy_runners.get(role_str)
+        semantic_rejection_recorded = False
+
+        def _record_semantic_rejection(_reason: str) -> None:
+            nonlocal semantic_rejection_recorded
+            if plugin_runner is None or semantic_rejection_recorded:
+                return
+            plugin_runner.record_fallback("invalid_output")
+            semantic_rejection_recorded = True
+
+        v3_plugin_active = (
+            _use_plugin and plugin_runner is not None and getattr(plugin_runner, "api_version", None) == 3
+        )
+        route_enabled = session_affinity_route_enabled()
+        placement_eligible: set[int] = set()
+        if target_instance_id is None and not _skip_affinity_resolution and (affinity_enabled or v3_plugin_active):
             pool = await self.get_available_instances(role)
-            eligible = self._affinity_eligible_instance_ids(
-                pool, normalized_engine_type or None, normalized_dispatch_capability or None
+            affinity_role = getattr(role, "value", "")
+            runtime = self._get_affinity_runtime()
+            rebalance_role = runtime is not None and bool(runtime.rebalance_enabled_for(affinity_role))
+            migration_allowed = _allow_rebalance and strict_endpoint_id is None and not manage_request
+            unfiltered_eligible = self._affinity_eligible_instance_ids(
+                pool,
+                normalized_engine_type or None,
+                normalized_dispatch_capability or None,
+                apply_load_gate=False,
             )
-            decision = resolve_session_pin(
-                self._session_affinity,
-                affinity_session_id,
-                affinity_parent_session_id,
-                affinity_epoch,
-                getattr(role, "value", ""),
-                eligible,
+            load_gate_needs_tokens = (
+                getattr(self, "_affinity_load_gate_ratio", 0.0) > 0.0 and len(unfiltered_eligible) > 1
             )
-            affinity_outcome = decision.outcome
-            if decision.instance_id is not None:
-                target_instance_id = decision.instance_id
-                target_endpoint_id = decision.endpoint_id
-                logger.info(
-                    "session affinity %s session_id=%s parent_session_id=%s instance_id=%s req_id=%s",
-                    decision.outcome,
+            active_tokens = (
+                self._instance_active_tokens() if rebalance_role or v3_plugin_active or load_gate_needs_tokens else {}
+            )
+            placement_eligible = self._apply_affinity_load_gate(
+                unfiltered_eligible,
+                active_tokens=active_tokens,
+            )
+            if affinity_enabled or v3_plugin_active:
+                affinity_workload = calculate_request_workload(
+                    role,
+                    req_info,
+                    tokenize=True,
+                    tokenizer_factory=self._local_tokenizer_factory(),
+                )
+                request_active_tokens = float(affinity_workload.active_tokens)
+            else:
+                request_active_tokens = 0.0
+            external_policy_name = "builtin"
+            decision_eligible = unfiltered_eligible
+            decision_placement_eligible = placement_eligible
+            if v3_plugin_active:
+                external_policy_name = plugin_runner.config.name
+                decision, external_ranked_choice, external_snapshot = await self._try_decide_external_policy(
+                    role,
+                    req_info,
+                    list(pool.values()),
+                    unfiltered_eligible,
+                    placement_eligible,
+                    active_tokens,
+                    request_active_tokens,
+                    route_enabled,
+                    bool(migration_allowed and rebalance_role),
+                    self._affinity_placement_seq,
+                    preserve_own_pin,
+                    set(),
+                    0,
+                )
+                if external_snapshot is not None:
+                    decision_eligible = set(external_snapshot.context.eligible_instance_ids)
+                    decision_placement_eligible = set(external_snapshot.context.placement_eligible_instance_ids)
+                    external_pin_revision = external_snapshot.pin_snapshot_revision
+                    if preserve_own_pin and not decision_eligible:
+                        decision_eligible = set(unfiltered_eligible)
+                if decision is not None:
+                    external_migration = decision.migration
+                    external_placement = decision.placement
+                    external_ranked_only = decision.ranked is not None and decision.placement is None
+            placement_load_calls = 0
+
+            def _affinity_place_loads():
+                nonlocal placement_load_calls
+                if placement_load_calls == 0:
+                    placement_load_calls += 1
+                    return active_tokens
+                return self._instance_active_tokens()
+
+            if runtime is not None and affinity_enabled and route_enabled:
+                decision = runtime.resolve(
+                    affinity_role,
                     affinity_session_id,
                     affinity_parent_session_id,
-                    decision.instance_id,
-                    req_info.req_id,
+                    affinity_epoch,
+                    decision_eligible,
+                    active_tokens,
+                    self._affinity_load_gate_ratio,
+                    True,
+                    request_active_tokens=request_active_tokens,
+                    migration_allowed=migration_allowed,
+                    placement_seq=self._affinity_placement_seq,
+                    parent_eligible_instance_ids=decision_placement_eligible,
+                    gated_eligible_instance_ids=(
+                        decision_eligible if preserve_own_pin else decision_placement_eligible
+                    ),
+                    external_migration=external_migration,
+                    external_snapshot=(external_snapshot if external_migration is not None else None),
+                    on_external_rejection=(_record_semantic_rejection if external_migration is not None else None),
                 )
-            elif decision.outcome in NEW_PIN_OUTCOMES and (session_affinity_placement_mode() == PLACEMENT_BALANCED):
-                # Atomic select-and-commit: count-read, selection and pin write
-                # happen under one shared-table critical section, so two workers
-                # in a fresh burst cannot read the same stale counts and double
-                # commit onto one instance (review 194528732).
-                pool_balanced = await self.get_available_instances(role)
-                eligible_balanced = self._affinity_eligible_instance_ids(
-                    pool_balanced, normalized_engine_type or None, normalized_dispatch_capability or None
-                )
-                if hasattr(self._session_affinity, "record_balanced"):
-                    chosen = self._session_affinity.record_balanced(
-                        affinity_session_id,
-                        eligible_balanced,
-                        getattr(role, "value", ""),
-                        affinity_epoch,
-                        self._instance_active_tokens,
-                        self._affinity_placement_seq,
+                affinity_expected_own = decision.expected_own
+                affinity_outcome = decision.outcome
+                if decision.instance_id is not None:
+                    target_instance_id = decision.instance_id
+                    target_endpoint_id = decision.endpoint_id
+                    affinity_target_owned = True
+                    affinity_target_session_id = (
+                        affinity_parent_session_id if decision.outcome == "parent" else affinity_session_id
                     )
-                    self._affinity_placement_seq += 1
-                else:
-                    chosen = await self._select_balanced_affinity_instance(
-                        role, normalized_engine_type, normalized_dispatch_capability
-                    )
-                    if chosen is not None:
-                        self._session_affinity.record(
-                            affinity_session_id,
-                            chosen,
-                            getattr(role, "value", ""),
-                            epoch=affinity_epoch,
-                        )
-                if chosen is not None:
-                    target_instance_id = chosen
+                    if decision.outcome == "migrate":
+                        self._affinity_placement_seq += 1
                     logger.info(
-                        "session affinity %s session_id=%s parent_session_id=%s instance_id=%s "
-                        "req_id=%s placement=balanced",
+                        "session affinity %s session_id=%s parent_session_id=%s instance_id=%s req_id=%s",
                         decision.outcome,
                         affinity_session_id,
                         affinity_parent_session_id,
-                        chosen,
+                        decision.instance_id,
                         req_info.req_id,
                     )
-                else:
+                elif decision.outcome in NEW_PIN_OUTCOMES:
+                    if external_ranked_only and external_ranked_choice is not None:
+                        self._affinity_placement_seq += 1
+                        affinity_target_owned = True
+                        affinity_target_session_id = affinity_session_id
+                        logger.info(
+                            "session affinity %s session_id=%s parent_session_id=%s "
+                            "req_id=%s placement=ranked affinity_policy=%s",
+                            decision.outcome,
+                            affinity_session_id,
+                            affinity_parent_session_id,
+                            req_info.req_id,
+                            external_policy_name,
+                        )
+                        placement = None
+                    else:
+                        placement = runtime.place(
+                            affinity_role,
+                            affinity_session_id,
+                            affinity_parent_session_id,
+                            affinity_epoch,
+                            decision.outcome,
+                            decision_placement_eligible,
+                            _affinity_place_loads,
+                            self._affinity_placement_seq,
+                            external_decision=external_placement,
+                            expected_revision=(
+                                external_snapshot.pin_snapshot_revision + 1
+                                if external_snapshot is not None and decision.outcome in ("stale", "epoch")
+                                else external_pin_revision
+                            ),
+                            external_policy_name=external_policy_name,
+                            on_external_rejection=(
+                                _record_semantic_rejection if external_placement is not None else None
+                            ),
+                        )
+                    if placement is not None and placement.instance_id is not None:
+                        self._affinity_placement_seq += 1
+                        target_instance_id = placement.instance_id
+                        target_endpoint_id = placement.endpoint_id
+                        affinity_target_owned = True
+                        affinity_target_session_id = affinity_session_id
+                        placement_pin = placement.pin
+                        if placement_pin is not None:
+                            affinity_expected_own = placement_pin
+                        logger.info(
+                            "session affinity %s session_id=%s parent_session_id=%s instance_id=%s "
+                            "req_id=%s placement=%s affinity_policy=%s",
+                            decision.outcome,
+                            affinity_session_id,
+                            affinity_parent_session_id,
+                            placement.instance_id,
+                            req_info.req_id,
+                            placement.mode,
+                            placement.policy_name,
+                        )
+                    elif placement is not None and (
+                        decision.outcome in ("stale", "epoch") or placement.mode in ("balanced", "candidate")
+                    ):
+                        logger.info(
+                            "session affinity %s session_id=%s req_id=%s; no %s candidate; fallback to policy",
+                            decision.outcome,
+                            affinity_session_id,
+                            req_info.req_id,
+                            placement.mode,
+                        )
+                        obs_collector.record_degradation(
+                            role, "session_affinity_fallback", time.perf_counter() - t_select_start
+                        )
+                elif decision.outcome in ("stale", "epoch"):
                     logger.info(
-                        "session affinity %s session_id=%s req_id=%s; no balanced candidate; fallback to policy",
+                        "session affinity %s session_id=%s req_id=%s; fallback to policy",
                         decision.outcome,
                         affinity_session_id,
                         req_info.req_id,
@@ -1779,20 +2127,73 @@ class AsyncSchedulerClient:
                     obs_collector.record_degradation(
                         role, "session_affinity_fallback", time.perf_counter() - t_select_start
                     )
-            elif decision.outcome in ("stale", "epoch"):
-                logger.info(
-                    "session affinity %s session_id=%s req_id=%s; fallback to policy",
-                    decision.outcome,
-                    affinity_session_id,
-                    req_info.req_id,
-                )
-                obs_collector.record_degradation(
-                    role, "session_affinity_fallback", time.perf_counter() - t_select_start
-                )
 
-        plugin_choice = None
+        migration_fallback_pin = (
+            affinity_expected_own if affinity_outcome == "migrate" and affinity_expected_own is not None else None
+        )
+
+        async def _fallback_to_own_pin(reason: str):
+            logger.warning(
+                "session affinity migration target failed (%s); retrying own pin session_id=%s req_id=%s",
+                reason,
+                affinity_session_id,
+                req_info.req_id,
+            )
+            return await self.select_and_allocate(
+                role,
+                req_info,
+                required_engine_type=required_engine_type,
+                required_dispatch_capability=required_dispatch_capability,
+                _use_plugin=_use_plugin,
+                _allow_rebalance=False,
+                _allow_affinity_pin_fallback=_allow_affinity_pin_fallback,
+            )
+
+        can_fallback_from_affinity_pin = (
+            _allow_affinity_pin_fallback
+            and affinity_target_session_id is not None
+            and strict_endpoint_id is None
+            and not _is_manage_request(req_info)
+        )
+
+        async def _fallback_to_policy(reason: str):
+            runtime = self._get_affinity_runtime()
+            skip_affinity_resolution = runtime is not None and bool(
+                runtime.drop_session_if_instance(
+                    affinity_target_session_id,
+                    getattr(role, "value", ""),
+                    target_instance_id,
+                    target_endpoint_id,
+                )
+            )
+            logger.warning(
+                "session affinity pin target failed (%s); skip_affinity_resolution=%s and retrying policy "
+                "session_id=%s req_id=%s",
+                reason,
+                skip_affinity_resolution,
+                affinity_target_session_id,
+                req_info.req_id,
+            )
+            obs_collector.record_degradation(role, "session_affinity_fallback", time.perf_counter() - t_select_start)
+            return await self.select_and_allocate(
+                role,
+                req_info,
+                required_engine_type=required_engine_type,
+                required_dispatch_capability=required_dispatch_capability,
+                _use_plugin=_use_plugin,
+                _allow_rebalance=False,
+                _skip_affinity_resolution=skip_affinity_resolution,
+                _allow_affinity_pin_fallback=False,
+            )
+
+        plugin_choice = external_ranked_choice if target_instance_id is None else None
         plugin_runner = self._policy_runners.get(role_str)
-        if _use_plugin and plugin_runner is not None and target_instance_id is None:
+        if (
+            _use_plugin
+            and plugin_runner is not None
+            and target_instance_id is None
+            and getattr(plugin_runner, "api_version", None) != 3
+        ):
             t_plugin = time.perf_counter()
             plugin_choice = await self._try_rank_external_policy(
                 role,
@@ -1821,6 +2222,10 @@ class AsyncSchedulerClient:
             }
             instance = resolve_pinned_instance(instances, target_instance_id)
             if instance is None:
+                if migration_fallback_pin is not None:
+                    return await _fallback_to_own_pin("target_instance_unavailable")
+                if can_fallback_from_affinity_pin:
+                    return await _fallback_to_policy("target_instance_unavailable")
                 logger.warning(
                     "Pinned instance_id=%s not available for role=%s req_id=%s",
                     target_instance_id,
@@ -1862,6 +2267,10 @@ class AsyncSchedulerClient:
                     is_blocked=self.is_instance_blocked,
                 )
             if endpoint is None:
+                if migration_fallback_pin is not None:
+                    return await _fallback_to_own_pin("target_endpoint_unavailable")
+                if can_fallback_from_affinity_pin:
+                    return await _fallback_to_policy("target_endpoint_unavailable")
                 logger.warning(
                     "No endpoint on pinned instance_id=%s role=%s req_id=%s",
                     target_instance_id,
@@ -1902,11 +2311,16 @@ class AsyncSchedulerClient:
         )
         t_alloc_start = time.perf_counter()
 
-        demand = (
-            calculate_demand_workload(role, req_info)
-            if plugin_active
-            else builtin_policy.calculate_demand(role, req_info)
-        )
+        if affinity_target_owned and affinity_workload is not None:
+            demand = affinity_workload
+        elif plugin_active:
+            demand = calculate_demand_workload(role, req_info)
+        else:
+            demand = builtin_policy.calculate_demand(
+                role,
+                req_info,
+                tokenizer_factory=self._local_tokenizer_factory(),
+            )
         token_ids = getattr(req_info, "token_ids", None)
         isl = float(len(token_ids)) if isinstance(token_ids, list) and token_ids else 0.0
         candidate_pairs = [(int(item["instance_id"]), int(item["endpoint_id"])) for item in candidate_endpoints]
@@ -1927,7 +2341,10 @@ class AsyncSchedulerClient:
         # onto the same endpoint. Re-pick the current global min and CAS against the load that
         # decision saw; a concurrent add then CHANGED-retries onto the next emptiest pair.
         # Pinned allocate must keep the pinned pair, so it stays on the validate-only path.
-        use_authoritative = candidate_policy == CANDIDATE_POLICY_LOAD_BALANCE and target_instance_id is None
+        pinned_target = target_instance_id is not None and not plugin_active
+        use_authoritative = (
+            candidate_policy == CANDIDATE_POLICY_LOAD_BALANCE and target_instance_id is None and not pinned_target
+        )
         native = self._workload_reader.native
         if native is None:
             obs_collector.record_allocate(role, "failed", time.perf_counter() - t_alloc_start)
@@ -1939,6 +2356,21 @@ class AsyncSchedulerClient:
                 obs_collector.record_allocate(role, "retry")
                 await self._refresh_cache_from_workload_reader(role)
             if plugin_active and _attempt > 0:
+                if getattr(plugin_runner, "api_version", None) == 3:
+                    obs_collector.record_degradation(
+                        role,
+                        "plugin_fallback",
+                        time.perf_counter() - t_alloc_start,
+                    )
+                    return await self.select_and_allocate(
+                        role,
+                        req_info,
+                        target_instance_id=target_instance_id,
+                        required_engine_type=required_engine_type,
+                        required_dispatch_capability=required_dispatch_capability,
+                        _use_plugin=False,
+                        _allow_rebalance=False,
+                    )
                 plugin_choice = None
                 if _attempt < 3:
                     plugin_choice = await self._try_rank_external_policy(
@@ -2010,7 +2442,7 @@ class AsyncSchedulerClient:
                     normalized_engine_type or None,
                     normalized_dispatch_capability or None,
                 )
-                if selected is None:
+                if selected is None and not pinned_target:
                     selected = select_authoritative_allocate_candidate(
                         ctx,
                         proposed,
@@ -2027,6 +2459,10 @@ class AsyncSchedulerClient:
                     )
                     use_authoritative = True
             if selected is None:
+                if pinned_target and migration_fallback_pin is not None:
+                    return await _fallback_to_own_pin("target_candidate_invalid")
+                if pinned_target and can_fallback_from_affinity_pin:
+                    return await _fallback_to_policy("target_candidate_invalid")
                 obs_collector.record_allocate(role, "failed", time.perf_counter() - t_alloc_start)
                 return None
             out_instance, out_endpoint, selected_score = selected
@@ -2040,6 +2476,13 @@ class AsyncSchedulerClient:
                 obs_collector.record_allocate(role, "failed", time.perf_counter() - t_alloc_start)
                 return None
             if pair in excluded:
+                if pinned_target:
+                    if migration_fallback_pin is not None:
+                        return await _fallback_to_own_pin("target_pair_excluded")
+                    if can_fallback_from_affinity_pin:
+                        return await _fallback_to_policy("target_pair_excluded")
+                    obs_collector.record_allocate(role, "failed", time.perf_counter() - t_alloc_start)
+                    return None
                 use_authoritative = True
                 continue
             committed = self._committed_workload_for(
@@ -2057,6 +2500,13 @@ class AsyncSchedulerClient:
             meta = self._workload_reader.entry_meta(out_instance.id, out_endpoint.id)
             if meta is None or int(meta.get("flags", 0)) & FLAG_BLOCKED:
                 excluded.add(pair)
+                if pinned_target:
+                    if migration_fallback_pin is not None:
+                        return await _fallback_to_own_pin("target_blocked")
+                    if can_fallback_from_affinity_pin:
+                        return await _fallback_to_policy("target_blocked")
+                    obs_collector.record_allocate(role, "failed", time.perf_counter() - t_alloc_start)
+                    return None
                 use_authoritative = True
                 continue
             status, actual = native.cas_add(
@@ -2123,13 +2573,16 @@ class AsyncSchedulerClient:
                     _attempt + 1 if plugin_active else None,
                 )
                 if self._session_affinity is not None and affinity_session_id:
-                    self._session_affinity.record(
-                        affinity_session_id,
-                        out_instance.id,
-                        getattr(role, "value", ""),
-                        epoch=affinity_epoch,
-                        endpoint_id=out_endpoint.id,
-                    )
+                    runtime = self._get_affinity_runtime()
+                    if runtime is not None:
+                        runtime.record_after_allocation(
+                            affinity_session_id,
+                            out_instance.id,
+                            getattr(role, "value", ""),
+                            epoch=affinity_epoch,
+                            endpoint_id=out_endpoint.id,
+                            expected_pin=affinity_expected_own,
+                        )
                     # Retention is recorded on the same request that establishes the
                     # binding — after the pin exists, so the promise can be written
                     # onto the shared slot (design §2.1; review 194528478).
@@ -2144,10 +2597,19 @@ class AsyncSchedulerClient:
                     )
                 return (out_instance, out_endpoint, committed)
             if status == STATUS_CHANGED:
-                use_authoritative = True
+                if not pinned_target:
+                    use_authoritative = True
                 continue
             if status in (STATUS_BLOCKED, STATUS_SLOT_INVALID):
                 excluded.add(pair)
+                if pinned_target:
+                    if migration_fallback_pin is not None:
+                        return await _fallback_to_own_pin("target_blocked")
+                    if can_fallback_from_affinity_pin:
+                        reason = "target_slot_invalid" if status == STATUS_SLOT_INVALID else "target_blocked"
+                        return await _fallback_to_policy(reason)
+                    obs_collector.record_allocate(role, "failed", time.perf_counter() - t_alloc_start)
+                    return None
                 use_authoritative = True
                 continue
             logger.error(
@@ -2156,6 +2618,8 @@ class AsyncSchedulerClient:
                 role_str,
                 req_info.req_id,
             )
+            if migration_fallback_pin is not None:
+                return await _fallback_to_own_pin("target_cas_error")
             obs_collector.record_allocate(role, "failed", time.perf_counter() - t_alloc_start)
             return None
         logger.warning(
@@ -2163,6 +2627,8 @@ class AsyncSchedulerClient:
             role_str,
             req_info.req_id,
         )
+        if migration_fallback_pin is not None:
+            return await _fallback_to_own_pin("cas_retries_exhausted")
         obs_collector.record_allocate(role, "failed", time.perf_counter() - t_alloc_start)
         return None
 
