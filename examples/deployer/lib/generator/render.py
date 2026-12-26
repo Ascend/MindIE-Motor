@@ -20,7 +20,6 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Any
 
-
 logger = logging.getLogger(__name__)
 
 
@@ -534,19 +533,6 @@ def render_listen_port(user_config: dict[str, Any]) -> int:
     return port
 
 
-def role_needs_docker_render(role: str | None) -> bool:
-    """True when this Docker role co-locates Coordinator and needs a Render sibling.
-
-    Omitting ``--role`` is the single-container deploy. That container starts
-    Render itself, so a sibling would bind the same port.
-    """
-    if not role:
-        return False
-    if role in ("coordinator", "coordinator_controller"):
-        return True
-    return False
-
-
 def docker_render_container_name(main_container_name: str) -> str:
     """Sibling container name for Docker-only Render (mirrors K8s sidecar)."""
     return f"{main_container_name}-{RENDER_CONTAINER_NAME}"
@@ -568,6 +554,22 @@ def resolve_render_image(user_config: dict[str, Any]) -> tuple[str, bool]:
     if not isinstance(image, str) or not image.strip():
         raise ValueError("Render image is empty; set render_config.image_name or motor_deploy_config.image_name")
     return image, use_cpu_image
+
+
+def validate_management_render_image(user_config: dict[str, Any]) -> None:
+    """Docker management runs Render inside the management image, without a sidecar."""
+    from .. import constant as C
+
+    if not is_render_enabled(user_config) or _render_config_section(user_config).get(C.IMAGE_NAME, "") == "":
+        return
+    image, _ = resolve_render_image(user_config)
+    management_image = user_config[C.MOTOR_DEPLOY_CONFIG].get(C.IMAGE_NAME, "")
+    if image != management_image:
+        raise ValueError(
+            f"Docker 管理面同容器部署不支持独立 Render 镜像：render_config.image_name={image!r}，"
+            f"motor_deploy_config.image_name={management_image!r}。"
+            "请清空 render_config.image_name 或将其设为管理面镜像，并确保该镜像支持所选 Render 后端。"
+        )
 
 
 def resolve_render_launch_spec(user_config: dict[str, Any], *, local: bool = False) -> RenderLaunchSpec:
@@ -699,6 +701,8 @@ def build_render_exec_argv(user_config: dict[str, Any]) -> list[str]:
 
 def exec_render_in_place(user_config: dict[str, Any]) -> None:
     """Replace this process with vLLM Render (Docker ``--start --role render``)."""
+    if os.environ.get("MOTOR_MANAGEMENT_IN_PROCESS") == "1":
+        validate_management_render_image(user_config)
     spec = resolve_render_launch_spec(user_config)
     os.environ.update(render_runtime_env(spec.use_cpu_image, spec.backend))
     command, args = _build_render_command(

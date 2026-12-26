@@ -490,9 +490,21 @@ class InstanceManager(ThreadSafeSingleton):
         logger.info("Paused instance %s(id:%d)", instance.job_name, instance.id)
         return True
 
-    def remove_instance(self, instance_id: int) -> bool:
+    def deregister(self, job_name: str) -> bool:
+        current = self.get_instance_by_job_name(job_name)
+        if current is None:
+            return False
+        return self.remove_instance(current.id, expected_job_name=job_name)
+
+    def remove_instance(self, instance_id: int, *, expected_job_name: str | None = None) -> bool:
         """Remove an instance immediately and notify observers (Coordinator DEL / FT cleanup)."""
         with self.ins_lock:
+            if expected_job_name is not None:
+                current = self.instances.get(instance_id)
+                if current is None or current.job_name != expected_job_name:
+                    return False
+                if current.nnodes != 1 or current.get_node_managers_num() != 1 or current.has_external_agent():
+                    return False
             instance = self.instances.pop(instance_id, None)
             if instance is None:
                 logger.warning("No instance found to remove for instance ID %d", instance_id)

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 import lib.constant as C
+from lib.docker_utils import role_needs_docker_render
 from lib.generator import k8s_utils
 from lib.generator.coordinator import generate_yaml_coordinator
 from lib.generator.infer_service import (
@@ -34,7 +35,6 @@ from lib.generator.render import (
     configure_render_sidecar,
     is_render_enabled,
     render_runtime_env,
-    role_needs_docker_render,
 )
 from lib.generator.single_container import generate_yaml_single_container
 from lib.utils import load_yaml
@@ -463,6 +463,9 @@ def test_docker_render_exec_argv_matches_run_command():
     assert role_needs_docker_render("prefill") is False
     assert role_needs_docker_render("coordinator") is True
     assert role_needs_docker_render(None) is False
+    split_config = {C.MOTOR_DEPLOY_CONFIG: {C.P_INSTANCES_NUM: 1, C.D_INSTANCES_NUM: 1}}
+    assert role_needs_docker_render("coordinator_controller", split_config) is False
+    assert role_needs_docker_render("coordinator", split_config) is True
     assert render_runtime_env(True, "python")["VLLM_MLA_DISABLE"] == "1"
     disabled = _user_config()
     disabled[C.MOTOR_COORDINATOR_CONFIG][C.RENDER_CONFIG]["enable"] = False

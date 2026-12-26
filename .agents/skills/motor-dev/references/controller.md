@@ -60,6 +60,9 @@ the existing at-least-one-success result contract.
 
 - `POST /controller/register` (`RegisterMsg`): native cold start; Controller allocates the
   instance id, assembles nodes by `job_name`, then sends `StartCmdMsg`.
+- `POST /controller/deregister` (Docker single container only): after local process exit,
+  management.py sends only the job name. InstanceManager removes the current native
+  single-NodeManager instance for that name, without distinguishing successive launches.
 - `POST /controller/adopt_instance` (`AdoptInstanceMsg`): register an **already-running**
   instance for RAS (third-party launcher agent, or NodeManager re-registration). The
   Controller never sends `StartCmd` on this path.

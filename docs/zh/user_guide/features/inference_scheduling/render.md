@@ -35,15 +35,17 @@ Rust 启动时先查找 vLLM 包内的 `vllm-rs`，找不到时使用 `PATH` 中
 }
 ```
 
-`image_name` 为空时复用 `motor_deploy_config.image_name`；使用独立 CPU vLLM 镜像时，在 `render_config.image_name` 中填写镜像名，并确保镜像支持所选后端。
+`image_name` 为空时复用 `motor_deploy_config.image_name`；支持独立 CPU vLLM 镜像的部署方式可在 `render_config.image_name` 中填写镜像名，并确保镜像支持所选后端。
+
+Docker PD 分离和混部使用 `--role management`（兼容 `--role coordinator,controller`）时，Render 与管理面共用镜像，`render_config.image_name` 须留空或与 `motor_deploy_config.image_name` 一致。启用 Render 时若两者不一致，部署器会报错，不会另建 Render 容器。
 
 模型目录和服务名默认从引擎配置获取，无需重复填写。需要使用不同的 Render 本地目录时，在 `render_config.launch_args.model` 中指定；显式填写 `launch_args.served_model_name` 时，须与引擎服务名一致，支持字符串或字符串数组。
 
 | 部署方式 | 启动与生命周期 | 地址和文件准备 |
 |---|---|---|
 | [K8s](../../deployment/k8s/pd_disaggregation_deployment.md) | 随 Coordinator Pod 启动 Render sidecar | `endpoint.host` 仅允许 `127.0.0.1`、`localhost`、`::1`；Render 监听对应地址族的通配地址，以便 Pod IP 健康探针访问。优先复用 Coordinator 已有卷，保留原有 `/mnt` 和权重目录默认挂载 |
-| [Docker 宿主机](../../deployment/docker/host/pd_disaggregation_deployment.md) | 部署管理面时创建配套 Render 容器 | 沿用既有 `/mnt` 和权重目录挂载 |
-| [Docker 云平台](../../deployment/docker/container/pd_disaggregation_deployment.md) | 按脚本回显单独创建容器，以 `--role render` 启动；管理面启停不代替 Render 容器启停 | 管理面指定 `--render-ip <Render 所在服务器 IP>`，允许远程 Render 地址 |
+| [Docker 宿主机](../../deployment/docker/host/pd_disaggregation_deployment.md) | 由管理容器内的 `management.py` 启停 Render | 沿用既有 `/mnt` 和权重目录挂载 |
+| [Docker 云平台](../../deployment/docker/container/pd_disaggregation_deployment.md) | 由管理容器内的 `management.py` 启停 Render | 无需指定 `--render-ip`，请确保模型和分词器文件在管理容器内可访问 |
 | [Docker 单容器](../../deployment/docker/single_container.md) | 由容器内启动流程拉起 Render | 文件须在容器内可访问 |
 
 `endpoint` 是 **Coordinator 连接 Render 的地址**，默认 `127.0.0.1:8100`。Docker 独立 Render 容器允许远程 endpoint，监听地址按其地址族生成。模型、tokenizer 和模板路径须在 Render 镜像或已有挂载中可访问。

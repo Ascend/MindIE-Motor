@@ -83,23 +83,55 @@ fi
 
 apply_patches || exit 1
 
+# Only Docker sets MOTOR_SINGLE_MANAGER. Other launchers still supervise the
+# foreground group. In either case prepare each role in its own subshell.
+components=()
+prepare_component() {
+    local name=$1 label=$2 log_dir
+    export ROLE="$3"
+    shift 3
+    case "$ROLE" in
+        prefill|decode|union)
+            export JOB_NAME="$name" INDEX="${name:1}"
+            export COMPUTE_UNIT_LOG_SUBPATH="${COMPUTE_UNIT_LOG_SUBPATH:+${COMPUTE_UNIT_LOG_SUBPATH}/}${ROLE}-${INDEX}"
+            setup_prometheus_multiproc_dir || exit 1
+            setup_log_paths --role "$ROLE" || exit 1
+            ;;
+        coordinator|controller)
+            setup_log_paths --role "$ROLE" || exit 1
+            ;;
+        *)
+            if [ "$name" = render ]; then
+                export PYTHONPATH="${MOTOR_DEPLOYER_DIR}${PYTHONPATH:+:$PYTHONPATH}"
+            fi
+            if log_dir=$(motor_component_log_dir "$name"); then
+                export MOTOR_LOG_PATH="$log_dir"
+            fi
+            ;;
+    esac
+    if [ -n "${MOTOR_SINGLE_MANAGER:-}" ]; then
+        exec python3 "$MOTOR_SINGLE_MANAGER" _register "$name" "$@"
+    fi
+    motor_announce_logs "$label"
+    motor_capture_stdio "$1"
+    exec "$@"
+}
+
+launch_component() {
+    local name=$1 label=$2
+    if [ -n "${MOTOR_SINGLE_MANAGER:-}" ]; then
+        (prepare_component "$@") || exit 1
+        components+=("$name")
+    else
+        prepare_component "$@" &
+        motor_track_child $! "$label"
+    fi
+}
+
 set_coordinator_env
-
-(
-    export ROLE=coordinator
-    setup_log_paths --role "$ROLE" || exit 1
-    exec python3 -m motor.coordinator.main
-) &
-motor_track_child $!
-
+launch_component coordinator Coordinator coordinator python3 -m motor.coordinator.main
 set_controller_env
-
-(
-    export ROLE=controller
-    setup_log_paths --role "$ROLE" || exit 1
-    exec python3 -m motor.controller.main --config "$USER_CONFIG_PATH"
-) &
-motor_track_child $!
+launch_component controller Controller controller python3 -m motor.controller.main --config "$USER_CONFIG_PATH"
 
 case "${KV_STORE_BACKEND:-}" in
     mooncake)
@@ -109,11 +141,10 @@ case "${KV_STORE_BACKEND:-}" in
         if [ "${KV_STORE_EXTERNAL:-0}" = "1" ]; then
             echo "KV_STORE_EXTERNAL=1: using external mooncake master, skip local mooncake_master"
         else
-            ROLE=kv_store mooncake_master --port "$KV_CACHE_STORE_PORT" \
+            launch_component kv-store "KV Store" kv_store mooncake_master --port "$KV_CACHE_STORE_PORT" \
                 --eviction_high_watermark_ratio "$KV_STORE_EVICTION_HIGH_WATERMARK_RATIO" \
                 --eviction_ratio "$KV_STORE_EVICTION_RATIO" --default_kv_lease_ttl "$DEFAULT_KV_LEASE_TTL" \
-                --metrics_port "${MOONCAKE_METRICS_PORT:-50090}" &
-            motor_track_child $!
+                --metrics_port "${MOONCAKE_METRICS_PORT:-50090}"
         fi
         ;;
     memcache)
@@ -127,8 +158,7 @@ case "${KV_STORE_BACKEND:-}" in
         rewrite_planned_mmc_ports "$CONFIG_PATH/mmc-local-standalone.conf"
         set_kv_store_env
         apply_planned_kv_env
-        ROLE=kv_store python3 "$CONFIGMAP_PATH/kv_store_backends.memcache.memcache_meta_service.py" &
-        motor_track_child $!
+        launch_component kv-store "KV Store" kv_store python3 "$CONFIGMAP_PATH/kv_store_backends.memcache.memcache_meta_service.py"
         ;;
 esac
 
@@ -137,9 +167,8 @@ esac
 # kv_conductor_config.http_server_port is configured.
 if [ -n "${KV_CONDUCTOR_PORT:-}" ]; then
     set_kv_conductor_env
-    ROLE=kv_conductor python3 -m motor.kv_conductor --host "$(kv_conductor_bind_host)" --port "$KV_CONDUCTOR_PORT" &
-    motor_track_child $!
-    echo "pull up kv conductor: ${KV_CONDUCTOR_SERVICE:-$POD_IP}:$KV_CONDUCTOR_PORT"
+    build_kv_conductor_args || exit 2
+    launch_component kv-conductor "KV Conductor" kv_conductor python3 -m motor.kv_conductor "${kv_conductor_args[@]}"
 fi
 
 # RENDER_PORT is exported only by the single-container start script. K8s runs
@@ -149,12 +178,9 @@ if [ -n "${RENDER_PORT:-}" ]; then
         echo "Error: MOTOR_DEPLOYER_DIR is required to start Render in this container."
         exit 1
     fi
-    ROLE=render PYTHONPATH="${MOTOR_DEPLOYER_DIR}${PYTHONPATH:+:$PYTHONPATH}" \
-        python3 -c "from lib.generator.render import exec_render_in_place
+    launch_component render Render render python3 -c "from lib.generator.render import exec_render_in_place
 import json, os
-exec_render_in_place(json.load(open(os.environ['USER_CONFIG_PATH'], encoding='utf-8')))" &
-    motor_track_child $!
-    echo "pull up render: 127.0.0.1:$RENDER_PORT"
+exec_render_in_place(json.load(open(os.environ['USER_CONFIG_PATH'], encoding='utf-8')))"
 fi
 
 if grep -q '"motor_engine_union_config"' "$USER_CONFIG_PATH"; then
@@ -166,16 +192,7 @@ if grep -q '"motor_engine_union_config"' "$USER_CONFIG_PATH"; then
 
     set_union_env
     for i in $(seq 0 $((hybrid_instances_num - 1))); do
-        (
-            export ROLE=union INDEX="$i" JOB_NAME="u$i"
-            export COMPUTE_UNIT_LOG_SUBPATH="${COMPUTE_UNIT_LOG_SUBPATH:+${COMPUTE_UNIT_LOG_SUBPATH}/}union-${INDEX}"
-
-            setup_prometheus_multiproc_dir || exit 1
-            setup_log_paths --role "$ROLE" || exit 1
-            exec python3 -m motor.node_manager.main
-        ) &
-        motor_track_child $!
-        echo "pull up instance: ROLE=union INDEX=$i JOB_NAME=u$i python3 -m motor.node_manager.main &"
+        launch_component "u$i" "Union u$i" union python3 -m motor.node_manager.main
     done
 else
     p_instances_num=$(grep '"p_instances_num"' "$USER_CONFIG_PATH" | sed 's/.*:[[:space:]]*\([0-9.]*\).*/\1/')
@@ -183,32 +200,18 @@ else
 
     set_prefill_env
     for i in $(seq 0 $((p_instances_num - 1))); do
-        (
-            export ROLE=prefill INDEX="$i" JOB_NAME="p$i"
-            export COMPUTE_UNIT_LOG_SUBPATH="${COMPUTE_UNIT_LOG_SUBPATH:+${COMPUTE_UNIT_LOG_SUBPATH}/}prefill-${INDEX}"
-
-            setup_prometheus_multiproc_dir || exit 1
-            setup_log_paths --role "$ROLE" || exit 1
-            exec python3 -m motor.node_manager.main
-        ) &
-        motor_track_child $!
-        echo "pull up instance: ROLE=prefill INDEX=$i JOB_NAME=p$i python3 -m motor.node_manager.main &"
+        launch_component "p$i" "Prefill p$i" prefill python3 -m motor.node_manager.main
     done
 
     set_decode_env
     for i in $(seq 0 $((d_instances_num - 1))); do
-        (
-            export ROLE=decode INDEX="$i" JOB_NAME="d$i"
-            export COMPUTE_UNIT_LOG_SUBPATH="${COMPUTE_UNIT_LOG_SUBPATH:+${COMPUTE_UNIT_LOG_SUBPATH}/}decode-${INDEX}"
-
-            setup_prometheus_multiproc_dir || exit 1
-            setup_log_paths --role "$ROLE" || exit 1
-            exec python3 -m motor.node_manager.main
-        ) &
-        motor_track_child $!
-        echo "pull up instance: ROLE=decode INDEX=$i JOB_NAME=d$i python3 -m motor.node_manager.main &"
+        launch_component "d$i" "Decode d$i" decode python3 -m motor.node_manager.main
     done
 fi
 
-motor_supervise_children
+if [ -n "${MOTOR_SINGLE_MANAGER:-}" ]; then
+    python3 "$MOTOR_SINGLE_MANAGER" _deploy "${components[@]}"
+else
+    motor_supervise_children
+fi
 exit $?

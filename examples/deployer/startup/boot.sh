@@ -12,6 +12,12 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
+# Docker snapshots the final argv and environment. Other launchers run the same argv directly.
+motor_launch=()
+if [ -n "${MOTOR_DOCKER_MANAGER:-}" ]; then
+    motor_launch=(python3 "$MOTOR_DOCKER_MANAGER" _launch "${ROLE//_/-}")
+fi
+
 case "$ROLE" in
     "SINGLE_CONTAINER")
         source "$SCRIPT_DIR/all_combine_in_single_container.sh"

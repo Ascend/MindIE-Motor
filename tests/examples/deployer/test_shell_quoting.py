@@ -121,7 +121,7 @@ def test_controller_preserves_config_path(tmp_path, single_container):
 set_controller_env() { :; }; setup_log_paths() { :; }
 setup_prometheus_multiproc_dir() { :; }
 set_cann_env() { :; }; is_a5_hardware() { return 1; }
-apply_patches() { :; }; set_coordinator_env() { :; }; motor_track_helper() { :; }
+apply_patches() { :; }; set_coordinator_env() { :; }
 motor_track_child() { :; }; set_prefill_env() { :; }; set_decode_env() { :; }
 motor_supervise_children() { wait; }
 """

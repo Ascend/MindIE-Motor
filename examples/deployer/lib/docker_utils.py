@@ -22,7 +22,6 @@ import os
 import re
 import socket
 import subprocess
-import threading
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
@@ -387,9 +386,15 @@ class DockerDeployParams:
     render_enabled: bool = False
     render_port: int = 8100
     probe_ips: dict[str, list[str]] = field(default_factory=dict)
+    management_in_process: bool = False
     # CCAE Reporter publishes these Controller ports to the reporter container.
     controller_api_port: int = DEFAULT_CONTROLLER_API_PORT
     controller_obs_port: int = DEFAULT_CONTROLLER_OBS_PORT
+    kv_conductor_identity_mode: str = "legacy"
+
+    def is_management(self, identity: "DockerRuntimeIdentity | None") -> bool:
+        """Whether the combined management role also runs its dependencies locally."""
+        return bool(self.management_in_process and identity and identity.role == ROLE_COORDINATOR_CONTROLLER)
 
 
 def _known_hardware_types() -> list[str]:
@@ -607,6 +612,11 @@ def derive_params(user_config: dict, *, probe_ips: dict[str, list[str]]) -> Dock
     kv_store_enabled, kv_store_env = _derive_kv_store_env(user_config)
     dshm_size = _derive_dshm_size(deploy_config)
     conductor_enabled = kv_conductor_enabled(user_config)
+    conductor_mode = "legacy"
+    if conductor_enabled:
+        from lib.generator.kv_conductor import normalize_kv_conductor_config
+
+        conductor_mode = normalize_kv_conductor_config(user_config).get("identity_mode", "legacy")
     conductor_port = kv_conductor_http_port(user_config) or DEFAULT_KV_CONDUCTOR_PORT
     render_on = is_render_enabled(user_config)
     render_port = render_listen_port(user_config) if render_on else 8100
@@ -628,9 +638,11 @@ def derive_params(user_config: dict, *, probe_ips: dict[str, list[str]]) -> Dock
         dshm_size=dshm_size,
         kv_conductor_enabled=conductor_enabled,
         kv_conductor_port=conductor_port,
+        kv_conductor_identity_mode=conductor_mode,
         render_enabled=render_on,
         render_port=render_port,
         probe_ips=probe_ips,
+        management_in_process=management_processes_share_container(user_config),
         controller_api_port=controller_api_port,
         controller_obs_port=controller_obs_port,
     )
@@ -683,16 +695,18 @@ _ENGINE_SECTION = {
     "decode": C.MOTOR_ENGINE_DECODE_CONFIG,
     "union": C.MOTOR_ENGINE_UNION_CONFIG,
 }
+ROLE_MANAGEMENT = "management"
 _ROLE_ALIASES = {
+    ROLE_MANAGEMENT: ROLE_COORDINATOR_CONTROLLER,
     "coordinator,controller": ROLE_COORDINATOR_CONTROLLER,
     "controller,coordinator": ROLE_COORDINATOR_CONTROLLER,
 }
+_MANAGEMENT_ROLE_HELP = "management is the management container. coordinator,controller selects the same container."
 
 
 _CONTROL_ENGINE_SPLIT = (
     "Control-plane and engine cannot share a container. "
-    "Use --role coordinator,controller (or coordinator / controller) in one container, "
-    "and --role prefill/decode/union in another."
+    "Use --role management in one container, and --role prefill/decode/union in another."
 )
 
 
@@ -731,8 +745,8 @@ def _compose_role_from_tokens(tokens: list[str]) -> str:
             others.append(mapped)
         else:
             raise ValueError(
-                f"Unknown --role '{token}'. Valid: {', '.join(DOCKER_MULTI_ROLES)}. "
-                "coordinator,controller is an alias for coordinator_controller."
+                f"Unknown --role '{token}'. Valid: {ROLE_MANAGEMENT}, {', '.join(DOCKER_MULTI_ROLES)}. "
+                + _MANAGEMENT_ROLE_HELP
             )
     control = list(dict.fromkeys(control))
     others = list(dict.fromkeys(others))
@@ -769,15 +783,51 @@ def normalize_docker_role(role: str | None) -> str | None:
     return _compose_role_from_tokens([token for token in compact.split(",") if token])
 
 
-def role_needs_docker_kv_conductor(role: str | None) -> bool:
-    """True when this Docker role co-locates Coordinator (owns motor-kvc)."""
+def management_processes_share_container(user_config: dict | None) -> bool:
+    """PD separation and PD hybrid keep management in the coordinator_controller container.
+
+    Single-container deploys do not. That mode already starts the whole service in one container.
+    """
+    if not isinstance(user_config, dict):
+        return False
+    deploy = user_config.get(C.MOTOR_DEPLOY_CONFIG)
+    if not isinstance(deploy, dict):
+        return False
+    if deploy.get(C.DEPLOY_MODE_CONFIG_KEY) == C.DEPLOY_MODE_SINGLE_CONTAINER:
+        return False
+    return C.P_INSTANCES_NUM in deploy or C.D_INSTANCES_NUM in deploy or C.HYBRID_INSTANCES_NUM in deploy
+
+
+def role_needs_docker_render(role: str | None, user_config: dict | None = None) -> bool:
+    """True when this Docker role co-locates Coordinator and needs a Render sibling.
+
+    Omitting ``--role`` is the single-container deploy. That container starts
+    Render itself, so a sibling would bind the same port. PD separation and PD
+    hybrid start Render inside the coordinator_controller container instead of a sibling.
+    """
+    if not role:
+        return False
+    if role not in ("coordinator", "coordinator_controller"):
+        return False
+    if role == "coordinator_controller" and management_processes_share_container(user_config):
+        return False
+    return True
+
+
+def role_needs_docker_kv_conductor(role: str | None, user_config: dict | None = None) -> bool:
+    """True when this Docker role co-locates Coordinator and still uses a motor-kvc container."""
     if not role:
         return False
     try:
         normalized = normalize_docker_role(role)
     except ValueError:
         return False
-    return control_role_of(normalized) in ("coordinator", ROLE_COORDINATOR_CONTROLLER)
+    control = control_role_of(normalized)
+    if control not in ("coordinator", ROLE_COORDINATOR_CONTROLLER):
+        return False
+    if control == ROLE_COORDINATOR_CONTROLLER and management_processes_share_container(user_config):
+        return False
+    return True
 
 
 def docker_kv_conductor_container_name() -> str:
@@ -1077,26 +1127,30 @@ def resolve_runtime_identity(
             _require_ip(address, f"--{service}-ip")
 
     if kv_store_enabled:
-        if engine == "kv_store":
-            resolved_kvs = resolved_kvs or resolved_pod_ip
-        else:
-            resolved_kvs = _require_ip(resolved_kvs, "--kv-store-ip")
+        # kv_store listens on the management host: --pod-ip there, --coordinator-ip elsewhere.
+        if not resolved_kvs and (engine == "kv_store" or control == ROLE_COORDINATOR_CONTROLLER):
+            resolved_kvs = resolved_pod_ip
+        elif not resolved_kvs and has_engine and resolved_coord:
+            resolved_kvs = resolved_coord
+        resolved_kvs = _require_ip(resolved_kvs, "--kv-store-ip")
     elif resolved_kvs:
         raise ValueError("--kv-store-ip was set but KV Cache Store is disabled in user_config.")
 
     if kv_conductor_enabled:
-        if engine == ROLE_KV_CONDUCTOR:
-            resolved_kvc = resolved_kvc or resolved_pod_ip
-        elif not resolved_kvc and infer_sidecar_ips and control in ("coordinator", ROLE_COORDINATOR_CONTROLLER):
+        # Conductor listens on the management host: --pod-ip there, --coordinator-ip elsewhere.
+        # A split --role coordinator still uses a separate motor-kvc, so container --start must pass the flag.
+        if not resolved_kvc and (engine == ROLE_KV_CONDUCTOR or control == ROLE_COORDINATOR_CONTROLLER):
             resolved_kvc = resolved_pod_ip
+        elif not resolved_kvc and infer_sidecar_ips and control == "coordinator":
+            resolved_kvc = resolved_pod_ip
+        elif not resolved_kvc and has_engine and resolved_coord:
+            resolved_kvc = resolved_coord
         elif not resolved_kvc and infer_sidecar_ips:
             resolved_kvc = resolved_coord
-            if not resolved_kvc:
-                raise ValueError("--kv-conductor-ip is required when it cannot be inferred from --coordinator-ip.")
-        elif not resolved_kvc:
+        if not resolved_kvc:
             raise ValueError(
-                "--kv-conductor-ip is required when KV Conductor is enabled. "
-                "Container deploy does not assume where the user created motor-kvc."
+                "--kv-conductor-ip is required when KV Conductor is enabled "
+                "and it cannot be inferred from --pod-ip or --coordinator-ip."
             )
     elif resolved_kvc:
         raise ValueError("--kv-conductor-ip was set but kv_conductor_config.http_server_port is missing.")
@@ -1636,10 +1690,9 @@ def ensure_docker_render_sidecar(main_container_name: str, user_config: dict, ro
         build_docker_render_run_argv,
         docker_render_container_name,
         resolve_render_image,
-        role_needs_docker_render,
     )
 
-    if not role_needs_docker_render(role) or not is_render_enabled(user_config):
+    if not role_needs_docker_render(role, user_config) or not is_render_enabled(user_config):
         return None
     if not docker_available():
         raise ValueError("docker is not available on this host; cannot create Render sidecar container.")
@@ -1674,23 +1727,11 @@ def ensure_docker_render_sidecar(main_container_name: str, user_config: dict, ro
 
 
 def start_devices_marker(devices: str | None) -> str:
-    """Canonical MOTOR_START_DEVICES value, same string as start_motor.sh export.
-
-    Empty when ``devices`` is omitted. Used both in the generated script and in
-    the docker_deploy parent so --start cleanup can tell this instance from a
-    sibling in the same container.
-    """
+    """Canonical device list for the engine environment and instance conflict checks."""
     raw = (devices or "").strip()
     if not raw:
         return ""
     return ",".join(str(device_id) for device_id in parse_visible_device_ids(raw))
-
-
-def isolate_start_devices(role: str | None, devices: str | None) -> str:
-    """Marker for in-container engine --start --devices; empty for control roles."""
-    if engine_role_of(role) is None:
-        return ""
-    return start_devices_marker(devices)
 
 
 def _device_env_lines(devices: str | None) -> list[str]:
@@ -1810,10 +1851,27 @@ def render_start_motor_sh(
     # RENDER_PORT is the switch the single-container script uses to start vLLM
     # Render in this process. K8s leaves it unset and keeps the sidecar container.
     render_env: list[str] = []
-    if identity is None and params.render_enabled:
-        render_env.append(f'export RENDER_PORT="{params.render_port}"')
+    if params.is_management(identity):
+        # PD separation and PD hybrid start Render, KV Conductor and kv_store in this
+        # container. The ports are the switches coordinator_controller.sh checks.
+        lines_extra_in_process = ['export MOTOR_MANAGEMENT_IN_PROCESS="1"']
+        if params.kv_conductor_enabled:
+            kv_env[C.ENV_KV_CONDUCTOR_SERVICE] = ip
+            kv_env["KV_CONDUCTOR_PORT"] = str(params.kv_conductor_port)
+        if params.kv_store_enabled and str(kv_env.get(C.ENV_KV_STORE_EXTERNAL, "0")) != "1":
+            kv_env[C.ENV_KVS_MASTER_SERVICE] = ip
+        if deployer_dir:
+            lines_extra_in_process.append(f'export MOTOR_DEPLOYER_DIR="{os.path.abspath(deployer_dir)}"')
+        if params.render_enabled:
+            lines_extra_in_process.append(f'export RENDER_PORT="{params.render_port}"')
+    else:
+        lines_extra_in_process = []
+    if identity is None:
+        if params.render_enabled:
+            render_env.append(f'export RENDER_PORT="{params.render_port}"')
         if deployer_dir:
             render_env.append(f'export MOTOR_DEPLOYER_DIR="{os.path.abspath(deployer_dir)}"')
+            render_env.append('export MOTOR_SINGLE_MANAGER="$MOTOR_DEPLOYER_DIR/management.py"')
     lines = [
         "#!/bin/bash",
         "set -e",
@@ -1846,9 +1904,12 @@ def render_start_motor_sh(
             "",
         ]
     )
+    if "KV_CONDUCTOR_PORT" in kv_env:
+        kv_env["KV_CONDUCTOR_IDENTITY_MODE"] = params.kv_conductor_identity_mode
     for key, value in kv_env.items():
         lines.append(f'export {key}="{value}"')
     lines.extend(render_env)
+    lines.extend(lines_extra_in_process)
     lines.extend(_device_env_lines(devices if isolate else None))
     lines.extend(
         [
@@ -1982,145 +2043,6 @@ def _render_container_op(name: str, op: str) -> None:
     if status in (204, 304):
         return
     raise ValueError(f"docker {op} {name} failed: HTTP {status} {body[:200]!r}")
-
-
-def take_docker_log_frames(data: bytes) -> tuple[bytes, bytes]:
-    """Split a non-TTY Docker logs buffer into payload and an incomplete tail."""
-    out = bytearray()
-    index = 0
-    while index + 8 <= len(data):
-        size = int.from_bytes(data[index + 4 : index + 8], "big")
-        if size > 16 * 1024 * 1024:
-            raise ValueError("docker logs frame too large")
-        if index + 8 + size > len(data):
-            break
-        out += data[index + 8 : index + 8 + size]
-        index += 8 + size
-    return bytes(out), data[index:]
-
-
-def decode_docker_log_frames(data: bytes) -> bytes:
-    """Strip the 8-byte multiplex headers from a complete non-TTY Docker logs body."""
-    payload, _leftover = take_docker_log_frames(data)
-    return payload
-
-
-class RenderLogFollow:
-    """Copy one Render container's stdout/stderr into a file for this --start.
-
-    ``since`` is a UNIX timestamp taken before ``docker restart``, so the file
-    gets this run and not the container's older history. ``docker logs -f``
-    keeps running after the container stops, so ``stop`` closes it.
-    """
-
-    def __init__(self, container_name: str, log_path: str, since: str):
-        self.container_name = container_name
-        self.log_path = log_path
-        self.since = since
-        self._fh = None
-        self._proc: subprocess.Popen | None = None
-        self._thread: threading.Thread | None = None
-        self._conn: http.client.HTTPConnection | None = None
-        self._stop = threading.Event()
-        self._lock = threading.Lock()
-        self._stopped = False
-
-    def start(self) -> None:
-        self._fh = open(self.log_path, "ab")  # noqa: SIM115  # pylint: disable=consider-using-with
-        if docker_available():
-            self._proc = subprocess.Popen(  # nosec B607  # pylint: disable=consider-using-with
-                ["docker", "logs", "-f", "--since", self.since, self.container_name],
-                stdout=self._fh,
-                stderr=subprocess.STDOUT,
-            )
-            return
-        if not os.path.exists(DOCKER_SOCK):
-            self._write(b"docker is not available; Render logs were not captured\n")
-            return
-        self._thread = threading.Thread(target=self._stream_unix, name="render-log-follow", daemon=True)
-        self._thread.start()
-
-    def stop(self) -> None:
-        with self._lock:
-            if self._stopped:
-                return
-            self._stopped = True
-        self._stop.set()
-        conn = self._conn
-        if conn is not None:
-            try:
-                conn.close()
-            except OSError:
-                pass
-        thread = self._thread
-        if thread is not None:
-            thread.join(timeout=2)
-        proc = self._proc
-        self._proc = None
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=1)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=1)
-        with self._lock:
-            handle = self._fh
-            self._fh = None
-        if handle is not None:
-            try:
-                handle.flush()
-                handle.close()
-            except OSError:
-                pass
-
-    def _write(self, data: bytes) -> None:
-        if not data:
-            return
-        with self._lock:
-            handle = self._fh
-            if handle is None:
-                return
-            handle.write(data)
-            handle.flush()
-
-    def _stream_unix(self) -> None:
-        conn = _UnixHTTPConnection(DOCKER_SOCK, timeout=None)
-        self._conn = conn
-        try:
-            name = quote(self.container_name, safe="")
-            path = f"{_DOCKER_API}/containers/{name}/logs?follow=1&stdout=1&stderr=1&since={quote(self.since, safe='')}"
-            conn.request("GET", path)
-            resp = conn.getresponse()
-            if resp.status != 200:
-                err = resp.read(512)
-                self._write(f"docker logs failed: HTTP {resp.status} {err!r}\n".encode())
-                return
-            buf = b""
-            while not self._stop.is_set():
-                try:
-                    chunk = resp.read(4096)
-                except (OSError, http.client.HTTPException):
-                    break
-                if not chunk:
-                    break
-                buf += chunk
-                try:
-                    payload, buf = take_docker_log_frames(buf)
-                except ValueError as exc:
-                    self._write(f"{exc}\n".encode())
-                    return
-                self._write(payload)
-        except (OSError, http.client.HTTPException) as exc:
-            self._write(f"docker logs failed: {exc}\n".encode())
-        finally:
-            try:
-                conn.close()
-            except OSError:
-                pass
 
 
 def restart_docker_kv_conductor_sidecar() -> str:

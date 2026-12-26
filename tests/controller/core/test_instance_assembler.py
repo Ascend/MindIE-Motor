@@ -2944,6 +2944,36 @@ def test_register_msg_nnodes_stored_in_metadata(instance_assembler, test_config)
     assert metadata.nnodes == 3, f"Expected nnodes=3, got {metadata.nnodes}"
 
 
+def test_deregister_allows_immediate_registration_by_job_name(instance_assembler, test_config, mock_config):
+    manager = InstanceManager(mock_config)
+    msg = create_dp_rank_msg("p0", test_config["pod_ip1"], dp_size=1)
+    assert instance_assembler.register(msg) == 0
+    instance = instance_assembler.instances.pop("p0").instance
+    manager.add_instance(instance)
+    instance.update_instance_status(InsStatus.ACTIVE)
+    assert instance_assembler.register(msg) == -1
+    assert not manager.deregister("d0")
+    with patch.object(manager, "notify") as notify:
+        assert manager.deregister("p0")
+        notify.assert_called_once()
+    assert instance.status == InsStatus.DELETED
+    assert instance_assembler.register(msg) == 0
+
+
+def test_deregister_rejects_shared_instance(instance_assembler, test_config, mock_config):
+    manager = InstanceManager(mock_config)
+    msg = create_dp_rank_msg("p0", test_config["pod_ip1"], dp_size=1)
+    instance_assembler.register(msg)
+    instance = instance_assembler.instances.pop("p0").instance
+    manager.add_instance(instance)
+    instance.nnodes = 2
+    assert not manager.deregister("p0")
+    instance.nnodes = 1
+    instance.add_node_mgr(test_config["pod_ip2"], "8088")
+    assert not manager.deregister("p0")
+    assert manager.find_instance(instance.id) is instance
+
+
 def test_register_msg_nnodes_default(instance_assembler, test_config):
     """Test that nnodes defaults to 1 when not specified"""
     job_name = "test_nnodes_default_reg"

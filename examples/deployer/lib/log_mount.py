@@ -10,9 +10,25 @@
 
 """Resolve the common log root and apply it to existing log mounts."""
 
+import os
+import sys
 from pathlib import PurePosixPath
 
 DEFAULT_LOG_ROOT = "/root/ascend/log"
+
+
+def print_log_tail(path, start=0):
+    """Show only this launch's diagnostics, bounding reads even for long lines."""
+    try:
+        with open(path, "rb") as log:
+            end = log.seek(0, os.SEEK_END)
+            log.seek(max(start, end - 16384))
+            lines = log.read(16384).splitlines()[-30:]
+    except OSError as exc:
+        print(f"Cannot read {path}: {exc}", file=sys.stderr)
+        return
+    if lines:
+        print(b"\n".join(lines).decode("utf-8", errors="replace"), file=sys.stderr)
 
 
 def common_log_root(env_config):

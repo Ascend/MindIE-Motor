@@ -10,4 +10,4 @@
 # See the Mulan PSL v2 for more details.
 
 MEMCACHE_HOME="$(dirname "${BASH_SOURCE[0]}")"
-python3 "$MEMCACHE_HOME/kv_store_backends.memcache.memcache_meta_service.py"
+"${motor_launch[@]}" python3 "$MEMCACHE_HOME/kv_store_backends.memcache.memcache_meta_service.py"

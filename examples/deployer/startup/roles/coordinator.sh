@@ -25,6 +25,5 @@ fi
 
  set_cann_env
 
-# Start the reporter before setting Motor's derived log path so it does not inherit it.
 setup_log_paths --role coordinator || exit 1
-python3 -m motor.coordinator.main
+"${motor_launch[@]}" python3 -m motor.coordinator.main

@@ -21,16 +21,14 @@ import os
 import shlex
 import sys
 
-from lib import constant as C
 from lib.docker_utils import (
-    DOCKER_KV_CONDUCTOR_NAME,
     configured_probe_ips,
     kv_conductor_enabled,
     kv_store_enabled,
-    npu_docker_card_count,
     validate_docker_kv_conductor,
 )
 from lib.ccae import ccae_reporter_enabled
+from lib.generator.render import validate_management_render_image
 
 INSTANCE_NUM_MAX = 16
 DEPLOY_MODE_SINGLE_CONTAINER = "single_container"
@@ -86,22 +84,26 @@ _HOST_IP = '"<本机IP>"'
 _NIC = '"<本机网卡>"'
 _SERVER1_IP = '"<服务器1 IP>"'
 _KV_CONDUCTOR_IP = '"<KV Conductor所在服务器IP>"'
-_RENDER_IP = '"<Render所在服务器IP>"'
 _MANAGEMENT_NAME = "motor-ctrl"
 
 
-def _management_title(*, render_enabled: bool, kv_conductor: bool, in_container: bool = False) -> str:
-    extra: list[str] = []
-    if render_enabled:
-        from lib.generator.render import docker_render_container_name
-
-        extra.append(f"Render容器【{docker_render_container_name(_MANAGEMENT_NAME)}】")
-    if kv_conductor:
-        extra.append(f"KV Conductor容器【{DOCKER_KV_CONDUCTOR_NAME}】")
-    if not extra or in_container:
+def _management_title(
+    *,
+    render_enabled: bool,
+    kv_conductor: bool,
+    kv_store: bool,
+    in_container: bool,
+) -> str:
+    if not (in_container or render_enabled or kv_conductor or kv_store):
         return "管理面"
-    launched = " ".join([f"管理面容器【{_MANAGEMENT_NAME}】", *extra])
-    return f"管理面（以下命令会同时拉起 {launched}）"
+    parts = ["Coordinator", "Controller"]
+    if render_enabled:
+        parts.append("Render")
+    if kv_conductor:
+        parts.append("KV Conductor")
+    if kv_store:
+        parts.append("kv_store")
+    return "管理面（同一容器部署" + "、".join(parts) + "等组件）"
 
 
 def _format(
@@ -110,14 +112,11 @@ def _format(
     config_dir: str,
     shared: list[tuple[str, list[str]]] | None = None,
 ) -> str:
-    """servers 每项独占一台。shared 是管理面、kv_store，固定放在服务器 1，不另计。"""
-    shared = list(shared or [])
     lines = [f"预计使用 {len(servers)} 台服务器。", ""]
-    if shared and servers:
-        for title, argv in shared:
-            lines.append(f"服务器 1：{title}")
-            lines.append(_shell_command(deployer_py, config_dir, argv))
-            lines.append("")
+    for title, argv in shared or []:
+        lines.append(f"服务器 1：{title}")
+        lines.append(_shell_command(deployer_py, config_dir, argv))
+        lines.append("")
     for index, (title, argv) in enumerate(servers, start=1):
         lines.append(f"服务器 {index}：{title}")
         lines.append(_shell_command(deployer_py, config_dir, argv))
@@ -129,73 +128,18 @@ def _argv_value(argv: list[str], flag: str) -> str:
     return argv[argv.index(flag) + 1]
 
 
-def _engine_template_name(hardware_type: object) -> str:
-    """容器内创建清单里，推理容器对应的 docker run 模板名。"""
-    if not isinstance(hardware_type, str) or not hardware_type:
-        return "推理容器模板"
-    try:
-        if hardware_type in C.HARDWARE_TYPE_A5_POD16:
-            return "ENTER_DOCKER_RUN_A5_POD16"
-        if npu_docker_card_count(hardware_type) == 16:
-            return "ENTER_DOCKER_RUN_A3"
-        if hardware_type in C.HARDWARE_TYPE_A5:
-            return "ENTER_DOCKER_RUN_A5"
-    except ValueError:
-        return "推理容器模板"
-    return "ENTER_DOCKER_RUN_A2"
-
-
-def _shared_template(title: str) -> str:
-    if title == "kv_store":
-        return "ENTER_DOCKER_RUN_KVS"
-    return "ENTER_DOCKER_RUN_CTRL"
-
-
-def _optional_container_plans(
-    user_config: dict, main_name: str, *, kv_conductor: bool, probe_services: set[str]
-) -> list[tuple[int, str, str, str, list[str]]]:
-    """Render 与 KV Conductor 跟管理面同机，只出现在容器内方案里。"""
-    from lib.generator.render import docker_render_container_name, is_render_enabled
-
-    plans: list[tuple[int, str, str, str, list[str]]] = []
-    if is_render_enabled(user_config):
-        name = docker_render_container_name(main_name)
-        plans.append(
-            (
-                1,
-                "Render",
-                name,
-                "ENTER_DOCKER_RUN_CTRL",
-                ["--start", "--container-name", name, "--role", "render"],
-            )
-        )
-    if kv_conductor:
-        argv = [
-            "--start",
-            "--container-name",
-            DOCKER_KV_CONDUCTOR_NAME,
-            "--role",
-            "kv_conductor",
-            "--pod-ip",
-            _HOST_IP,
-            "--nic-name",
-            _NIC,
-        ]
-        _append_direct_targets(argv, probe_services, _SERVER1_IP)
-        plans.append((1, "KV Conductor", DOCKER_KV_CONDUCTOR_NAME, "ENTER_DOCKER_RUN_CTRL", argv))
-    return plans
+def _management_note(title: str) -> str:
+    prefix = "管理面（"
+    if title.startswith(prefix) and title.endswith("）"):
+        return title[len("管理面") :]
+    return ""
 
 
 def _container_hint(title: str) -> str:
     """容器规划里，容器名后面的一句用途说明。"""
-    if title == "管理面":
-        return "管理面容器。"
-    if title == "kv_store":
-        return "池化后端。"
-    if title == "Render":
-        return "Render分词器。"
-    if title == "KV Conductor":
-        return "KV Cache索引。"
+    note = _management_note(title)
+    if title == "管理面" or note:
+        return f"管理面容器{note}。"
     if title == "单容器":
         return "单容器。"
     if title.startswith("Prefill"):
@@ -208,12 +152,12 @@ def _container_hint(title: str) -> str:
 
 
 def _format_in_container(
-    plans: list[tuple[int, str, str, str, list[str]]],
+    plans: list[tuple[int, str, str, list[str]]],
     deployer_py: str,
     config_dir: str,
     server_count: int,
 ) -> str:
-    """plans 每项是 (服务器序号, 标题, 容器名, 模板名, 启动参数)。"""
+    """plans 每项是 (服务器序号, 标题, 容器名, 启动参数)。"""
     lines = [
         "容器内部署。先在对应服务器创建容器，再进入该容器执行启动命令。",
         "本命令只打印计划，不创建容器，也不启动服务。",
@@ -224,7 +168,7 @@ def _format_in_container(
         "",
     ]
     grouped: dict[int, list[tuple[str, str]]] = {}
-    for server, title, container, _template, _argv in plans:
+    for server, title, container, _argv in plans:
         grouped.setdefault(server, []).append((title, container))
     for server in range(1, server_count + 1):
         items = grouped.get(server)
@@ -235,10 +179,15 @@ def _format_in_container(
             lines.append(f"- {container}：{_container_hint(title)}")
         lines.append("")
     lines.extend(["在各个容器中执行以下启动命令。", ""])
-    for server, title, container, _template, argv in plans:
-        label = title if title.endswith("容器") else f"{title}容器"
+    for server, title, container, argv in plans:
+        note = _management_note(title)
+        if title == "管理面" or note:
+            heading = f"创建管理面容器 {container}{note}"
+        else:
+            label = title if title.endswith("容器") else f"{title}容器"
+            heading = f"创建{label} {container}"
         lines.append(f"服务器 {server}：")
-        lines.append(f"  创建{label} {container}")
+        lines.append(f"  {heading}")
         lines.append("  在容器内执行以下启动命令")
         command = _shell_command(deployer_py, config_dir, argv)
         lines.extend(f"  {line}" for line in command.splitlines())
@@ -249,21 +198,12 @@ def _format_in_container(
 def _in_container_plans(
     servers: list[tuple[str, list[str]]],
     shared: list[tuple[str, list[str]]],
-    user_config: dict,
-    *,
-    main_name: str,
-    engine_template: str,
-    kv_conductor: bool,
-    probe_services: set[str],
-) -> list[tuple[int, str, str, str, list[str]]]:
-    plans: list[tuple[int, str, str, str, list[str]]] = []
+) -> list[tuple[int, str, str, list[str]]]:
+    plans: list[tuple[int, str, str, list[str]]] = []
     for title, argv in shared:
-        plans.append((1, title, _argv_value(argv, "--container-name"), _shared_template(title), argv))
-    plans.extend(
-        _optional_container_plans(user_config, main_name, kv_conductor=kv_conductor, probe_services=probe_services)
-    )
+        plans.append((1, title, _argv_value(argv, "--container-name"), argv))
     for index, (title, argv) in enumerate(servers, start=1):
-        plans.append((index, title, _argv_value(argv, "--container-name"), engine_template, argv))
+        plans.append((index, title, _argv_value(argv, "--container-name"), argv))
     return plans
 
 
@@ -300,9 +240,10 @@ def _engine_entries(
                 ]
             )
             _append_direct_targets(argv, probe_services, _SERVER1_IP)
-            if kv_enabled:
+            # Same host as --coordinator-ip. Probe mode omits that flag, so keep the address explicit.
+            if kv_enabled and "coordinator" in probe_services:
                 argv.extend(["--kv-store-ip", _SERVER1_IP])
-            if kv_conductor and (in_container or "coordinator" in probe_services):
+            if kv_conductor and "coordinator" in probe_services:
                 argv.extend(["--kv-conductor-ip", _KV_CONDUCTOR_IP])
             title = role_label + " " + instance_name
             if pod_num > 1:
@@ -332,13 +273,14 @@ def render(
         raise ConfigError("当前脚本不生成 encode 实例的 Docker 命令")
 
     try:
+        if deploy.get("deploy_mode") != DEPLOY_MODE_SINGLE_CONTAINER:
+            validate_management_render_image(user_config)
         validate_docker_kv_conductor(user_config)
         probe_services = set(configured_probe_ips(user_config))
     except (TypeError, ValueError) as exc:
         raise ConfigError(str(exc)) from exc
     kv_enabled = kv_store_enabled(user_config)
     kv_conductor = kv_conductor_enabled(user_config)
-    engine_template = _engine_template_name(deploy.get("hardware_type"))
     reporter = (
         _ccae_reporter_entry(in_container, controller_ip=controller_ip, coordinator_ip=coordinator_ip)
         if ccae_reporter_enabled(user_config)
@@ -347,23 +289,9 @@ def render(
     if deploy.get("deploy_mode") == DEPLOY_MODE_SINGLE_CONTAINER:
         argv = ["--start"] if in_container else []
         argv.extend(["--container-name", "motor-single", "--pod-ip", _HOST_IP, "--nic-name", _NIC])
-        if kv_enabled:
-            argv.extend(["--kv-store-ip", _HOST_IP])
         if not in_container:
             return _format([("单容器", argv)], deployer_py, config_dir, [reporter] if reporter else None)
-        from lib.generator.render import is_render_enabled
-
-        if is_render_enabled(user_config):
-            argv.extend(["--render-ip", _RENDER_IP])
-        plans = _in_container_plans(
-            [("单容器", argv)],
-            [reporter] if reporter else [],
-            user_config,
-            main_name="motor-single",
-            engine_template=engine_template,
-            kv_conductor=False,
-            probe_services=probe_services,
-        )
+        plans = _in_container_plans([("单容器", argv)], [reporter] if reporter else [])
         return _format_in_container(plans, deployer_py, config_dir, 1)
 
     hybrid = "hybrid_instances_num" in deploy
@@ -376,64 +304,23 @@ def render(
     shared = [_management_entry(user_config, in_container, kv_enabled, kv_conductor)]
     if reporter:
         shared.append(reporter)
-    if kv_enabled:
-        shared.append(_kv_store_entry(in_container, probe_services, kv_conductor=kv_conductor))
-    if hybrid:
-        servers = _engine_entries(
-            role="union",
-            name_prefix="u",
-            instance_num=_positive_int(deploy, "hybrid_instances_num"),
-            pod_num=_positive_int(deploy, "single_hybrid_instance_pod_num"),
-            in_container=in_container,
-            kv_enabled=kv_enabled,
-            kv_conductor=kv_conductor,
-            probe_services=probe_services,
-        )
-        if in_container:
-            plans = _in_container_plans(
-                servers,
-                shared,
-                user_config,
-                main_name=_MANAGEMENT_NAME,
-                engine_template=engine_template,
+    roles = [("union", "u", "hybrid")] if hybrid else [("prefill", "p", "p"), ("decode", "d", "d")]
+    servers = []
+    for role, prefix, key in roles:
+        servers.extend(
+            _engine_entries(
+                role=role,
+                name_prefix=prefix,
+                instance_num=_positive_int(deploy, f"{key}_instances_num"),
+                pod_num=_positive_int(deploy, f"single_{key}_instance_pod_num"),
+                in_container=in_container,
+                kv_enabled=kv_enabled,
                 kv_conductor=kv_conductor,
                 probe_services=probe_services,
             )
-            return _format_in_container(plans, deployer_py, config_dir, len(servers))
-        return _format(servers, deployer_py, config_dir, shared)
-
-    servers = _engine_entries(
-        role="prefill",
-        name_prefix="p",
-        instance_num=_positive_int(deploy, "p_instances_num"),
-        pod_num=_positive_int(deploy, "single_p_instance_pod_num"),
-        in_container=in_container,
-        kv_enabled=kv_enabled,
-        kv_conductor=kv_conductor,
-        probe_services=probe_services,
-    )
-    servers.extend(
-        _engine_entries(
-            role="decode",
-            name_prefix="d",
-            instance_num=_positive_int(deploy, "d_instances_num"),
-            pod_num=_positive_int(deploy, "single_d_instance_pod_num"),
-            in_container=in_container,
-            kv_enabled=kv_enabled,
-            kv_conductor=kv_conductor,
-            probe_services=probe_services,
         )
-    )
     if in_container:
-        plans = _in_container_plans(
-            servers,
-            shared,
-            user_config,
-            main_name=_MANAGEMENT_NAME,
-            engine_template=engine_template,
-            kv_conductor=kv_conductor,
-            probe_services=probe_services,
-        )
+        plans = _in_container_plans(servers, shared)
         return _format_in_container(plans, deployer_py, config_dir, len(servers))
     return _format(servers, deployer_py, config_dir, shared)
 
@@ -466,7 +353,10 @@ def _ccae_reporter_entry(
 
 
 def _management_entry(
-    user_config: dict, in_container: bool, kv_enabled: bool, kv_conductor: bool
+    user_config: dict,
+    in_container: bool,
+    kv_enabled: bool,
+    kv_conductor: bool,
 ) -> tuple[str, list[str]]:
     from lib.generator.render import is_render_enabled
 
@@ -476,22 +366,17 @@ def _management_entry(
             "--container-name",
             _MANAGEMENT_NAME,
             "--role",
-            "coordinator,controller",
+            "management",
             "--pod-ip",
             _HOST_IP,
             "--nic-name",
             _NIC,
         ]
     )
-    if kv_enabled:
-        argv.extend(["--kv-store-ip", _HOST_IP])
-    if in_container and kv_conductor:
-        argv.extend(["--kv-conductor-ip", _KV_CONDUCTOR_IP])
-    if in_container and is_render_enabled(user_config):
-        argv.extend(["--render-ip", _RENDER_IP])
     title = _management_title(
         render_enabled=is_render_enabled(user_config),
         kv_conductor=kv_conductor,
+        kv_store=kv_enabled,
         in_container=in_container,
     )
     return title, argv
@@ -501,28 +386,6 @@ def _append_direct_targets(argv: list[str], probe_services: set[str], address: s
     for service in ("coordinator", "controller"):
         if service not in probe_services:
             argv.extend(["--" + service + "-ip", address])
-
-
-def _kv_store_entry(
-    in_container: bool, probe_services: set[str], *, kv_conductor: bool = False
-) -> tuple[str, list[str]]:
-    argv = ["--start"] if in_container else []
-    argv.extend(
-        [
-            "--container-name",
-            "motor-kvs",
-            "--role",
-            "kv_store",
-            "--pod-ip",
-            _HOST_IP,
-            "--nic-name",
-            _NIC,
-        ]
-    )
-    if kv_conductor and (in_container or "coordinator" in probe_services):
-        argv.extend(["--kv-conductor-ip", _KV_CONDUCTOR_IP])
-    _append_direct_targets(argv, probe_services, _HOST_IP)
-    return "kv_store", argv
 
 
 def _load_user_config(config_dir: str) -> dict:

@@ -217,6 +217,7 @@ def test_single_container_script_isolates_paths_and_preserves_role_environment(t
     )
     common = (DEPLOYER / "startup/common.sh").read_text()
     functions = common[common.index("setup_log_paths()") : common.index("apply_patches()")]
+    functions += common[common.index("motor_announce_logs()") : common.index("motor_track_child()")]
     stubs = "\n".join(
         f"{name}() {{ :; }}"
         for name in (
@@ -226,7 +227,6 @@ def test_single_container_script_isolates_paths_and_preserves_role_environment(t
             "gen_kv_store_config",
             "set_kv_store_env",
             "motor_track_child",
-            "motor_track_helper",
         )
     )
     stubs += '\nis_a5_hardware() { return 1; }\n'
@@ -270,8 +270,10 @@ def test_single_container_script_isolates_paths_and_preserves_role_environment(t
         | engines
     )
     assert observed["kv_conductor-0"]["argv"] == ["--host", "::" if hybrid else "0.0.0.0", "--port", "13333"]
-    for name in ("kv_store-0", "parent-0"):
+    assert observed["kv_store-0"]["MOTOR_LOG_PATH"] == str(tmp_path / "logs/qwen/run/motor-control/kv-store")
+    for name in ("parent-0",):
         assert "MOTOR_LOG_PATH" not in observed[name]
+    for name in ("kv_store-0", "parent-0"):
         assert "SERVICE_ENGINE_LOG_PATH" not in observed[name]
         assert "TORCHINDUCTOR_CACHE_DIR" not in observed[name]
     for role in ("controller", "coordinator"):

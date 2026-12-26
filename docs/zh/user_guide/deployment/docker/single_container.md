@@ -13,13 +13,13 @@
 
 - 部署前需要准备部署脚本和配置文件。
 - 执行“容器创建命令”，系统会自动创建容器并进入容器内部。
-- 系统在容器内自动执行部署脚本，随后等待服务部署完毕。
-- 若用户通过Ctrl+C终止服务，不会退出容器，而是回到可重新部署的状态。
+- 组件在后台独立运行。启动后终端显示各组件的 PID、进程状态和日志路径。关闭终端或在 Shell 中按 Ctrl+C 不会停止后台服务。
+- 单个组件退出后，管理脚本不会联动停止其余组件，也不会自动重启已退出的组件。
 
 **重复部署**
 
-- 在容器已存在的前提下，用户可直接执行部署命令。
-- 系统再次等待服务部署完毕，完成新一轮部署。
+- 沿用原来的配置时，可用 `management.py restart` 重启全部组件，也可以指定一个组件或实例。
+- 修改配置后，请先停止全部组件，再在容器内重新部署，以便统一规划端口。详见[组件管理与重复部署](#组件管理与重复部署)。
 
 ## 镜像准备
 
@@ -117,7 +117,7 @@
    >[!NOTE] 说明
    >
    >- deploy_mode必须为single_container。
-   >- 如果需要开启Render、KV Cache亲和性调度、KV池化等功能，直接参照对应文档修改配置文件即可，部署单容器服务时功能将自动生效。
+   >- 如需启用 Render、KV Cache 亲和性调度或 KV 池化，请参照对应功能文档完成配置，确保满足镜像、端口等部署要求。部署脚本会根据配置启动相应组件。
    >    - Render：[Render 分词能力部署](../../features/inference_scheduling/render.md)
    >    - kv亲和：[KV Cache 亲和性调度](../../features/inference_scheduling/kvcache_affinity.md)
    >    - 池化：[KV池化能力](../../features/inference_scheduling/kv_cache_store/README.md)
@@ -144,8 +144,6 @@ python3 docker_deploy.py --config_dir /home/examples/config \
   --pod-ip <本机IP地址> --nic-name <本机主网卡名称>
 ```
 
-上述命令执行后，窗口将自动创建容器、进入容器以及启动服务，用户在屏幕上可观察到日志打印。`--devices`需覆盖Prefill和Decode使用的卡。
-
 **表 1** 启动参数说明
 
 | 参数 | 说明 |
@@ -157,7 +155,7 @@ python3 docker_deploy.py --config_dir /home/examples/config \
 | --nic-name | 当前服务器对应`--pod-ip`的网卡名。<br>可执行`ip -4 route get <IP>`命令查看，`dev`字段后面是`--nic-name`值。 |
 
 >[!NOTE] 说明
->启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请在终端执行 `Ctrl+C` 停止该服务后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../troubleshooting_guide.md)。
+>启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请按下文步骤停止已启动的组件并重新部署，更多服务部署失败定位详情请参考[部署失败定位指南](../troubleshooting_guide.md)。
 
 ## 推理验证
 
@@ -180,14 +178,31 @@ curl -X POST http://<本机IP地址>:1025/v1/chat/completions \
 {"error":{"message":"Service is not available","type":"Service Unavailable","param":null,"code":503}}
 ```
 
-## 终止服务与重复部署
+## 组件管理与重复部署
 
-在终端执行**Ctrl+C**可终止服务，但不会退出容器。服务终止后会出现如下提示，便于用户重新部署。
+在宿主机执行 `docker exec -it motor-single bash` 可重新进入容器。以下命令在容器内执行。
 
-```output
-容器内服务已终止，可执行以下命令重新部署服务。
-python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/config --start --container-name motor-single --pod-ip <本机 IP地址> --nic-name <本机主网卡名称>
-运行日志：/home/examples/motor_workspace/motor-single/single/log/docker-single-<时间戳>.log
+```bash
+cd /home/examples/deployer
+python3 management.py status
+python3 management.py show p0
+python3 management.py logs p0 -f
+python3 management.py restart p0
 ```
 
-用户可直接复制上述指令重新部署服务。
+实例编号从 0 开始。PD 分离使用 `p0`、`p1`（Prefill）和 `d0`（Decode）等名称，混部使用 `u0`、`u1`（Union）等名称。管理面组件可用 `coordinator`、`controller`、`kv-store`、`kv-conductor`、`render`。以 `status` 实际列出的名称为准。
+
+`restart p0` 只重启该实例的 NodeManager 及其管理的引擎，复用部署时保存的命令、环境和端口规划。`logs` 显示组件的控制台输出，原生引擎日志目录见 `status`。`RUNNING` 仅表示进程存活，请通过[推理验证](#推理验证)确认服务恢复。
+
+执行 `stop p0` 或 `restart p0` 时，脚本会先确认旧进程已退出，再按 `job_name` 向 Controller 注销同名实例。注销成功后，新进程可直接重新注册。此操作仅适用于由单个 NodeManager 管理的实例。若注销失败，终端会显示警告，重启仍会继续，旧记录可能要等心跳超时（约 5 分钟）才会释放。可用 `python3 management.py logs p0 -f` 查看该实例的注册和引擎启动情况。
+
+`start`、`stop`、`restart` 不指定名称时操作全部已登记组件。修改配置后，在容器内执行以下命令重新部署。
+
+```bash
+cd /home/examples/deployer
+python3 management.py stop
+python3 docker_deploy.py --config_dir /home/examples/config --start \
+  --container-name motor-single --pod-ip <本机IP地址> --nic-name <本机主网卡名称>
+```
+
+停止全部组件后容器仍然常驻。如需删除容器，请在宿主机执行 `docker rm -f motor-single`，容器内未挂载到宿主机的数据也将被删除。

@@ -20,7 +20,7 @@ if [ -z "${MOTOR_DEPLOYER_DIR:-}" ] || [ ! -d "$MOTOR_DEPLOYER_DIR" ]; then
 fi
 
 export PYTHONPATH="${MOTOR_DEPLOYER_DIR}${PYTHONPATH:+:$PYTHONPATH}"
-exec python3 -c "from lib.generator.render import exec_render_in_place
+exec "${motor_launch[@]}" python3 -c "from lib.generator.render import exec_render_in_place
 import json, os
 exec_render_in_place(json.load(open(os.environ['USER_CONFIG_PATH'], encoding='utf-8')))
 "

@@ -11,6 +11,7 @@
 import threading
 import time
 
+from motor.common.discovery.errors import DiscoveryUnavailable
 from motor.common.discovery.monitor import EndpointMonitor
 from motor.common.resources import RegisterMsg, ReregisterMsg, HeartbeatMsg
 from motor.common.http.http_client import ConnectionMode, SafeHTTPSClient
@@ -129,6 +130,26 @@ class ControllerApiClient:
     def plan_provider_exit(cls, payload: dict, *, timeout: float = 10) -> dict:
         with SafeHTTPSClient(timeout=timeout, **cls._generate_client_args()) as client:
             return client.post("/controller/migration/exit-targets", payload)
+
+    @classmethod
+    def deregister(cls, job_name: str) -> bool:
+        cls.start_discovery()
+        # A one-shot CLI has no warm discovery cache. Wait only for the first probe.
+        for _ in range(30):
+            try:
+                client_args = cls._generate_client_args()
+                break
+            except DiscoveryUnavailable:
+                time.sleep(0.1)
+        else:
+            return False
+        try:
+            with SafeHTTPSClient(timeout=3, **client_args) as client:
+                result = client.post("/controller/deregister", {"job_name": job_name})
+        except RuntimeError as exc:
+            logger.warning("Failed to deregister instance %s: %s", job_name, exc)
+            return False
+        return isinstance(result, dict) and result.get("removed") is True
 
     @staticmethod
     def re_register(re_register_msg: ReregisterMsg):

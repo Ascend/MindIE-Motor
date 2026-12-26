@@ -102,6 +102,12 @@
       | prefill_context_parallel_size | int | ≥1 | 预填充上下文并行度（PCP）。 |
       | decode_context_parallel_size | int | ≥1 | 解码上下文并行度（DCP）。 |
 
+   **说明**：如需启用 Render、KV Cache 亲和性调度或 KV 池化，请参照对应功能文档完成配置，确保满足镜像、端口等部署要求。部署脚本会根据配置启动相应组件。
+
+   - render：[Render 分词能力部署](../../../features/inference_scheduling/render.md)
+   - kv亲和：[KV Cache 亲和性调度](../../../features/inference_scheduling/kvcache_affinity.md)
+   - 池化：[KV池化能力](../../../features/inference_scheduling/kv_cache_store/README.md)
+
 4. <a id="step0003"></a>同步启动脚本配置。
 
     将整个/home/examples目录，**拷贝至所有服务器的相同路径**下。
@@ -116,16 +122,16 @@
     python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/config --show-commands
     ```
 
-    回显如下（一台服务器部署一个推理容器）。下例为 2 个 Prefill、2 个 Decode，每个实例 1 个容器、2 张卡：
+    回显如下（1个管理容器、2个P实例、2个D实例）：
 
     ```output
     预计使用 4 台服务器。
 
-    服务器 1：管理面
+    服务器 1：管理面（同一容器部署Coordinator、Controller、Render、KV Conductor、kv_store等组件）
     python3 /home/examples/deployer/docker_deploy.py \
       --config_dir /home/examples/config \
       --container-name motor-ctrl \
-      --role coordinator,controller \
+      --role management \
       --pod-ip "<本机IP>" \
       --nic-name "<本机网卡>"
 
@@ -150,10 +156,8 @@
     ...
     ```
 
-    >[!NOTE] 说明
-    >
-    >- 启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请在终端执行 `Ctrl+C` 停止该服务后重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../../troubleshooting_guide.md)。
-    >- 如果在user_config.json配置文件中开启了render和KV 亲和性调度功能，启动管理面容器时，会自动创建render和kv conductor两个辅助容器，确保业务功能正常。
+    启动服务失败时，请自行检查配置文件（user_config.json）和环境变量配置文件（env.json）是否配置正确，修改完成后请按该组件的启停方式重新启动服务，更多服务部署失败定位详情请参考[部署失败定位指南](../../troubleshooting_guide.md)。
+
 2. 执行服务启动命令。
 
     请参照以下规则**修改上述启动指令**，**在不同服务器的宿主机执行服务启动命令**。
@@ -162,16 +166,11 @@
     | :--- | :--- |
     | --pod-ip | 当前服务器的IP地址。<br>可执行`ip -4 route get <IP>`命令查看，`src`字段后面是`--pod-ip`值。 |
     | --nic-name | 当前服务器对应的主网卡名。<br>可执行`ip -4 route get <IP>`命令查看，`dev`字段后面是`--nic-name`值。 |
-    | --coordinator-ip/--controller-ip | 服务器 1 的 IP。管理面部署在服务器 1。 |
-    | --kv-store-ip | 服务器 1 的 IP。开启池化时 kv_store 也部署在服务器 1，与管理面同机。 |
+    | --coordinator-ip/--controller-ip | 管理面容器所在的服务器 IP。 |
 
     【可选】如果需要**一台服务器部署多个推理容器**，请参考[同一服务器部署多个推理容器](#同一服务器部署多个推理容器)部署服务。
 
-## 开启KV池化（可选）
-
-不开启池化可跳过本节。
-
-开启后，还需要单独部署一个 kv_store 容器。执行[启动服务](#启动服务)中的 `--show-commands` 后，回显会在服务器 1 增加容器名为 `motor-kvs` 的 kv_store 命令，管理面和 Prefill、Decode 命令增加 `--kv-store-ip`。user_config.json 的池化配置见 [KV池化能力](../../../features/inference_scheduling/kv_cache_store/README.md)。
+---
 
 ## 推理验证
 
@@ -196,13 +195,34 @@ curl -X POST http://<coordinator管理服务所在服务器的IP地址>:1025/v1/
 
 ## 终止服务与重复部署
 
-在终端执行`Ctrl+C`可终止服务，但不会退出容器。服务终止后会出现如下提示，便于用户重新部署。
+**管理面容器**启动后会显示组件 PID、进程状态和日志路径。可在同一容器的任意终端执行以下命令。
 
-```output
-容器内服务已终止，可执行以下命令重新部署服务。
-python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/config --start --container-name motor-ctrl --role coordinator,controller --pod-ip <本机IP地址> --nic-name <本机主网卡名称>
-运行日志：/home/examples/motor_workspace/motor-ctrl/ctrl/log/docker-coordinator_controller-<时间戳>.log
+```bash
+cd /home/examples/deployer
+python3 management.py status
+python3 management.py show coordinator
+python3 management.py logs coordinator -n 100 -f
+python3 management.py stop coordinator
+python3 management.py start coordinator
+python3 management.py restart coordinator
 ```
+
+管理面容器内可用的组件名包括 `coordinator`、`controller`、`render`、`kv-store` 和 `kv-conductor`，以 `status` 输出为准。独立部署的 CCAE Reporter 在其自身容器内使用组件名 `ccae-reporter`。省略组件名会操作所有已登记组件。按 `Ctrl+C` 只退出日志跟踪。组件退出后不会主动通知或自动重启，`status` 仅检查进程是否存活。
+
+`start` 和 `restart` 复用部署时保存的启动命令、工作目录和环境变量。环境快照位于容器内 `/usr/local/Ascend/Motor/conf/mgmt/`，可能含有敏感信息，请勿分享。
+
+重新执行管理面部署命令前，先在管理面容器内执行 `python3 management.py stop`，停止该容器内全部已登记组件。只要仍有组件在运行，`docker_deploy.py --start` 会拒绝重新部署。
+
+**引擎容器**中的 NodeManager 和引擎在后台运行。启动后终端显示日志路径并返回命令行。按 `Ctrl+C` 或退出 `docker exec` 会话不会停止服务。在对应容器中用 `--instance-name` 指定的名称管理实例，例如：
+
+```bash
+python3 /home/examples/deployer/management.py status
+python3 /home/examples/deployer/management.py logs p0 -f
+python3 /home/examples/deployer/management.py stop p0
+python3 /home/examples/deployer/management.py start p0
+```
+
+按 `Ctrl+C` 退出日志跟踪。重新部署引擎时，先停止同名实例。同一容器内的其他实例只有在双方都通过 `--devices` 指定了互不重叠的设备时才能继续运行。多容器部署仍依赖 Controller 的心跳超时清理旧实例，立即重启后可能需要等待约 5 分钟才能重新注册。
 
 ## 调优指导
 
@@ -222,29 +242,12 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
     python3 /home/examples/deployer/docker_deploy.py \
       --config_dir /home/examples/config \
       --container-name motor-ctrl \
-      --role coordinator,controller \
+      --role management \
       --pod-ip "<本机IP>" \
       --nic-name "<本机网卡>"
     ```
 
-2. kv_store启动命令。
-
-    未开启池化时，回显没有这条命令。开启池化后无需修改，按回显执行。
-
-    ```bash
-    python3 /home/examples/deployer/docker_deploy.py \
-      --config_dir /home/examples/config \
-      --container-name motor-kvs \
-      --role kv_store \
-      --pod-ip "<本机IP>" \
-      --nic-name "<本机网卡>" \
-      --coordinator-ip "<本机IP>" \
-      --controller-ip "<本机IP>"
-    ```
-
-    开启 KV 亲和时，不必单独启动 `motor-kvc`，部署管理面会同时创建。
-
-3. Prefill 推理容器启动命令。
+2. Prefill 推理容器启动命令。
 
     额外添加以下五个参数：
 
@@ -292,7 +295,7 @@ python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/con
       --kv-port 22000
     ```
 
-4. Decode推理容器启动命令。
+3. Decode推理容器启动命令。
 
     额外添加以下五个参数：
 

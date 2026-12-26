@@ -98,6 +98,8 @@ def set_env_docker(configmap_path):
         combined_shell_path = os.path.join(configmap_path, "coordinator_controller.sh")
         update_shell_safely(combined_shell_path, env_config, "motor_controller_env", "set_controller_env")
         update_shell_safely(combined_shell_path, env_config, "motor_coordinator_env", "set_coordinator_env")
+        update_shell_safely(combined_shell_path, env_config, "motor_kv_cache_store_env", "set_kv_store_env")
+        update_shell_safely(combined_shell_path, env_config, "motor_kv_conductor_env", "set_kv_conductor_env")
 
 
 def parse_arguments():

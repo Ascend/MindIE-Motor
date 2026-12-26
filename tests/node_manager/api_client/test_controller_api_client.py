@@ -88,6 +88,21 @@ def test_static_registration_reads_cached_target_without_loading_controller(monk
     monitor.select.assert_called_once_with("api")
 
 
+def test_deregister_waits_for_first_probe_and_uses_management_tls(monkeypatch):
+    monitor = start_static(monkeypatch)
+    monitor.select.side_effect = [DiscoveryUnavailable("cold"), snapshot()]
+    with patch(f"{MODULE}.SafeHTTPSClient") as factory:
+        client = factory.return_value.__enter__.return_value
+        client.post.return_value = {"removed": True}
+        assert ControllerApiClient.deregister("p0")
+        assert factory.call_args.kwargs["tls_config"] is ControllerApiClient.nodemanager_config.mgmt_tls_config
+        assert factory.call_args.kwargs["address"] == "192.0.2.11:2026"
+        client.post.assert_called_once_with("/controller/deregister", {"job_name": "p0"})
+        monitor.select.side_effect = DiscoveryUnavailable("offline")
+        assert not ControllerApiClient.deregister("p0")
+        client.post.assert_called_once()
+
+
 def test_heartbeat_reuses_connection_until_target_address_changes(monkeypatch):
     monitor = start_static(monkeypatch)
     first, second = MagicMock(), MagicMock()

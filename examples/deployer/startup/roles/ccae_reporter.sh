@@ -30,6 +30,4 @@ export CCAE_REPORTER_LOG_UPLOAD="${CCAE_REPORTER_LOG_UPLOAD:-0}"
 
 setup_log_paths --role ccae_reporter || exit 1
 
-# Exactly one process: exec replaces this shell so reporter owns the container
-# lifetime and Ctrl+C / container stop signals reach it directly.
-exec python3 -m ccae_reporter.run
+exec "${motor_launch[@]}" python3 -m ccae_reporter.run

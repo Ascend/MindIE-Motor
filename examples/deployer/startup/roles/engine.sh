@@ -86,5 +86,9 @@ else
     echo "Skip set_logic_superpod_id_per_node (HCCL_INTER_HCCS_DISABLE=${HCCL_INTER_HCCS_DISABLE:-unset}; keep HCCS SuperPod)"
 fi
 
+if [ -n "${MOTOR_DOCKER_MANAGER:-}" ]; then
+    exec python3 "$MOTOR_DOCKER_MANAGER" _launch "$JOB_NAME" python3 -m motor.node_manager.main
+fi
+
 echo "pull up $ROLE instance"
 python3 -m motor.node_manager.main

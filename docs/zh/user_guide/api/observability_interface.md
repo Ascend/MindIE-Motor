@@ -881,7 +881,9 @@ Reporter 不作为 Controller / Coordinator 的子进程启动：`examples/deplo
 - **Kubernetes（单容器 `deploy_mode=single_container`）**：单容器 YAML 会内嵌同样的 Reporter Deployment 和 Service；Reporter 仍运行在独立 Pod 中，不与 Controller / Coordinator 共用容器。
 - **Docker**：`docker_deploy.py --show-commands` 在启用时额外输出一个 `motor-ccae-reporter` 容器的启动命令（`--role ccae_reporter --controller-ip ... --coordinator-ip ...`）；未启用时不输出该命令，直接指定 `--role ccae_reporter` 也会被拒绝。
 
-Reporter 容器内只运行一个 CCAE Reporter 进程：`examples/deployer/startup/roles/ccae_reporter.sh` 以 `exec python3 -m ccae_reporter.run` 启动 Reporter（Reporter 进程接管容器主进程），并通过 `CCAE_REPORTER_IDENTITY=Both` 在同一个进程内创建两个 Reporter 实例：对接 Controller 的实例负责心跳、告警、实例清单（含 metrics）和精度控制；对接 Coordinator 的实例负责心跳，不上报告警与实例清单。两个实例各自独立连接，任一实例初始化失败时进程退出。
+Docker 部署时，进入 Reporter 容器的 `/home/examples/deployer` 目录，执行 `python3 management.py logs ccae-reporter -f` 查看日志，执行 `python3 management.py restart ccae-reporter` 重启进程。Kubernetes 仍由角色脚本直接启动 Reporter。
+
+两种部署方式都只运行一个 CCAE Reporter 进程，通过 `CCAE_REPORTER_IDENTITY=Both` 在同一个进程内创建两个 Reporter 实例：对接 Controller 的实例负责心跳、告警、实例清单（含 metrics）和精度控制；对接 Coordinator 的实例负责心跳，不上报告警与实例清单。两个实例各自独立连接，任一实例初始化失败时进程退出。
 
 >[!NOTE] 说明
 >

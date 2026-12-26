@@ -124,6 +124,24 @@ kv_conductor_bind_host() {
     fi
 }
 
+build_kv_conductor_args() {
+    local host port
+    host=$(kv_conductor_bind_host)
+    port=${KV_CONDUCTOR_PORT:-13333}
+    # Kubernetes may provide a service URL instead of a bare port.
+    port="${port##*:}"
+    kv_conductor_args=(--host "$host" --port "$port")
+    case "${KV_CONDUCTOR_IDENTITY_MODE:-legacy}" in
+        legacy) ;;
+        v1) kv_conductor_args+=(--identity-mode v1) ;;
+        *)
+            echo "KV_CONDUCTOR_IDENTITY_MODE must be 'legacy' or 'v1'" >&2
+            return 2
+            ;;
+    esac
+    echo "Starting KV Conductor on ${host}:${port}"
+}
+
 apply_patches() {
     local patch_root="${MOTOR_PATCH_ROOT}"
     if [ ! -f "${patch_root}/patch_apply.py" ] && [ -f "${SCRIPT_DIR}/../patch/patch_apply.py" ]; then
@@ -364,6 +382,11 @@ set_cann_env() {
     local _start_ts=$(date +%s)
     export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/usr/local/Ascend/driver/lib64/driver:/usr/local/Ascend/driver/lib64/common:/usr/local/lib"
     source "$CANN_INSTALL_PATH/ascend-toolkit/set_env.sh"
+    # bash -c does not read the image profile, so torch_npu cannot see libatb.so
+    # unless this script loads it. Login shells already source the same file.
+    if [ -f /usr/local/Ascend/nnal/atb/set_env.sh ]; then
+        source /usr/local/Ascend/nnal/atb/set_env.sh
+    fi
     local _end_ts=$(date +%s)
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] set_cann_env done, elapsed=$((_end_ts - _start_ts))s"
 }
@@ -559,20 +582,53 @@ set_mf_store_env() {
     fi
 }
 
-# Supervise Motor processes started by one boot.sh role script. Optional
-# helper processes are tracked separately: their early exit must not tear down
-# Coordinator / Controller / NodeManager, but EXIT/INT still kills them.
-# Never use a bare ``wait`` here — that waits for every background job,
-# including helpers that ignore SIGINT.
+# Wait only for tracked services. The config sync loop runs independently.
 motor_child_pids=()
-motor_helper_pids=()
+motor_child_labels=()
+
+motor_announce_logs() {
+    local label=$1
+    if [ -n "${MOTOR_LOG_PATH:-}" ]; then
+        printf '%s 进程日志目录：%s\n' "$label" "$MOTOR_LOG_PATH"
+    fi
+    if [ -n "${SERVICE_ENGINE_LOG_PATH:-}" ]; then
+        printf '%s 引擎日志目录：%s\n' "$label" "$SERVICE_ENGINE_LOG_PATH"
+    fi
+}
+
+# Check the executable before redirecting diagnostics to the component log.
+motor_capture_stdio() {
+    if [ -z "${MOTOR_LOG_PATH:-}" ]; then
+        return 0
+    fi
+    mkdir -p "$MOTOR_LOG_PATH" || exit 1
+    local executable
+    if ! executable=$(type -P "$1"); then
+        printf 'Command not found: %s\n' "$1" >&2
+        exit 127
+    fi
+    if [ ! -x "$executable" ] || [ -d "$executable" ]; then
+        printf 'Cannot execute %s\n' "$executable" >&2
+        exit 126
+    fi
+    printf 'Component output and errors: %s/console.log\n' "$MOTOR_LOG_PATH"
+    exec >>"${MOTOR_LOG_PATH}/console.log" 2>&1
+}
+
+motor_component_log_dir() {
+    local name=$1
+    local root="${MOTOR_LOG_ROOT_PATH:-/root/ascend/log}"
+    local model="${MODEL_NAME:-${model_name:-}}"
+    local service="${SERVICE_ID:-${service_id:-}}"
+    if [ -z "$model" ] || [ -z "$service" ]; then
+        return 1
+    fi
+    printf '%s/%s/%s/motor-control/%s\n' "$root" "$model" "$service" "$name"
+}
 
 motor_track_child() {
     motor_child_pids+=("$1")
-}
-
-motor_track_helper() {
-    motor_helper_pids+=("$1")
+    motor_child_labels+=("${2:-$1}")
 }
 
 motor_signal_pid() {
@@ -584,58 +640,91 @@ motor_signal_pid() {
     kill "-$sig" "$pid" 2>/dev/null || true
 }
 
-motor_reap_pid() {
-    local pid=$1
-    local i=0
-    local max=50
-    local grace="${MOTOR_INPLACE_STOP_GRACE_SEC:-5}"
-    case "$grace" in
-        ''|*[!0-9.]*) max=50 ;;
-        *)
-            max=$((${grace%%.*} * 10))
-            [ "$max" -lt 1 ] && max=1
-            ;;
-    esac
+motor_kill_seen=" "
+motor_kill_pids=()
+
+motor_collect_descendants() {
+    local pid=$1 child children_file
+    children_file="/proc/${pid}/task/${pid}/children"
+    [ -r "$children_file" ] || return 0
+    for child in $(cat "$children_file" 2>/dev/null); do
+        case "$motor_kill_seen" in
+            *" ${child} "*) continue ;;
+        esac
+        motor_kill_seen="${motor_kill_seen}${child} "
+        motor_kill_pids+=("$child")
+        motor_collect_descendants "$child"
+    done
+}
+
+# One grace period for the whole tree. Waiting out each process in turn made
+# a single-container stop take several times the grace when engines ignored TERM.
+motor_kill_children() {
+    local pid i=0 max=50 pending grace
+    grace="${MOTOR_INPLACE_STOP_GRACE_SEC:-5}"
+    if [[ "$grace" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        max=$(LC_ALL=C awk -v seconds="$grace" 'BEGIN {
+            ticks = seconds * 10
+            print (ticks < 1 ? 1 : int(ticks) + (ticks > int(ticks)))
+        }')
+    fi
+    motor_kill_seen=" "
+    motor_kill_pids=()
+    for pid in "${motor_child_pids[@]}"; do
+        [ -n "$pid" ] || continue
+        motor_kill_pids+=("$pid")
+        motor_kill_seen="${motor_kill_seen}${pid} "
+        motor_collect_descendants "$pid"
+    done
+    for pid in "${motor_kill_pids[@]}"; do
+        motor_signal_pid TERM "$pid"
+    done
     while [ "$i" -lt "$max" ]; do
-        if ! kill -0 "$pid" 2>/dev/null; then
-            wait "$pid" 2>/dev/null || true
-            return
-        fi
+        pending=0
+        for pid in "${motor_kill_pids[@]}"; do
+            if kill -0 "$pid" 2>/dev/null; then
+                pending=1
+                break
+            fi
+        done
+        [ "$pending" -eq 0 ] && break
         sleep 0.1
         i=$((i + 1))
     done
-    motor_signal_pid KILL "$pid"
-    wait "$pid" 2>/dev/null || true
-}
-
-motor_kill_children() {
-    local pid
-    for pid in "${motor_child_pids[@]:-}" "${motor_helper_pids[@]:-}"; do
-        motor_signal_pid TERM "$pid"
+    for pid in "${motor_kill_pids[@]}"; do
+        if kill -0 "$pid" 2>/dev/null; then
+            motor_signal_pid KILL "$pid"
+        fi
     done
-    for pid in "${motor_child_pids[@]:-}" "${motor_helper_pids[@]:-}"; do
-        motor_reap_pid "$pid"
+    for pid in "${motor_child_pids[@]}"; do
+        [ -n "$pid" ] || continue
+        wait "$pid" 2>/dev/null || true
     done
 }
 
 motor_supervise_children() {
-    local pid dead_status alive
+    local pid dead_status alive label i
     trap 'motor_kill_children; trap - EXIT INT TERM; exit 143' INT TERM
     trap 'motor_kill_children' EXIT
     while true; do
         alive=0
         dead_status=""
-        for pid in "${motor_child_pids[@]:-}"; do
+        i=0
+        for pid in "${motor_child_pids[@]}"; do
+            label="${motor_child_labels[$i]:-$pid}"
             if kill -0 "$pid" 2>/dev/null; then
                 alive=$((alive + 1))
             else
                 wait "$pid" 2>/dev/null
                 dead_status=$?
-                echo "Supervised process pid=$pid exited (status=$dead_status); stopping siblings."
+                printf '%s 已退出（status=%s）。正在停止同一容器内的其余进程。\n' \
+                    "$label" "$dead_status"
+                printf '请用启动时打印的命令整组重新部署，不要单独重拉其中一个进程。\n'
                 trap - EXIT
                 motor_kill_children
                 return "$dead_status"
             fi
+            i=$((i + 1))
         done
         if [ "$alive" -eq 0 ]; then
             trap - EXIT INT TERM

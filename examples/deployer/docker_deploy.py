@@ -16,9 +16,10 @@ import os
 import re
 import shlex
 import stat
+import subprocess
 import sys
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime
 
 import lib.constant as C
 import lib.docker_utils as D
@@ -31,10 +32,10 @@ from lib.docker_utils import (
     validate_instance_nums,
     validate_pd_hybrid_config,
 )
-from lib.in_place_run import run_in_place
+from lib.generator.render import validate_management_render_image
 from lib.container_ipc import host_ipc_enabled
 from lib.runtime_env import needs_memcache_provider_lock
-from lib.log_mount import common_log_root, DEFAULT_LOG_ROOT
+from lib.log_mount import common_log_root, DEFAULT_LOG_ROOT, print_log_tail
 from lib.docker_commands import emit as emit_commands
 from lib.port_conflict import offer_engine_port_remap
 
@@ -90,9 +91,15 @@ def default_in_place_workspace(
 ) -> str:
     parts = [_examples_root(deployer_dir), "motor_workspace"]
     namespace = _workspace_namespace(container_name)
+    slot = _in_place_workspace_slot(role, job_name)
     if namespace:
         parts.append(namespace)
-    parts.append(_in_place_workspace_slot(role, job_name))
+        # The container directory already names this workspace. Appending ctrl
+        # only produces <container>/ctrl.
+        if slot != "ctrl":
+            parts.append(slot)
+    else:
+        parts.append(slot)
     return os.path.join(*parts)
 
 
@@ -152,6 +159,28 @@ def _coordinator_ports(user_config: dict, params: D.DockerDeployParams, *, in_pl
     ]
 
 
+def _management_dependency_ports(params: D.DockerDeployParams) -> list[tuple[str, int]]:
+    """Match the local listeners started by coordinator_controller.sh."""
+    ports = []
+    if params.kv_conductor_enabled:
+        ports.append(("kv-conductor", params.kv_conductor_port))
+    if params.render_enabled:
+        ports.append(("render", params.render_port))
+    env = params.kv_store_env
+    backend = env.get(C.ENV_KV_STORE_BACKEND)
+    if not params.kv_store_enabled or str(env.get(C.ENV_KV_STORE_EXTERNAL, "0")) == "1":
+        return ports
+    if backend in (C.MMC_STORE_BACKEND, "mooncake"):
+        ports.append(("kv-store", int(env[C.ENV_KV_CACHE_STORE_PORT])))
+        if backend == C.MMC_STORE_BACKEND:
+            ports.append(("kv-store-config", int(env[C.ENV_MMC_CONFIG_STORE_URL].rsplit(":", 1)[1])))
+            metrics = env[C.ENV_MMC_METRICS_URL].rsplit(":", 1)[1]
+        else:
+            metrics = os.getenv("MOONCAKE_METRICS_PORT") or "50090"
+        ports.append(("kv-store-metrics", int(metrics)))
+    return ports
+
+
 def _ports_to_check(
     user_config: dict,
     params: D.DockerDeployParams,
@@ -173,20 +202,15 @@ def _ports_to_check(
             ports.extend(_coordinator_ports(user_config, params, in_place=True))
         if control in ("controller", D.ROLE_COORDINATOR_CONTROLLER):
             ports.extend(_controller_ports(user_config))
+        if params.is_management(identity):
+            ports.extend(_management_dependency_ports(params))
         if D.engine_role_of(identity.role):
             ports.extend(D.collect_engine_listen_ports(user_config, identity.role))
         if identity.role == D.ROLE_KV_CONDUCTOR:
             ports.append(("kv-conductor", params.kv_conductor_port))
         if identity.role == D.ROLE_RENDER and params.render_enabled:
             ports.append(("render", params.render_port))
-    seen: set[int] = set()
-    unique = []
-    for label, port in ports:
-        if port in seen:
-            continue
-        seen.add(port)
-        unique.append((label, port))
-    return unique
+    return ports
 
 
 def preflight(
@@ -203,6 +227,12 @@ def preflight(
     args=None,
 ) -> bool:
     ok = True
+    if params.is_management(identity):
+        try:
+            validate_management_render_image(user_config)
+        except ValueError as exc:
+            logger.error("%s", exc)
+            return False
 
     if identity is None:
         if params.deploy_mode != C.DEPLOY_MODE_SINGLE_CONTAINER:
@@ -253,7 +283,23 @@ def preflight(
         # Single-container picks a free port in the container, before any child
         # binds. Failing here would stop that pass from running.
         defer_conflicts = identity is None and params.deploy_mode == C.DEPLOY_MODE_SINGLE_CONTAINER
-        for label, port in _ports_to_check(config_for_ports, params, identity, in_place=in_place):
+        seen: dict[int, str] = {}
+        try:
+            ports = _ports_to_check(config_for_ports, params, identity, in_place=in_place)
+        except (TypeError, ValueError) as exc:
+            logger.error("Invalid listener port: %s", exc)
+            return False
+        for label, port in ports:
+            if port in seen:
+                if params.is_management(identity):
+                    logger.error("Management port %s is configured for both %s and %s.", port, seen[port], label)
+                    ok = False
+                continue
+            seen[port] = label
+            if params.is_management(identity) and not 1 <= port <= 65535:
+                logger.error("Invalid %s port: %s", label, port)
+                ok = False
+                continue
             if not D.port_in_use(port):
                 continue
             holder = D.describe_port_holder(port)
@@ -387,16 +433,9 @@ def _prepare_and_render(args, deployer_dir: str):
         logger.error("%s", exc)
         sys.exit(1)
     _write_file(start_motor_path, script, executable=True)
-    logger.info("Artifacts written to %s (start_motor.sh).", workspace)
+    if not params.is_management(identity):
+        logger.info("Artifacts written to %s (start_motor.sh).", workspace)
     return params, workspace, identity
-
-
-def format_restart_command(argv: list[str] | None = None) -> str:
-    raw = list(argv if argv is not None else sys.argv)
-    if not raw:
-        return "python3 docker_deploy.py --start"
-    script = os.path.abspath(raw[0])
-    return " ".join(shlex.quote(part) for part in ["python3", script, *raw[1:]])
 
 
 def _log_role_slug(identity: D.DockerRuntimeIdentity | None) -> str:
@@ -435,82 +474,6 @@ def _new_run_log_path(workspace: str, identity: D.DockerRuntimeIdentity | None =
         return path
 
 
-def _new_render_log_path(workspace: str) -> str | None:
-    log_dir = os.path.join(workspace, "log")
-    try:
-        os.makedirs(log_dir, exist_ok=True)
-    except OSError as exc:
-        logger.error("Failed to create log directory %s: %s", log_dir, exc)
-        return None
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    n = 0
-    while True:
-        name = f"docker-render-{stamp}.log" if n == 0 else f"docker-render-{stamp}-{n}.log"
-        path = os.path.join(log_dir, name)
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-        except FileExistsError:
-            n += 1
-            continue
-        except OSError as exc:
-            logger.error("Failed to create Render log file %s: %s", path, exc)
-            return None
-        os.close(fd)
-        return path
-
-
-def _docker_render_stop_hook(args) -> Callable[[], None] | None:
-    from lib.generator.render import is_render_enabled, role_needs_docker_render
-
-    role = getattr(args, "role", None)
-    user_config_path, _env_config_path = resolve_config_paths(
-        args.config_dir, args.user_config_path, args.env_config_path
-    )
-    user_config = read_json(user_config_path)
-    stop_render = role_needs_docker_render(role) and is_render_enabled(user_config)
-    stop_kvc = D.role_needs_docker_kv_conductor(role) and D.kv_conductor_enabled(user_config)
-    if not stop_render and not stop_kvc:
-        return None
-    main_name = _container_name_from_args_or_env(args)
-    if stop_render and not main_name:
-        logger.warning("Render lifecycle skipped: --container-name / NAME is empty")
-        stop_render = False
-    if not stop_render and not stop_kvc:
-        return None
-
-    def stop() -> None:
-        if stop_kvc:
-            D.stop_docker_kv_conductor_sidecar()
-        if stop_render:
-            D.stop_docker_render_sidecar(main_name)
-
-    return stop
-
-
-def _restart_docker_render_with_coordinator(args) -> tuple[int, str | None, str | None]:
-    """Restart Render. Returns ``(rc, since_unix, render_container_name)``."""
-    from lib.generator.render import is_render_enabled, role_needs_docker_render
-
-    if not role_needs_docker_render(getattr(args, "role", None)):
-        return 0, None, None
-    user_config_path, _env_config_path = resolve_config_paths(
-        args.config_dir, args.user_config_path, args.env_config_path
-    )
-    if not is_render_enabled(read_json(user_config_path)):
-        return 0, None, None
-    main_name = _container_name_from_args_or_env(args)
-    if not main_name:
-        logger.error("Render is enabled but --container-name / NAME is empty")
-        return 1, None, None
-    since = str(int(datetime.now(timezone.utc).timestamp()))
-    try:
-        render_name = D.restart_docker_render_sidecar(main_name)
-    except ValueError as exc:
-        logger.error("%s", exc)
-        return 1, None, None
-    return 0, since, render_name
-
-
 def _kv_conductor_sidecar_args(args, probe_ips: dict[str, list[str]]):
     sidecar = copy.copy(args)
     sidecar.role = D.ROLE_KV_CONDUCTOR
@@ -526,18 +489,20 @@ def _kv_conductor_sidecar_args(args, probe_ips: dict[str, list[str]]):
 
 
 def _build_kv_conductor_run_argv(args, deployer_dir: str) -> list[str]:
-    _, probe_ips = _resolve_probe_inputs(args, _user_config_for_host_create(args))
+    user_config = _user_config_for_host_create(args)
+    _, probe_ips = _resolve_probe_inputs(args, user_config)
     sidecar_args = _kv_conductor_sidecar_args(args, probe_ips)
     env = resolve_enter_env(sidecar_args, deployer_dir)
     image = env["IMAGE"]
     examples = env["EXAMPLES"]
     weight = (env.get("WEIGHT") or "").strip()
-    extra = extra_create_bind_paths(sidecar_args, examples)
+    extra = extra_create_bind_paths(sidecar_args, examples, user_config)
     inner = build_in_place_inner_command(sidecar_args, deployer_dir)
     argv = [
         "docker",
         "run",
         "-d",
+        "--init",
         "--name",
         env["NAME"],
         "-u",
@@ -560,14 +525,12 @@ def _build_kv_conductor_run_argv(args, deployer_dir: str) -> list[str]:
         argv.extend(["-v", f"{weight}:{weight}:ro"])
     for path in extra:
         argv.extend(["-v", f"{path}:{path}"])
-    argv.extend([image, "bash", "-c", inner])
+    argv.extend([image, "bash", "-c", inner + " && exec sleep infinity"])
     return argv
 
 
 def _ensure_kv_conductor_sidecar_on_host(args, deployer_dir: str) -> tuple[int, str | None]:
     role = getattr(args, "role", None)
-    if not D.role_needs_docker_kv_conductor(role):
-        return 0, None
     try:
         user_config_path, _env_config_path = resolve_config_paths(
             args.config_dir, args.user_config_path, args.env_config_path
@@ -576,6 +539,8 @@ def _ensure_kv_conductor_sidecar_on_host(args, deployer_dir: str) -> tuple[int, 
     except (KeyError, TypeError, ValueError) as exc:
         logger.error("%s", exc)
         return 1, None
+    if not D.role_needs_docker_kv_conductor(role, user_config):
+        return 0, None
     if not D.kv_conductor_enabled(user_config):
         return 0, None
     name = D.docker_kv_conductor_container_name()
@@ -601,80 +566,10 @@ def _ensure_kv_conductor_sidecar_on_host(args, deployer_dir: str) -> tuple[int, 
     return 0, name
 
 
-def _restart_docker_kv_conductor_with_coordinator(args, deployer_dir: str) -> int:
-    if not D.role_needs_docker_kv_conductor(getattr(args, "role", None)):
-        return 0
-    user_config_path, _env_config_path = resolve_config_paths(
-        args.config_dir, args.user_config_path, args.env_config_path
-    )
-    if not D.kv_conductor_enabled(read_json(user_config_path)):
-        return 0
-    name = D.docker_kv_conductor_container_name()
-    if D.container_exists(name):
-        try:
-            D.restart_docker_kv_conductor_sidecar()
-        except ValueError as exc:
-            logger.error("%s", exc)
-            return 1
-        return 0
-    create_rc, created = _ensure_kv_conductor_sidecar_on_host(args, deployer_dir)
-    if create_rc != 0 or not created:
-        logger.error("KV Conductor container '%s' not found; create the management container first.", name)
-        return 1
-    return 0
-
-
-def _kv_conductor_log_line(args, deployer_dir: str) -> str | None:
-    if not D.role_needs_docker_kv_conductor(getattr(args, "role", None)):
-        return None
-    user_config_path, _env_config_path = resolve_config_paths(
-        args.config_dir, args.user_config_path, args.env_config_path
-    )
-    if not D.kv_conductor_enabled(read_json(user_config_path)):
-        return None
-    workspace = default_in_place_workspace(
-        deployer_dir,
-        D.ROLE_KV_CONDUCTOR,
-        None,
-        D.docker_kv_conductor_container_name(),
-    )
-    log_dir = os.path.join(workspace, "log")
-    latest = None
-    if os.path.isdir(log_dir):
-        candidates = [
-            os.path.join(log_dir, name)
-            for name in os.listdir(log_dir)
-            if name.startswith("docker-kv_conductor-") and name.endswith(".log")
-        ]
-        if candidates:
-            latest = max(candidates, key=os.path.getmtime)
-    if latest:
-        return f"KV Conductor 日志：{latest}"
-    return f"KV Conductor 日志：docker logs {D.docker_kv_conductor_container_name()}"
-
-
-def _open_render_log_follow(workspace: str, render_name: str, since: str) -> D.RenderLogFollow | None:
-    log_path = _new_render_log_path(workspace)
-    if log_path is None:
-        return None
-    follow = D.RenderLogFollow(render_name, log_path, since)
-    try:
-        follow.start()
-    except OSError as exc:
-        logger.warning("Failed to follow Render logs: %s", exc)
-        follow.stop()
-        return None
-    print(f"Render 日志：{log_path}", flush=True)
-    logger.info("following Render logs for %s into %s since %s", render_name, log_path, since)
-    return follow
-
-
 def _start_in_place(
     workspace: str,
     identity: D.DockerRuntimeIdentity | None = None,
-    on_stop: Callable[[], None] | None = None,
-    extra_lines: list[str] | None = None,
-    only_devices: str | None = None,
+    sidecars: dict[str, str] | None = None,
 ) -> int:
     start_motor_path = os.path.join(workspace, "start_motor.sh")
     if not os.path.isfile(start_motor_path):
@@ -683,15 +578,21 @@ def _start_in_place(
     log_path = _new_run_log_path(workspace, identity)
     if log_path is None:
         return 1
-    logger.info("starting Motor in this environment via %s", start_motor_path)
-    return run_in_place(
-        start_motor_path,
-        log_path,
-        format_restart_command(),
-        on_stop=on_stop,
-        extra_lines=extra_lines,
-        only_devices=only_devices,
-    )
+    manager = os.path.join(os.path.dirname(os.path.abspath(__file__)), "management.py")
+    env = dict(os.environ, MOTOR_DOCKER_MANAGER=manager)
+    env["MOTOR_MANAGEMENT_CONFIG_PATH"] = env.get("CONFIG_PATH", D.CONTAINER_CONFIG_PATH)
+    env.update(sidecars or {})
+    with open(log_path, "ab") as log:
+        log_start = log.tell()
+        result = subprocess.run(
+            ["/bin/bash", start_motor_path], env=env, stdout=log, stderr=subprocess.STDOUT, check=False
+        )
+    if result.returncode:
+        logger.error("Component startup failed. See %s", log_path)
+        print_log_tail(log_path, log_start)
+        return 1
+    print(f"启动日志：{log_path}", flush=True)
+    return subprocess.run([sys.executable, manager, "status"], check=False).returncode
 
 
 def _print_in_place_banner(
@@ -723,53 +624,32 @@ def run(args, deployer_dir: str) -> int:
             "Host path is one-click (omit --create / --start) or --create. Pass --start only inside a container."
         )
         return 1
+    # Do not overwrite the configuration of a running service.
+    check = [sys.executable, os.path.join(deployer_dir, "management.py"), "_check_idle"]
+    if D.engine_role_of(args.role):
+        check.extend([(args.job_name or "").strip(), D.start_devices_marker(args.devices)])
+    if subprocess.run(check, check=False).returncode:
+        return 1
     params, workspace, identity = _prepare_and_render(args, deployer_dir)
     _print_in_place_banner(workspace, identity, params)
-    manage_sidecars = _sidecar_management_enabled()
-    since = None
-    render_name = None
-    if manage_sidecars:
-        if _restart_docker_kv_conductor_with_coordinator(args, deployer_dir) != 0:
-            return 1
-        restart_rc, since, render_name = _restart_docker_render_with_coordinator(args)
-        if restart_rc != 0:
-            return 1
-    follow = _open_render_log_follow(workspace, render_name, since) if render_name and since else None
-
-    def on_stop() -> None:
-        if manage_sidecars:
-            stop_sidecars = _docker_render_stop_hook(args)
-            if stop_sidecars is not None:
-                stop_sidecars()
-        if follow is not None:
-            follow.stop()
-
-    extra_lines: list[str] = []
-    if follow is not None:
-        extra_lines.append(f"Render 日志：{follow.log_path}")
-    if manage_sidecars:
-        kvc_line = _kv_conductor_log_line(args, deployer_dir)
-        if kvc_line:
-            extra_lines.append(kvc_line)
-            print(kvc_line, flush=True)
-    only_devices = (
-        D.isolate_start_devices(
-            identity.role if identity else None,
-            getattr(args, "devices", None),
-        )
-        or None
-    )
-    try:
-        return _start_in_place(
-            workspace,
-            identity=identity,
-            on_stop=on_stop,
-            extra_lines=extra_lines,
-            only_devices=only_devices,
-        )
-    finally:
-        if follow is not None:
-            follow.stop()
+    sidecars = {}
+    if (
+        _sidecar_management_enabled()
+        and args.role in ("coordinator", D.ROLE_COORDINATOR_CONTROLLER)
+        and not params.is_management(identity)
+    ):
+        if params.kv_conductor_enabled:
+            name = D.docker_kv_conductor_container_name()
+            if not D.container_exists(name) and _ensure_kv_conductor_sidecar_on_host(args, deployer_dir)[0]:
+                return 1
+            sidecars["MOTOR_KVC_SIDECAR"] = name
+        if params.render_enabled:
+            owner = _container_name_from_args_or_env(args)
+            if not owner:
+                logger.error("Render is enabled but --container-name / NAME is empty")
+                return 1
+            sidecars["MOTOR_RENDER_SIDECAR_OWNER"] = owner
+    return _start_in_place(workspace, identity, sidecars)
 
 
 def _parse_role(value: str) -> str:
@@ -779,8 +659,8 @@ def _parse_role(value: str) -> str:
         raise argparse.ArgumentTypeError(str(exc)) from exc
     if not D.is_supported_docker_role(role):
         raise argparse.ArgumentTypeError(
-            f"unknown role {value!r}. Valid: {', '.join(D.DOCKER_MULTI_ROLES)}. "
-            "coordinator,controller is an alias for coordinator_controller."
+            f"unknown role {value!r}. Valid: {D.ROLE_MANAGEMENT}, {', '.join(D.DOCKER_MULTI_ROLES)}. "
+            + D._MANAGEMENT_ROLE_HELP
         )
     return role
 
@@ -802,6 +682,10 @@ def resolve_enter_env(args, deployer_dir: str) -> dict[str, str]:
     )
     env = D.create_env_from_config(user_config_path, deployer_dir)
     env["NAME"] = name
+    if getattr(args, "role", None) == D.ROLE_COORDINATOR_CONTROLLER:
+        config = read_json(user_config_path)
+        if D.management_processes_share_container(config):
+            validate_management_render_image(config)
     if getattr(args, "role", None) == D.ROLE_CCAE_REPORTER:
         # Enforced at create time too: the container must not exist unless the
         # user_config selects the Reporter.
@@ -1116,9 +1000,7 @@ def _dshm_size_from_args(args) -> str | None:
     return D._derive_dshm_size(_deploy_config_from_args(args))
 
 
-def extra_create_bind_paths(args, examples_dir: str) -> list[str]:
-    from lib.generator.render import role_needs_docker_render
-
+def extra_create_bind_paths(args, examples_dir: str, user_config: dict) -> list[str]:
     paths: list[str] = []
     config_dir = _config_dir_from_args(args)
     if config_dir:
@@ -1127,9 +1009,8 @@ def extra_create_bind_paths(args, examples_dir: str) -> list[str]:
         value = (getattr(args, attr, None) or "").strip()
         if value:
             paths.append(os.path.dirname(os.path.abspath(value)))
-    if role_needs_docker_render(getattr(args, "role", None)) or D.role_needs_docker_kv_conductor(
-        getattr(args, "role", None)
-    ):
+    role = getattr(args, "role", None)
+    if D.role_needs_docker_render(role, user_config) or D.role_needs_docker_kv_conductor(role, user_config):
         paths.append(D.DOCKER_SOCK)
     extra: list[str] = []
     seen: set[str] = set()
@@ -1162,11 +1043,13 @@ def insert_docker_env(template: str, name: str, value: str) -> str:
     return _insert_before_image(template, [f"  -e {name}={shlex.quote(value)} \\\n"])
 
 
-def _host_deploy_manages_sidecars(role: str | None) -> bool:
-    """Host-created management / single-container processes own the sidecars."""
-    from lib.generator.render import role_needs_docker_render
+def _host_deploy_manages_sidecars(role: str | None, user_config: dict | None = None) -> bool:
+    """A coordinator-only container still owns the Render and KV Conductor containers.
 
-    return role_needs_docker_render(role) or D.role_needs_docker_kv_conductor(role)
+    PD separation and PD hybrid ``--role management`` start those processes inside
+    the management container and do not.
+    """
+    return D.role_needs_docker_render(role, user_config) or D.role_needs_docker_kv_conductor(role, user_config)
 
 
 def _sidecar_management_enabled() -> bool:
@@ -1174,16 +1057,16 @@ def _sidecar_management_enabled() -> bool:
 
 
 def _require_render_ip(args, user_config: dict, role: str | None) -> str | None:
-    """Management --start must be told where the user created Render."""
-    from lib.generator.render import is_render_enabled, role_needs_docker_render
+    """Only split Coordinator deployments use a separately addressed Render."""
+    from lib.generator.render import is_render_enabled
 
     render_ip = (getattr(args, "render_ip", None) or "").strip()
     enabled = is_render_enabled(user_config)
     if render_ip and not enabled:
         raise ValueError("--render-ip was set but render_config.enable is false.")
-    needs = role_needs_docker_render(role)
+    needs = D.role_needs_docker_render(role, user_config)
     if render_ip and not needs:
-        raise ValueError("--render-ip is only valid on the management role that calls Render.")
+        raise ValueError("--render-ip is only valid for a separate Render container, not for in-process Render.")
     if enabled and needs and not render_ip:
         raise ValueError(
             "--render-ip is required when Render is enabled. "
@@ -1194,7 +1077,7 @@ def _require_render_ip(args, user_config: dict, role: str | None) -> str | None:
 
 def _append_host_sidecar_ips(args, argv: list[str]) -> None:
     """Host one-click already placed the sidecars. Write that decision into the inner --start."""
-    from lib.generator.render import is_render_enabled, role_needs_docker_render
+    from lib.generator.render import is_render_enabled
 
     user_config_path, _env_config_path = resolve_config_paths(
         getattr(args, "config_dir", None),
@@ -1223,7 +1106,7 @@ def _append_host_sidecar_ips(args, argv: list[str]) -> None:
     role = getattr(args, "role", None)
     if (
         is_render_enabled(user_config)
-        and role_needs_docker_render(role)
+        and D.role_needs_docker_render(role, user_config)
         and not (getattr(args, "render_ip", None) or "").strip()
     ):
         argv += ["--render-ip", "127.0.0.1"]
@@ -1281,12 +1164,21 @@ def build_in_place_inner_command(args, deployer_dir: str) -> str:
 _IMAGE_BASH = C.ENTER_DOCKER_RUN_IMAGE_BASH
 
 
-def attach_one_click_command(template: str, inner: str) -> str:
+def attach_management_shell(template: str, inner: str) -> str:
+    """Start a managed container in the background, then open its shell.
+
+    The service processes have their own sessions. Leaving the shell does not stop
+    the container or the processes already started inside it.
+    """
     body = template.rstrip()
     if not body.endswith(_IMAGE_BASH):
         raise ValueError('docker run template must end with "$IMAGE" bash')
-    script = inner + "; exec bash"
-    return body[: -len(_IMAGE_BASH)] + f'"$IMAGE" bash -c {shlex.quote(script)}\n'
+    if "docker run -it " not in body:
+        raise ValueError("management container create must start from docker run -it")
+    detached = body.replace("docker run -it ", "docker run -d --init ", 1)
+    detached = detached[: -len(_IMAGE_BASH)] + '"$IMAGE" sleep infinity >/dev/null'
+    script = inner + " && exec bash"
+    return detached + " &&\n" + f'docker exec -it "$NAME" bash -c {shlex.quote(script)}\n'
 
 
 def attach_render_create_rollback(command: str, main_name: str, *sidecar_names: str) -> str:
@@ -1361,15 +1253,18 @@ def _validate_host_create(name: str, image: str) -> None:
 
 
 def _user_config_for_host_create(args) -> dict:
-    user_config_path, _env_config_path = resolve_config_paths(
-        getattr(args, "config_dir", None),
-        getattr(args, "user_config_path", None),
-        getattr(args, "env_config_path", None),
-    )
     try:
-        return read_json(user_config_path)
+        user_config_path, _env_config_path = resolve_config_paths(
+            getattr(args, "config_dir", None),
+            getattr(args, "user_config_path", None),
+            getattr(args, "env_config_path", None),
+        )
+        config = read_json(user_config_path)
     except OSError as exc:
-        raise ValueError(f"Cannot read user config to check the Render container: {exc}") from exc
+        raise ValueError(f"Cannot read user config: {exc}") from exc
+    if not isinstance(config, dict):
+        raise ValueError(f"Expected a JSON object in {user_config_path}")
+    return config
 
 
 def _occupied_host_containers(args, main_name: str) -> list[str]:
@@ -1382,17 +1277,24 @@ def _occupied_host_containers(args, main_name: str) -> list[str]:
         docker_render_container_name,
         is_render_enabled,
         resolve_render_image,
-        role_needs_docker_render,
     )
 
     role = getattr(args, "role", None) if args is not None else None
+    user_config = None
+    if args is not None:
+        try:
+            user_config = _user_config_for_host_create(args)
+        except ValueError:
+            user_config = None
     sibling = None
-    if args is not None and role_needs_docker_render(role):
+    if args is not None and D.role_needs_docker_render(role, user_config):
         sibling = docker_render_container_name(main_name)
         if sibling == main_name:
             sibling = None
     kvc_name = (
-        D.docker_kv_conductor_container_name() if args is not None and D.role_needs_docker_kv_conductor(role) else None
+        D.docker_kv_conductor_container_name()
+        if args is not None and D.role_needs_docker_kv_conductor(role, user_config)
+        else None
     )
     main_exists = D.container_exists(main_name)
     sibling_exists = sibling is not None and D.container_exists(sibling)
@@ -1401,8 +1303,7 @@ def _occupied_host_containers(args, main_name: str) -> list[str]:
         return []
 
     owned = [main_name]
-    user_config = None
-    if sibling is not None or kvc_name is not None:
+    if (sibling is not None or kvc_name is not None) and user_config is None:
         user_config = _user_config_for_host_create(args)
     if sibling is not None:
         if is_render_enabled(user_config):
@@ -1469,7 +1370,7 @@ def _ensure_render_sidecar_on_host(args, deployer_dir: str, main_name: str) -> t
     Failure aborts main-container create. Returns ``(0, name)`` when a sibling
     exists, ``(0, None)`` when Render is not needed, or ``(1, None)`` on error.
     """
-    from lib.generator.render import is_render_enabled, role_needs_docker_render
+    from lib.generator.render import is_render_enabled
 
     try:
         user_config_path, _env_config_path = resolve_config_paths(
@@ -1491,7 +1392,7 @@ def _ensure_render_sidecar_on_host(args, deployer_dir: str, main_name: str) -> t
         )
         return 0, render_name
     role = getattr(args, "role", None)
-    if role_needs_docker_render(role) and is_render_enabled(user_config):
+    if D.role_needs_docker_render(role, user_config) and is_render_enabled(user_config):
         logger.error("Render sidecar was not created; skip main container %s", main_name)
         return 1, None
     return 0, None
@@ -1527,23 +1428,21 @@ def _run_enter(args, deployer_dir: str, *, start_service: bool = False) -> int:
     ipc_host = False
     try:
         command = apply_enter_devices(template, devices_arg, attach_npu=attach_npu)
+        host_config = _user_config_for_host_create(args)
         if attach_npu:
-            user_config_path, env_config_path = resolve_config_paths(
-                args.config_dir, args.user_config_path, args.env_config_path
-            )
+            _, env_config_path = resolve_config_paths(args.config_dir, args.user_config_path, args.env_config_path)
             env_config = read_json(env_config_path)
-            user_config = read_json(user_config_path)
             role = getattr(args, "role", None)
             ipc_host = host_ipc_enabled(env_config)
             D.validate_attached_npu_count(
-                user_config,
+                host_config,
                 role,
                 devices_arg=devices_arg,
                 hardware_type=hardware_type,
                 template_fallback=True,
             )
             if hardware_type in C.HARDWARE_TYPE_A5:
-                if needs_memcache_provider_lock(user_config, env_config, D.engine_role_of(role)):
+                if needs_memcache_provider_lock(host_config, env_config, D.engine_role_of(role)):
                     command = insert_create_binds(command, [C.A5_MEMCACHE_PROVIDER_DIR])
                 _require_a5_host_devices(command)
                 physical_ids = sorted(
@@ -1557,7 +1456,7 @@ def _run_enter(args, deployer_dir: str, *, start_service: bool = False) -> int:
     except ValueError as exc:
         logger.error("%s", exc)
         return 1
-    command = insert_create_binds(command, extra_create_bind_paths(args, env["EXAMPLES"]))
+    command = insert_create_binds(command, extra_create_bind_paths(args, env["EXAMPLES"], host_config))
     # The Reporter container is a pure client: it never loads weights/NPUs.
     reporter_create = getattr(args, "role", None) == D.ROLE_CCAE_REPORTER
     command = apply_enter_weight(command, None if reporter_create else env.get("WEIGHT"))
@@ -1594,13 +1493,14 @@ def _run_enter(args, deployer_dir: str, *, start_service: bool = False) -> int:
     except ValueError as exc:
         logger.error("%s", exc)
         return 1
-    if start_service:
-        try:
+    try:
+        if start_service:
             _validate_one_click_identity(args, deployer_dir, check_ports=True)
-            command = attach_one_click_command(command, build_in_place_inner_command(args, deployer_dir))
-        except (KeyError, TypeError, ValueError) as exc:
-            logger.error("%s", exc)
-            return 1
+        inner = build_in_place_inner_command(args, deployer_dir) if start_service else ":"
+        command = attach_management_shell(command, inner)
+    except (KeyError, TypeError, ValueError) as exc:
+        logger.error("%s", exc)
+        return 1
     kvc_rc, kvc_name = _ensure_kv_conductor_sidecar_on_host(args, deployer_dir)
     if kvc_rc != 0:
         return 1
@@ -1610,7 +1510,7 @@ def _run_enter(args, deployer_dir: str, *, start_service: bool = False) -> int:
             D.remove_docker_kv_conductor_sidecar()
         return 1
     command = attach_render_create_rollback(command, env["NAME"], kvc_name, render_name)
-    if _host_deploy_manages_sidecars(getattr(args, "role", None)):
+    if _host_deploy_manages_sidecars(getattr(args, "role", None), host_config):
         command = insert_docker_env(command, SIDECAR_MANAGE_ENV, "1")
     print(command, end="", flush=True)
     merged = os.environ.copy()
@@ -1633,8 +1533,8 @@ def _run_enter(args, deployer_dir: str, *, start_service: bool = False) -> int:
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Automated Docker deployment for MindIE Motor. "
-        "Omit --create/--start to create a container and start Motor on this TTY. "
-        "Pass --create to only create the container (bash, no Motor). "
+        "Omit --create/--start to create a container and start Motor. "
+        "Pass --create to create a persistent container and open a shell without starting Motor. "
         "Pass --start inside a container to start Motor. "
         "Omit --role for single-container; pass --role for one host-network role."
     )
@@ -1664,19 +1564,20 @@ def parse_arguments() -> argparse.Namespace:
         default=None,
         metavar="ROLE",
         help="Start one role. Omit for single-container. "
-        "Dedicated management container: --role coordinator,controller "
-        "(no NPU devices). Engine create attaches NPUs. "
+        "Management container: --role management (no NPU devices; starts Coordinator, Controller, "
+        "and configured KV Store, KV Conductor, Render). "
+        "coordinator,controller selects the same container. Engine create attaches NPUs. "
         "--role render creates/starts the vLLM Render sibling (no NPU). "
         "Control-plane and engine cannot share a container. "
         "One-click (no --create) needs the same identity flags as --start. "
-        "Valid: " + ", ".join(D.DOCKER_MULTI_ROLES) + ".",
+        "Valid: " + D.ROLE_MANAGEMENT + ", " + ", ".join(D.DOCKER_MULTI_ROLES) + ".",
     )
     parser.add_argument(
         "--instance-name",
         dest="job_name",
         type=str,
         default=None,
-        help="This engine instance, e.g. p0 / d0 / u0. One container is one instance. "
+        help="This engine instance, e.g. p0 / d0 / u0. Use a unique name per instance. "
         "Required for --role prefill/decode/union. Forbidden for other roles.",
     )
     coordinator_targets = parser.add_mutually_exclusive_group()
@@ -1736,10 +1637,11 @@ def parse_arguments() -> argparse.Namespace:
         action="store_true",
         help="Print docker_deploy.py commands from user_config.json and exit. "
         "Does not create a container or start Motor. "
-        "One inference container is one server. Management, kv_store, Render and KV Conductor share server 1. "
+        "PD separation and PD hybrid start Coordinator, Controller, Render, KV Conductor and kv_store "
+        "in the one management container on server 1. The first engine container is also on server 1. "
         "Pass --start to print the in-container plan: which containers to create on each server, "
-        "then the --start command to run inside each container. Render and KV Conductor are included when enabled. "
-        "Without --start, print host one-click commands. That management command launches the sidecars itself.",
+        "then the --start command to run inside each container. "
+        "Without --start, print host one-click commands.",
     )
     parser.add_argument(
         "--start",
@@ -1753,14 +1655,15 @@ def parse_arguments() -> argparse.Namespace:
         "--create",
         action="store_true",
         dest="create",
-        help="Create the container only (bash, Motor not started). "
+        help="Create a persistent container and open a shell without starting Motor. "
         "Uses the docker run template in this file "
         "(image/weight from user_config.json). "
         "Pass --config_dir and --container-name. "
         "Does not require --pod-ip or --nic-name unless KV affinity is enabled "
         "(management --create then starts motor-kvc and needs --pod-ip / --nic-name). "
-        "Dedicated management --create must pass --role coordinator,controller "
-        "(or coordinator / controller) and uses ENTER_DOCKER_RUN_CTRL "
+        "Dedicated management --create must pass --role management "
+        "(coordinator,controller selects the same container; or coordinator / controller) "
+        "and uses ENTER_DOCKER_RUN_CTRL "
         "with no /dev/davinci* nodes. --role kv_store uses ENTER_DOCKER_RUN_KVS "
         "(no NPU devices; binds driver, /driver, /var/log). "
         "--role kv_conductor uses ENTER_DOCKER_RUN_CTRL (no NPU devices). Otherwise uses "
@@ -1783,12 +1686,11 @@ def parse_arguments() -> argparse.Namespace:
         "-e ASCEND_VISIBLE_DEVICES; omit to attach every card in that template. "
         "Ignored for dedicated control-plane, kv_store and kv_conductor create. "
         "On --start with --role prefill/decode/union, limits this process to those "
-        "cards, exports MOTOR_START_DEVICES for NodeManager and this parent "
-        "(so a second --start / Ctrl+C only reaps this instance), and keeps its "
+        "cards, exports MOTOR_START_DEVICES for NodeManager and keeps its "
         "config under a per-instance config directory. "
         "Host one-click inner --start does not forward --devices. "
         "Omit on --start to use every card already attached to the container; "
-        "unmarked --start still reaps every Motor/vLLM leftover in this container.",
+        "stop all single-container components with management.py stop before redeploying.",
     )
     # 不常用，兜底
     parser.add_argument(
@@ -1807,16 +1709,16 @@ def parse_arguments() -> argparse.Namespace:
         "--kv-store-ip",
         type=str,
         default=None,
-        help="KV Cache Store host IP. Required when KV is enabled except --role kv_store "
-        "(defaults to --pod-ip). Error if KV is disabled.",
+        help="KV Cache Store host IP. Defaults to --pod-ip for --role management and --role kv_store, "
+        "and to --coordinator-ip for prefill, decode, and union. Error if KV is disabled.",
     )
     parser.add_argument(
         "--kv-conductor-ip",
         type=str,
         default=None,
-        help="KV Conductor host IP. Required on container --start when KV Conductor is enabled, "
-        "except --role kv_conductor (uses --pod-ip). Host one-click fills this itself. "
-        "Error if conductor is disabled.",
+        help="KV Conductor host IP. Defaults to --pod-ip for --role management and --role kv_conductor, "
+        "and to --coordinator-ip for prefill, decode, and union. "
+        "A separate --role coordinator container still passes this flag. Error if conductor is disabled.",
     )
     parser.add_argument(
         "--render-ip",

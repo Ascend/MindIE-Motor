@@ -209,7 +209,7 @@
      --pod-ip <本机IP地址> --nic-name <本机主网卡名称>
    ```
 
-   脚本会创建容器、进入容器并启动服务，终端持续打印日志。`--devices` 须覆盖 Prefill 与 Decode 使用的卡；本示例各用 1 张卡，因此填写 `0,1`。不填则挂载该机型模板中的全部卡。
+   脚本创建容器并在后台启动各组件。终端显示启动日志路径、各组件的 PID、进程状态和日志路径。`--devices` 须覆盖 Prefill 与 Decode 使用的卡；本示例各用 1 张卡，因此填写 `0,1`。不填则挂载该机型模板中的全部卡。
 
    | 参数 | 说明 |
    | :--- | :--- |
@@ -247,19 +247,27 @@
 
 ## 停止、再次部署与日志
 
-在启动服务的终端按 **Ctrl+C** 终止服务，容器不会退出：
+关闭终端或按 **Ctrl+C** 不会停止后台组件。若已退出容器，请在宿主机执行 `docker exec -it motor-single bash` 重新进入容器。
 
-```output
-容器内服务已终止，可执行以下命令重新部署服务。
-python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/config --start --container-name motor-single --pod-ip <本机 IP地址> --nic-name <本机主网卡名称>
-运行日志：/home/examples/motor_workspace/motor-single/single/log/docker-single-<时间戳>.log
+在容器内查看组件状态和日志，或按原配置单独重启一个实例。以下以第一个 Prefill 实例 `p0` 为例。
+
+```bash
+cd /home/examples/deployer
+python3 management.py status
+python3 management.py logs p0 -f
 ```
 
-直接复制提示中的命令即可再次拉起。修改模型服务名、最大序列长度、推理端口或 P/D 进程环境变量后，沿用原容器在容器内执行 `--start` 即可生效。更换镜像、挂载目录或设备时，回到宿主机重新创建容器。
+按 **Ctrl+C** 结束日志跟踪。`logs` 显示组件控制台输出，原生引擎日志目录见 `status`。`RUNNING` 仅表示进程存活，服务是否就绪请用上面的推理请求验证。详见[日志与诊断文件目录](./maintenance/log_directory.md)。
 
-- 启动窗口的实时输出即为本次部署主日志。
-- 落盘路径：`/home/examples/motor_workspace/motor-single/single/log/`。
-- 组件日志目录由 `env.json` 的 `MOTOR_LOG_ROOT_PATH` 指定，默认 `/root/ascend/log`（容器内）。详见[日志与诊断文件目录](./maintenance/log_directory.md)。
+- 沿用原配置时，执行 `python3 management.py restart p0` 重启单个实例，省略实例名则重启全部组件。
+- 修改模型服务名、最大序列长度、推理端口或 P/D 环境变量时，先执行 `python3 management.py stop` 停止全部组件，容器仍保持运行。更新配置后，在容器内执行以下命令重新部署。仍有组件或残留引擎运行时，部署脚本会拒绝重新分配端口。
+
+```bash
+python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/config --start \
+  --container-name motor-single --pod-ip <本机IP地址> --nic-name <本机主网卡名称>
+```
+
+更换镜像、挂载目录或设备时，请在宿主机重新创建容器。详见[组件管理与重复部署](./deployment/docker/single_container.md#组件管理与重复部署)。
 
 ## 接下来做什么
 

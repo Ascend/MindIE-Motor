@@ -10,7 +10,6 @@ import os
 import json
 import shlex
 import shutil
-import signal
 import stat
 import subprocess
 import sys
@@ -31,7 +30,6 @@ import docker_deploy  # noqa: E402
 import lib.constant as C  # noqa: E402
 import lib.docker_utils as D  # noqa: E402
 from lib import docker_commands  # noqa: E402
-import lib.in_place_run as in_place_run  # noqa: E402
 from lib.container_ipc import host_ipc_enabled  # noqa: E402
 from lib.rbg.config import kv_enabled as rbg_kv_enabled  # noqa: E402
 
@@ -225,7 +223,12 @@ def test_generated_engine_and_kv_commands_do_not_conflict_with_json_candidates(s
     config["motor_deploy_config"]["deploy_mode"] = "pd_separation"
     config["kv_cache_store_config"] = {"enabled": True}
     text = docker_commands.render(config, "/config", "/docker_deploy.py")
-    assert "motor-kvs" in text
+    assert "motor-kvs" not in text
+    assert "kv_store" in text
+    if service == "coordinator":
+        assert "--kv-store-ip" in text
+    else:
+        assert "--kv-store-ip" not in text
     assert "--" + service + "-ip" not in text
     other = "coordinator" if service == "controller" else "controller"
     assert "--" + other + "-ip" in text
@@ -241,7 +244,8 @@ def test_probe_commands_preserve_conductor_address_without_fixed_control_targets
     assert "--controller-ip" not in text
     assert "--coordinator-ip" not in text
     assert "--kv-conductor-ip" in text
-    assert ("--role kv_conductor" in text) is in_container
+    assert "--role kv_conductor" not in text
+    assert "--role management" in text
 
 
 @pytest.mark.parametrize("source", ["cli", "json", "direct"])
@@ -274,7 +278,8 @@ def test_auto_conductor_sidecar_preserves_probe_sources_and_direct_defaults(tmp_
 
     with patch.object(D, "ip_from_nic", return_value="192.0.2.10"):
         argv = docker_deploy._build_kv_conductor_run_argv(args, str(DEPLOYER_ROOT))
-    inner = shlex.split(argv[-1])
+    assert "--init" in argv and argv[-1].endswith(" && exec sleep infinity")
+    inner = shlex.split(argv[-1].removesuffix(" && exec sleep infinity"))
     sidecar = _parse(*inner[2:])
     _, probe_ips = docker_deploy._resolve_probe_inputs(sidecar, config)
 
@@ -295,6 +300,7 @@ def test_auto_conductor_sidecar_preserves_probe_sources_and_direct_defaults(tmp_
 @pytest.mark.parametrize(
     ("hardware_type", "protocol", "devices", "role", "kv_config", "provider_lock"),
     [
+        ("Ascend950", "uboe:device", "2,7", None, {}, False),
         ("Ascend950", "uboe:device", "2,7", "prefill", {"local_service_mode": "standalone"}, True),
         ("Ascend950", "ub_ctp:device", "2,7", "prefill", {"local_service_mode": "inprocess"}, False),
         (
@@ -352,6 +358,9 @@ def test_a5_docker_create_maps_only_selected_npus(
 
     validate_devices.assert_called_once()
     command = execute.call_args.args[1][2]
+    assert "docker run -d --init " in command
+    assert "sleep infinity" in command
+    assert 'docker exec -it "$NAME"' in command
     path = "/run/mindie-motor/memcache"
     assert command.count(f"-v {path}:{path}") == int(provider_lock)
     assert "--privileged" not in command
@@ -486,6 +495,7 @@ class DockerDeployTests(unittest.TestCase):
         )
         self.assertTrue(started.start)
         self.assertEqual(started.job_name, "p0")
+        self.assertEqual(_parse("--config_dir", "/mnt/motor", "--role", "management").role, "coordinator_controller")
         self.assertEqual(
             _parse("--config_dir", "/mnt/motor", "--role", "coordinator,controller").role, "coordinator_controller"
         )
@@ -517,11 +527,14 @@ class DockerDeployTests(unittest.TestCase):
         self.assertNotIn("--device /dev/davinci1", filtered)
 
     def test_one_click_refuses_existing_name(self):
-        command = docker_deploy.attach_one_click_command(
-            C.ENTER_DOCKER_RUN_A2, "python3 /opt/examples/deployer/docker_deploy.py --start"
+        management = docker_deploy.attach_management_shell(
+            C.ENTER_DOCKER_RUN_CTRL, "python3 /opt/examples/deployer/docker_deploy.py --start"
         )
-        self.assertIn("--start", command)
-        self.assertIn("exec bash", command)
+        self.assertIn("docker run -d --init ", management)
+        self.assertNotIn("docker run -it ", management)
+        self.assertIn("sleep infinity >/dev/null", management)
+        self.assertIn('docker exec -it "$NAME"', management)
+        self.assertIn("&& exec bash", management)
         args = type(
             "A",
             (),
@@ -552,6 +565,7 @@ class DockerDeployTests(unittest.TestCase):
             patch.object(docker_deploy, "apply_enter_shm", side_effect=lambda t, *_a, **_k: t),
             patch.object(docker_deploy, "_require_host_binds"),
             patch.object(docker_deploy, "_occupied_host_containers", return_value=["motor-p0"]),
+            patch.object(docker_deploy, "_user_config_for_host_create", return_value=_pd_config()),
             patch.object(sys.stdin, "isatty", return_value=False),
             patch.object(D, "remove_container") as remove,
             patch.object(os, "execvpe") as execvpe,
@@ -561,45 +575,6 @@ class DockerDeployTests(unittest.TestCase):
         execvpe.assert_not_called()
         ensure_render.assert_not_called()
         remove.assert_not_called()
-
-    def test_signal_services_only_kills_mocked_pids(self):
-        leftover = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "vllm serve leftover"])
-        unrelated = subprocess.Popen(["sleep", "30"])
-        try:
-            with (
-                patch.object(in_place_run, "_in_docker", return_value=True),
-                patch.object(in_place_run, "_iter_pids", return_value=[leftover.pid]),
-            ):
-                in_place_run._signal_services(signal.SIGKILL, {os.getpid(), os.getppid(), 1})
-            leftover.wait(timeout=2)
-            self.assertIsNotNone(leftover.returncode)
-            self.assertIsNone(unrelated.poll())
-        finally:
-            for proc in (leftover, unrelated):
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait(timeout=2)
-
-    def test_run_in_place_reaps_orphan_from_iter_pids(self):
-        leftover = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "vllm serve leftover"])
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                start = os.path.join(tmp, "start_motor.sh")
-                log_path = os.path.join(tmp, "run.log")
-                Path(start).write_text("#!/bin/bash\necho motor-ok\nexit 0\n", encoding="utf-8")
-                os.chmod(start, 0o755)
-                with (
-                    patch.object(in_place_run, "_in_docker", return_value=True),
-                    patch.object(in_place_run, "_iter_pids", return_value=[leftover.pid]),
-                ):
-                    rc = in_place_run.run_in_place(start, log_path, "restart-cmd")
-                self.assertEqual(rc, 0)
-            leftover.wait(timeout=2)
-            self.assertIsNotNone(leftover.returncode)
-        finally:
-            if leftover.poll() is None:
-                leftover.kill()
-                leftover.wait(timeout=2)
 
 
 def test_output_host_binds_are_created_but_data_is_not():
@@ -701,7 +676,7 @@ class DockerRenderLifecycleTests(unittest.TestCase):
                 "role": "coordinator",
             },
         )()
-        paths = docker_deploy.extra_create_bind_paths(args, "/examples")
+        paths = docker_deploy.extra_create_bind_paths(args, "/examples", _pd_config())
         self.assertIn(D.DOCKER_SOCK, paths)
 
     def test_prefill_create_binds_skips_docker_sock(self):
@@ -715,7 +690,7 @@ class DockerRenderLifecycleTests(unittest.TestCase):
                 "role": "prefill",
             },
         )()
-        paths = docker_deploy.extra_create_bind_paths(args, "/examples")
+        paths = docker_deploy.extra_create_bind_paths(args, "/examples", _pd_config())
         self.assertNotIn(D.DOCKER_SOCK, paths)
 
     def test_drop_duplicate_weight_mount_when_destination_exists(self):
@@ -735,51 +710,6 @@ class DockerRenderLifecycleTests(unittest.TestCase):
         template = "  -v /data:/data \\\n  -v /data/:/data/:ro \\\n"
         result = docker_deploy.drop_duplicate_bind_mounts(template, {})
         self.assertEqual(result.count("-v "), 1)
-
-    def test_decode_docker_log_frames_strips_headers(self):
-        payload = b"hello\n"
-        frame = bytes([1, 0, 0, 0]) + len(payload).to_bytes(4, "big") + payload
-        self.assertEqual(D.decode_docker_log_frames(frame + frame), b"hello\nhello\n")
-        self.assertEqual(D.decode_docker_log_frames(frame[:6]), b"")
-
-    def test_render_log_follow_uses_docker_logs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "docker-render.log")
-            follow = D.RenderLogFollow("motor-cc-vllm-render", path, "1710000000")
-
-            class _Proc:
-                def poll(self):
-                    return 0
-
-                def wait(self, timeout=None):
-                    return 0
-
-            with (
-                patch.object(D, "docker_available", return_value=True),
-                patch.object(D.subprocess, "Popen", return_value=_Proc()) as popen,
-            ):
-                follow.start()
-                popen.assert_called_once()
-                self.assertEqual(
-                    popen.call_args.args[0],
-                    ["docker", "logs", "-f", "--since", "1710000000", "motor-cc-vllm-render"],
-                )
-                follow.stop()
-                follow.stop()
-            self.assertTrue(os.path.isfile(path))
-
-    def test_render_log_follow_records_missing_docker(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "docker-render.log")
-            follow = D.RenderLogFollow("motor-cc-vllm-render", path, "1710000000")
-            with (
-                patch.object(D, "docker_available", return_value=False),
-                patch.object(os.path, "exists", return_value=False),
-            ):
-                follow.start()
-                follow.stop()
-            text = Path(path).read_text(encoding="utf-8")
-        self.assertIn("not available", text)
 
     def test_restart_docker_render_sidecar_uses_cli(self):
         with (
@@ -876,6 +806,7 @@ class DockerRenderLifecycleTests(unittest.TestCase):
             patch.object(docker_deploy, "_require_host_binds"),
             patch.object(docker_deploy, "_ensure_kv_conductor_sidecar_on_host", return_value=(0, None)),
             patch.object(docker_deploy, "_ensure_render_sidecar_on_host", return_value=(1, None)),
+            patch.object(docker_deploy, "_user_config_for_host_create", return_value=_pd_config()),
             patch.object(os, "execvpe") as execvpe,
             patch.object(D, "remove_docker_render_sidecar") as remove_render,
         ):
@@ -930,23 +861,6 @@ class DockerRenderLifecycleTests(unittest.TestCase):
             self.assertEqual(docker_deploy._run_enter(args, "/tmp/deployer", start_service=False), 1)
         remove_render.assert_called_once_with("motor-cc")
 
-    def test_run_in_place_calls_on_stop(self):
-        called: list[int] = []
-        with tempfile.TemporaryDirectory() as tmp:
-            start = os.path.join(tmp, "start_motor.sh")
-            log_path = os.path.join(tmp, "run.log")
-            Path(start).write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
-            os.chmod(start, 0o755)
-            with patch.object(in_place_run, "_in_docker", return_value=False):
-                rc = in_place_run.run_in_place(
-                    start,
-                    log_path,
-                    "restart-cmd",
-                    on_stop=lambda: called.append(1),
-                )
-            self.assertEqual(rc, 0)
-        self.assertEqual(called, [1])
-
 
 def _affinity_pd_config(*, conductor=True, affinity=True, single=False, store=False):
     cfg = _pd_config()
@@ -958,6 +872,50 @@ def _affinity_pd_config(*, conductor=True, affinity=True, single=False, store=Fa
     if store:
         cfg["kv_cache_store_config"] = {"port": 50088}
     return cfg
+
+
+@pytest.mark.parametrize("mode", ["legacy", "v1"])
+def test_management_exports_conductor_identity_mode(mode):
+    cfg = _affinity_pd_config()
+    cfg["kv_conductor_config"]["identity_mode"] = mode
+    params = D.derive_params(cfg, probe_ips={})
+    identity = D.DockerRuntimeIdentity(D.ROLE_COORDINATOR_CONTROLLER, "", "10.0.0.1", "", "", "", True, False)
+    with patch.object(D, "ip_from_nic", return_value="10.0.0.1"):
+        script = D.render_start_motor_sh(params, "/ws/configmap", identity=identity, nic_name="eth0")
+    assert f'export KV_CONDUCTOR_IDENTITY_MODE="{mode}"' in script
+
+
+@pytest.mark.parametrize("occupied", [13333, 8100, 50088, 51089, 51090])
+def test_management_rejects_occupied_local_dependency_port(occupied):
+    cfg = _affinity_pd_config(store=True)
+    cfg["kv_cache_store_config"].update(config_store_port=51089, metrics_port=51090)
+    params = D.derive_params(cfg, probe_ips={})
+    identity = D.DockerRuntimeIdentity(D.ROLE_COORDINATOR_CONTROLLER, "", "10.0.0.1", "", "", "", True, False)
+    with (
+        patch.object(D, "port_in_use", side_effect=lambda port: port == occupied),
+        patch.object(D, "describe_port_holder", return_value=""),
+    ):
+        assert not docker_deploy.preflight(cfg, params, identity)
+        identity.role = "controller"
+        assert docker_deploy.preflight(cfg, params, identity)
+
+
+def test_management_rejects_duplicate_local_ports_but_skips_external_store(monkeypatch, caplog):
+    cfg = _affinity_pd_config()
+    cfg["kv_cache_store_config"] = {
+        "backend": "mooncake",
+        "port": 50088,
+        "eviction_high_watermark_ratio": 0.9,
+        "eviction_ratio": 0.1,
+    }
+    params = D.derive_params(cfg, probe_ips={})
+    identity = D.DockerRuntimeIdentity(D.ROLE_COORDINATOR_CONTROLLER, "", "10.0.0.1", "", "", "", True, False)
+    monkeypatch.setenv("MOONCAKE_METRICS_PORT", "13333")
+    monkeypatch.setattr(D, "port_in_use", lambda port: False)
+    assert not docker_deploy.preflight(cfg, params, identity)
+    assert "13333" in caplog.text and "kv-conductor" in caplog.text and "kv-store-metrics" in caplog.text
+    params.kv_store_env[C.ENV_KV_STORE_EXTERNAL] = "1"
+    assert docker_deploy.preflight(cfg, params, identity)
 
 
 class DockerKvConductorTests(unittest.TestCase):
@@ -1040,6 +998,32 @@ class DockerKvConductorTests(unittest.TestCase):
                 kv_conductor_enabled=True,
             )
             self.assertEqual(explicit.kv_conductor_ip, "10.0.0.9")
+            defaults = dict(
+                job_name="p0",
+                pod_ip="10.0.0.2",
+                coordinator_ip="10.0.0.1",
+                controller_ip="10.0.0.1",
+                kv_store_ip=None,
+                kv_store_enabled=False,
+                nic_name="eth0",
+            )
+            cases = [
+                ("management", {"kv_store_enabled": True}, "kv_store_ip", "10.0.0.2"),
+                ("prefill", {"kv_store_enabled": True}, "kv_store_ip", "10.0.0.1"),
+                (
+                    "management",
+                    {"kv_conductor_enabled": True, "infer_sidecar_ips": False},
+                    "kv_conductor_ip",
+                    "10.0.0.2",
+                ),
+                ("prefill", {"kv_conductor_enabled": True, "infer_sidecar_ips": False}, "kv_conductor_ip", "10.0.0.1"),
+            ]
+            for role, overrides, field, expected in cases:
+                kwargs = {**defaults, **overrides, "role": role}
+                if role == "management":
+                    kwargs.update(job_name=None, coordinator_ip=None, controller_ip=None)
+                with self.subTest(field=field, role=role):
+                    self.assertEqual(getattr(D.resolve_runtime_identity({}, **kwargs), field), expected)
             with self.assertRaisesRegex(ValueError, "http_server_port is missing"):
                 D.resolve_runtime_identity(
                     {},
@@ -1090,11 +1074,14 @@ class DockerKvConductorTests(unittest.TestCase):
         self.assertIn("export ROLE=kv_conductor", script)
         self.assertIn('export KV_CONDUCTOR_SERVICE="10.0.0.2"', script)
         self.assertIn('export KV_CONDUCTOR_PORT="13333"', script)
+        self.assertIn('export KV_CONDUCTOR_IDENTITY_MODE="legacy"', script)
         self.assertIn('export KV_CONDUCTOR_SERVICE="10.0.0.2"', prefill)
         self.assertNotIn("KV_CONDUCTOR_PORT", prefill)
 
     def test_single_container_start_script_exports_conductor(self):
-        params = D.derive_params(_affinity_pd_config(single=True), probe_ips={})
+        cfg = _affinity_pd_config(single=True)
+        cfg["kv_conductor_config"]["identity_mode"] = "v1"
+        params = D.derive_params(cfg, probe_ips={})
         with patch.object(D, "ip_from_nic", return_value="10.0.0.8"):
             script = D.render_start_motor_sh(
                 params,
@@ -1103,6 +1090,7 @@ class DockerKvConductorTests(unittest.TestCase):
                 nic_name="eth0",
             )
         self.assertIn("export ROLE=SINGLE_CONTAINER", script)
+        self.assertIn('export KV_CONDUCTOR_IDENTITY_MODE="v1"', script)
         self.assertIn('export KV_CONDUCTOR_SERVICE="10.0.0.8"', script)
         self.assertIn('export KV_CONDUCTOR_PORT="13333"', script)
         self.assertIn('export POD_IP="10.0.0.8"', script)
@@ -1201,6 +1189,7 @@ class DockerKvConductorTests(unittest.TestCase):
                 nic_name="eth0",
                 deployer_dir="/ws/deployer",
             )
+        self.assertIn('export MOTOR_SINGLE_MANAGER="$MOTOR_DEPLOYER_DIR/management.py"', bare)
         self.assertNotIn("RENDER_PORT", bare)
 
         shell = (
@@ -1208,10 +1197,6 @@ class DockerKvConductorTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertLess(shell.index("exec_render_in_place"), shell.index("motor.node_manager.main"))
         self.assertIn('if [ -n "${RENDER_PORT:-}" ]', shell)
-
-    def test_isolate_start_devices_skips_conductor(self):
-        self.assertEqual(D.isolate_start_devices("kv_conductor", "0,1"), "")
-        self.assertEqual(D.isolate_start_devices("prefill", "0,1"), "0,1")
 
 
 class DockerPreflightLayoutTests(unittest.TestCase):

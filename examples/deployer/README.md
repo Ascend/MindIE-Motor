@@ -18,6 +18,32 @@ Ascend 950PR&950DT系列产品的 RoCE 现场改法见 **[Ascend 950PR&950DT系�
 | Docker | `python3 docker_deploy.py` | [`examples/deployer/docker_deploy.py`](docker_deploy.py) | [Docker 多容器 PD 分离服务部署](../../docs/zh/user_guide/deployment/docker/host/pd_disaggregation_deployment.md) |
 | Slurm + Apptainer | `python3 slurm_deploy.py start` | [`examples/deployer/slurm_deploy.py`](slurm_deploy.py) | [Slurm 服务部署](../../docs/zh/user_guide/deployment/slurm/service_deployment.md) |
 
+## Docker 进程管理
+
+在对应容器的 `examples/deployer/` 目录运行 `python3 management.py status` 查看进程、PID 和日志路径。部署完成后服务在后台运行。退出 `docker exec` 或按 `Ctrl+C` 不会停止服务。`RUNNING` 仅表示进程存活。
+
+| Docker 角色 | management.py 组件名 |
+| --- | --- |
+| `coordinator`、`controller` | `coordinator`、`controller` |
+| `management`、`coordinator_controller` | 分别管理 `coordinator` 和 `controller`，其他本地组件以 `status` 为准 |
+| `kv_store`、`kv_conductor` | `kv-store`、`kv-conductor` |
+| `render`、`ccae_reporter` | `render`、`ccae-reporter` |
+| `prefill`、`decode`、`union` | 部署时指定的实例名，例如 `p0`、`d0`、`u0` |
+
+```bash
+python3 management.py show controller
+python3 management.py logs controller -f
+python3 management.py restart controller
+python3 management.py stop controller
+python3 management.py start controller
+```
+
+按 `Ctrl+C` 退出日志跟踪。省略组件名会操作该容器内所有已登记组件。`start` 和 `restart` 使用上次登记的命令和环境。
+
+重新执行 `docker_deploy.py --start` 前，管理面、其他非引擎角色和单容器部署均需在目标容器内执行 `python3 management.py stop`，停止全部已登记组件。重新部署引擎时，先停止同名实例。同一容器内的其他实例只有在双方都通过 `--devices` 指定了互不重叠的设备时才能继续运行。
+
+当宿主机部署器为独立 Coordinator 创建了配套容器时，显式停止或启动 Coordinator 会联动这些容器。配套 Render 使用独立镜像，日志由 Docker 保存，在宿主机执行 `docker logs -f <主容器名>-vllm-render` 查看。配套 KV Conductor 的日志在其容器内执行 `python3 management.py logs kv-conductor -f` 查看。进程异常退出时不会自动联动或重启。
+
 ## Kubernetes 部署流程
 
 本节说明 `deploy.py` 如何读取配置、生成并应用 YAML，以及 Kubernetes 如何创建 Pod 并启动 Motor 组件。本节的示例命令均需先从源码仓库根目录进入 `examples/deployer/`：

@@ -10,6 +10,7 @@
 
 import asyncio
 import logging
+import os
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -18,7 +19,7 @@ from typing import Any
 from functools import wraps
 
 import uvicorn
-from fastapi import FastAPI, Request, HTTPException, status
+from fastapi import Body, FastAPI, Request, HTTPException, status
 from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.types import ASGIApp
 
@@ -310,6 +311,8 @@ class ControllerAPI:
         get_methods = ["GET"]
         app.add_api_route("/controller/heartbeat", self._heartbeat, methods=post_methods)
         app.add_api_route("/controller/register", self._register, methods=post_methods)
+        if os.getenv("MOTOR_SINGLE_MANAGER"):
+            app.add_api_route("/controller/deregister", self._deregister, methods=post_methods)
         app.add_api_route("/controller/reregister", self._reregister, methods=post_methods)
         app.add_api_route("/controller/adopt_instance", self._adopt_instance, methods=post_methods)
         app.add_api_route(
@@ -537,6 +540,11 @@ class ControllerAPI:
             return {"error": "Instance already registered"}
         else:
             return {"result": ret}
+
+    async def _deregister(self, job_name: str = Body(embed=True, min_length=1, max_length=256)) -> dict:
+        if not await asyncio.to_thread(InstanceManager().deregister, job_name):
+            raise HTTPException(status_code=409, detail="No matching single-NodeManager instance")
+        return {"removed": True}
 
     async def _reregister(self, request: Request) -> dict:
         body = await request.json()
