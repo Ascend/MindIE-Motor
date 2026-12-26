@@ -59,16 +59,32 @@
         "enable_shared_expert_dp": true
       },
       "kv_transfer_config": {
-        "kv_connector": "MooncakeConnectorV2",
+        "kv_connector": "MultiConnector",
         "kv_role": "kv_producer",
-        "kv_port": "30100",
         "kv_connector_extra_config": {
-          "prefill": {
-            "pcp_size": 8
-          },
-          "decode": {
-            "pcp_size": 1
-          }
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_producer",
+              "kv_port": "30100",
+              "kv_connector_extra_config": {
+                "prefill": {
+                  "pcp_size": 8
+                },
+                "decode": {
+                  "pcp_size": 1
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_producer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "use_layerwise": true
+              }
+            }
+          ]
         }
       }
     }
@@ -125,18 +141,39 @@
         }
       },
       "kv_transfer_config": {
-        "kv_connector": "MooncakeConnectorV2",
+        "kv_connector": "MultiConnector",
         "kv_role": "kv_consumer",
-        "kv_port": "30800",
         "kv_connector_extra_config": {
-          "prefill": {
-            "pcp_size": 8
-          },
-          "decode": {
-            "pcp_size": 1
-          }
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_consumer",
+              "kv_port": "30800",
+              "kv_connector_extra_config": {
+                "prefill": {
+                  "pcp_size": 8
+                },
+                "decode": {
+                  "pcp_size": 1
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_consumer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "use_layerwise": false,
+                "enable_lookup": false
+              }
+            }
+          ]
         }
       }
     }
+  },
+  "kv_cache_store_config": {
+    "backend": "memcache",
+    "local_service_mode": "inprocess"
   }
 }

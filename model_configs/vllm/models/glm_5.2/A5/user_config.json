@@ -69,7 +69,8 @@
               "kv_role": "kv_producer",
               "kv_connector_extra_config": {
                 "backend": "memcache",
-                "use_layerwise": true
+                "use_layerwise": true,
+                "layerwise_prefetch_layers": 4
               }
             }
           ]

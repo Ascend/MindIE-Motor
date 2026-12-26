@@ -18,6 +18,7 @@
     "engine_type": "vllm",
     "engine_config": {
       "data_parallel_size": 2,
+      "api_server_count": 1,
       "tensor_parallel_size": 1,
       "pipeline_parallel_size": 1,
       "prefill-context-parallel-size": 8,
@@ -54,17 +55,33 @@
         "enable_shared_expert_dp": true
       },
       "kv_transfer_config": {
-        "kv_connector": "MooncakeConnectorV2",
+        "kv_connector": "MultiConnector",
         "kv_role": "kv_producer",
-        "kv_port": "36000",
         "kv_connector_extra_config": {
-          "use_ascend_direct": true,
-          "prefill": {
-            "pcp_size": 8
-          },
-          "decode": {
-            "pcp_size": 1
-          }
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_producer",
+              "kv_port": "36000",
+              "kv_connector_extra_config": {
+                "use_ascend_direct": true,
+                "prefill": {
+                  "pcp_size": 8
+                },
+                "decode": {
+                  "pcp_size": 1
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_producer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "use_layerwise": false
+              }
+            }
+          ]
         }
       }
     }
@@ -119,19 +136,39 @@
         }
       },
       "kv_transfer_config": {
-        "kv_connector": "MooncakeConnectorV2",
+        "kv_connector": "MultiConnector",
         "kv_role": "kv_consumer",
-        "kv_port": "30100",
         "kv_connector_extra_config": {
-          "use_ascend_direct": true,
-          "prefill": {
-            "pcp_size": 8
-          },
-          "decode": {
-            "pcp_size": 1
-          }
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_consumer",
+              "kv_port": "30100",
+              "kv_connector_extra_config": {
+                "use_ascend_direct": true,
+                "prefill": {
+                  "pcp_size": 8
+                },
+                "decode": {
+                  "pcp_size": 1
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_consumer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "use_layerwise": false
+              }
+            }
+          ]
         }
       }
     }
+  },
+  "kv_cache_store_config": {
+    "backend": "memcache",
+    "local_service_mode": "inprocess"
   }
 }

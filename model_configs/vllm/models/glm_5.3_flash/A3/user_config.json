@@ -28,8 +28,8 @@
       "enable_expert_parallel": true,
       "enable-eplb": true,
       "eplb-config": {
-        "window_size": 300,
-        "step_interval": 300,
+        "window_size": 3000,
+        "step_interval": 3000,
         "num_redundant_experts": 0,
         "use_async": true,
         "policy": "stair",
@@ -49,14 +49,12 @@
       "enable-auto-tool-choice": true,
       "reasoning-parser": "glm47",
       "limit-mm-per-prompt": {
-        "image": 7,
-        "video": 0
+        "image": 1
       },
       "kv-cache-dtype": "int8",
-      "use-replayssm": true,
       "mamba-ssm-cache-dtype": "bfloat16",
       "speculative-config": {
-        "num_speculative_tokens": 5,
+        "num_speculative_tokens": 3,
         "method": "deepseek_mtp",
         "enforce_eager": false
       },
@@ -65,16 +63,32 @@
         "enable_fused_mc2": 2
       },
       "kv_transfer_config": {
-        "kv_connector": "MooncakeConnectorV2",
+        "kv_connector": "MultiConnector",
         "kv_role": "kv_producer",
-        "kv_port": "36680",
         "kv_connector_extra_config": {
-          "prefill": {
-            "pcp_size": 16
-          },
-          "decode": {
-            "pcp_size": 1
-          }
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_producer",
+              "kv_port": "36680",
+              "kv_connector_extra_config": {
+                "prefill": {
+                  "pcp_size": 16
+                },
+                "decode": {
+                  "pcp_size": 1
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_producer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "use_layerwise": false
+              }
+            }
+          ]
         }
       }
     }
@@ -102,51 +116,60 @@
       "quantization": "ascend",
       "enable-prefix-caching": true,
       "limit-mm-per-prompt": {
-        "image": 7,
-        "video": 0
+        "image": 1
       },
       "kv-cache-dtype": "int8",
-      "use-replayssm": true,
       "mamba-ssm-cache-dtype": "bfloat16",
       "compilation-config": {
         "cudagraph_mode": "FULL_DECODE_ONLY"
       },
       "speculative-config": {
-        "num_speculative_tokens": 5,
+        "num_speculative_tokens": 3,
         "method": "deepseek_mtp",
         "enforce_eager": false
       },
       "additional_config": {
-        "multistream_overlap_shared_expert": false,
-        "enable_shared_expert_dp": true,
-        "enable_fused_mc2": 2,
-        "enable_flashcomm1": false,
+        "multistream_overlap_shared_expert": true,
         "scheduler_config": {
           "recompute_scheduler_enable": true
         },
-        "finegrained_tp_config": {
-          "qkv_iproj_tensor_parallel_size": 8,
-          "oproj_tensor_parallel_size": 1
-        },
-        "ascend_compilation_config": {
-          "enable_npugraph_ex": true,
-          "enable_static_kernel": false,
-          "enable_super_kernel": false
-        }
+        "enable_shared_expert_dp": true,
+        "enable_flashcomm1": false
       },
       "kv_transfer_config": {
-        "kv_connector": "MooncakeConnectorV2",
+        "kv_connector": "MultiConnector",
         "kv_role": "kv_consumer",
-        "kv_port": "36580",
         "kv_connector_extra_config": {
-          "prefill": {
-            "pcp_size": 16
-          },
-          "decode": {
-            "pcp_size": 1
-          }
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_consumer",
+              "kv_port": "36580",
+              "kv_connector_extra_config": {
+                "prefill": {
+                  "pcp_size": 16
+                },
+                "decode": {
+                  "pcp_size": 1
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_consumer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "use_layerwise": false,
+                "enable_lookup": false
+              }
+            }
+          ]
         }
       }
     }
+  },
+  "kv_cache_store_config": {
+    "backend": "memcache",
+    "local_service_mode": "standalone"
   }
 }
