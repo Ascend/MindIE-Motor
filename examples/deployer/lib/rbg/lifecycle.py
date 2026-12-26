@@ -27,6 +27,17 @@ from lib.rbg.scaling import _deploy_config, _instance_count, _manual_targets, _r
 from lib.utils import logger
 
 
+def _is_controller_management_service(service: dict, settings: dict | None = None) -> bool:
+    metadata = service.get("metadata") or {}
+    if (metadata.get("labels") or {}).get(C.RBG_ROLE_LABEL) != C.CONTROLLER:
+        return False
+    name = metadata.get("name", "")
+    if settings and settings.get("logical_service_name"):
+        expected = f"mindie-motor-service-{settings['logical_service_name']}-0-{C.CONTROLLER}"
+        return name == expected
+    return name.startswith("mindie-motor-service-") and name.endswith(f"-{C.CONTROLLER}")
+
+
 def get_rbg_baseline_config(user_config: dict) -> dict | None:
     """Read the deployed RBG config; only a missing ConfigMap returns None."""
     namespace = deployment_settings(user_config)["namespace"]
@@ -1159,11 +1170,7 @@ def _submit_rbg_object(desired: dict, settings: dict, identity: str, *, rbg: dic
             "name": settings["rbg_name"],
             "uid": rbg["metadata"]["uid"],
         }
-        if (
-            obj["kind"] == "Service"
-            and meta.get("labels", {}).get(C.RBG_ROLE_LABEL) == C.CONTROLLER
-            and any(port.get("port") == 1026 for port in obj["spec"].get("ports", []))
-        ):
+        if obj["kind"] == "Service" and _is_controller_management_service(obj, settings):
             owner["controller"] = True
         meta["ownerReferences"] = [owner]
     online = _deletion_query(resource, meta.get("namespace"), name=meta["name"])
@@ -1379,12 +1386,7 @@ def _prepare_rbg_plan(resources: dict, scaling: dict, live_rbg: dict | None = No
     plan["identity"] = identity
     plan["expected_rbg_uid"] = live_rbg["metadata"]["uid"] if live_rbg else None
     if plan["policy"] is not None:
-        controllers = [
-            s
-            for s in plan["services"]
-            if s["metadata"].get("labels", {}).get(C.RBG_ROLE_LABEL) == C.CONTROLLER
-            and any(p.get("port") == 1026 for p in s["spec"].get("ports", []))
-        ]
+        controllers = [s for s in plan["services"] if _is_controller_management_service(s, settings)]
         if len(controllers) != 1:
             raise ValueError("Policy reconciliation requires exactly one Controller management Service")
     return plan
@@ -1648,12 +1650,7 @@ def _execute_rbg_plan(user_config: dict, plan: dict, *, dry_run: bool = False) -
             _wait_rbg_adapter(ready_group, role)
             _submit_rbg_object(hpa, settings, identity, rbg=ready_group)
         if plan["policy"] is not None:
-            controller = [
-                s
-                for s in plan["services"]
-                if s["metadata"].get("labels", {}).get(C.RBG_ROLE_LABEL) == C.CONTROLLER
-                and any(p.get("port") == 1026 for p in s["spec"].get("ports", []))
-            ]
+            controller = [s for s in plan["services"] if _is_controller_management_service(s, settings)]
             if len(controller) != 1:
                 raise ValueError("Exactly one Controller management Service is needed for Policy reconciliation")
             _request_rbg_coordination(user_config, controller[0]["metadata"]["name"])

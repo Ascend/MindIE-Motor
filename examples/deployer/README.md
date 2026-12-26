@@ -479,6 +479,8 @@ Node selector 字段均为 JSON 对象。自定义标签会与 deployer 根据 `
 
 这些组件级字段适用于 `multi_deployment` 和 `infer_service_set` 等组件分别运行在不同 Pod 的部署模式。`single_container` 模式下所有组件共享一个 Pod，因此不应用独立的组件级 node selector。
 
+> **api_config 和 `template_spec` 的 Service 端口配置优先级**：Controller 和 Coordinator 的 Service 端口请统一在 `api_config` 中配置：Controller 使用 `controller_api_port`、`observability_api_port`；Coordinator 使用 `coordinator_api_infer_port`、`coordinator_api_mgmt_port`、`coordinator_obs_port`。部署器会用这些值改写对应 Service 的 `port/targetPort`；若 `template_spec.services[].spec.ports` 中也写了这组端口，只作为模板占位值；当 `api_config` 显式配置对应端口时，最终会被 `api_config` 覆盖。为避免重复维护，不建议两处同时配置；旧配置请删除 `template_spec` 中重复的 `port/targetPort` 并迁移到 `api_config`（迁移示例见[配置参考](../../docs/zh/user_guide/configuration/config_reference.md#template-spec)）。
+
 #### NodePort 冲突检测
 
 `deploy.py` 在 `kubectl apply` 前会检查生成 YAML 中的 NodePort 是否已被集群占用。若冲突，交互提示（每个冲突端口一次）：

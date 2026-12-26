@@ -16,6 +16,7 @@ from lib.utils import (
     apply_coordinator_obs_node_port,
     apply_controller_observability_node_port,
     apply_node_selector_override,
+    apply_service_port,
     apply_template_spec,
     generate_unique_id,
     get_coordinator_service_name,
@@ -127,28 +128,59 @@ def _configure_control_role(infer_doc, user_config, role_name, config_key):
     return container
 
 
-def _service_container_port(service):
-    ports = (service.get(C.SPEC) or {}).get(C.PORTS) or []
-    if not ports or not isinstance(ports[0], dict):
-        return None
-    try:
-        return int(ports[0].get("port"))
-    except (TypeError, ValueError):
-        return None
+def _controller_service_kinds(role):
+    kinds = []
+    for service in (role or {}).get(C.SERVICES) or []:
+        if not isinstance(service, dict):
+            kinds.append(None)
+            continue
+        name = (service.get(C.NAME) or "").lower()
+        if name == "mindie-motor-service":
+            kinds.append("management")
+        elif is_observability_service_name(name):
+            kinds.append("observability")
+        else:
+            kinds.append(None)
+    return kinds
+
+
+def _coordinator_service_kinds(role):
+    kinds = []
+    for service in (role or {}).get(C.SERVICES) or []:
+        if not isinstance(service, dict):
+            kinds.append(None)
+            continue
+        name = (service.get(C.NAME) or "").lower()
+        if "infer" in name:
+            kinds.append("infer")
+        elif is_observability_service_name(name):
+            kinds.append("observability")
+        elif "mgmt" in name:
+            kinds.append("management")
+        else:
+            kinds.append(None)
+    return kinds
 
 
 def _configure_controller_role(infer_doc, user_config):
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
+    api_config = (user_config.get(C.MOTOR_CONTROLLER_CONFIG) or {}).get("api_config") or {}
     role = get_infer_role(infer_doc, C.CONTROLLER)
+    service_kinds = _controller_service_kinds(role)
+    container = _configure_control_role(infer_doc, user_config, C.CONTROLLER, C.MOTOR_CONTROLLER_CONFIG)
     if role:
-        for service in role.get(C.SERVICES) or []:
+        services = role.get(C.SERVICES) or []
+        for index, kind in enumerate(service_kinds):
+            if kind is None or index >= len(services):
+                continue
+            service = services[index]
             if not isinstance(service, dict):
                 continue
-            name = (service.get(C.NAME) or "").lower()
-            container_port = _service_container_port(service)
-            if is_observability_service_name(name) or container_port == 1027:
+            if kind == "observability":
+                apply_service_port(service, api_config.get("observability_api_port"))
                 apply_controller_observability_node_port(service, deploy_config)
-    container = _configure_control_role(infer_doc, user_config, C.CONTROLLER, C.MOTOR_CONTROLLER_CONFIG)
+            elif kind == "management":
+                apply_service_port(service, api_config.get("controller_api_port"))
     if container is not None:
         # Pin Coordinator discovery to this service: a sibling service's Coordinator in the
         # same namespace must never be a candidate target.
@@ -160,23 +192,30 @@ def _configure_controller_role(infer_doc, user_config):
 
 def _configure_coordinator_role(infer_doc, user_config):
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
+    api_config = (user_config.get(C.MOTOR_COORDINATOR_CONFIG) or {}).get("api_config") or {}
     role = get_infer_role(infer_doc, C.COORDINATOR)
     if not role:
         return
+    service_kinds = _coordinator_service_kinds(role)
+    container = _configure_control_role(infer_doc, user_config, C.COORDINATOR, C.MOTOR_COORDINATOR_CONFIG)
 
     services = role.get(C.SERVICES, [])
-    for index, service in enumerate(services or []):
+    for index, kind in enumerate(service_kinds):
+        if kind is None or index >= len(services):
+            continue
+        service = services[index]
         if not isinstance(service, dict):
             continue
-        name = (service.get(C.NAME) or "").lower()
-        container_port = _service_container_port(service)
-        if index == 0 or "infer" in name or container_port == 1025:
+        if kind == "infer":
+            apply_service_port(service, api_config.get("coordinator_api_infer_port"))
             service[C.NAME] = get_coordinator_service_name(deploy_config)
             apply_coordinator_infer_node_port(service, deploy_config)
-        elif is_observability_service_name(name) or container_port == 1027:
+        elif kind == "observability":
+            apply_service_port(service, api_config.get("coordinator_obs_port"))
             apply_coordinator_obs_node_port(service, deploy_config)
+        elif kind == "management":
+            apply_service_port(service, api_config.get("coordinator_api_mgmt_port"))
 
-    container = _configure_control_role(infer_doc, user_config, C.COORDINATOR, C.MOTOR_COORDINATOR_CONFIG)
     if not container:
         return
 
@@ -694,7 +733,12 @@ def init_infer_service_domain_name(infer_service_template_yaml, deploy_config, u
         return _build_fqdn(service, role_name_val)
 
     def get_coordinator_fqdns():
-        """Return a dict of port->FQDN for the coordinator role's three services."""
+        """Return the coordinator role's infer/mgmt/obs FQDNs.
+
+        Match by role/service name, not by the template's 1025/1026/1027 port
+        values: users may change api_config ports and the template must not
+        silently stop discovering its own services.
+        """
         role = get_infer_role(infer_doc, C.COORDINATOR)
         if not role:
             return {}
@@ -702,16 +746,20 @@ def init_infer_service_domain_name(infer_service_template_yaml, deploy_config, u
         role_name_val = role.get(C.NAME, C.COORDINATOR)
         result = {}
         for svc in services:
-            for port_entry in svc.get("spec", {}).get("ports", []):
-                port = port_entry.get("port")
-                if port in (1025, 1026, 1027):
-                    if port == 1025:
-                        svc = {
-                            **svc,
-                            C.NAME: get_coordinator_service_name(deploy_config),
-                        }
-                    result[port] = _build_fqdn(svc, role_name_val)
-                    break
+            name = (svc.get(C.NAME) or "").lower()
+            if "infer" in name:
+                key = "infer"
+                svc = {**svc, C.NAME: get_coordinator_service_name(deploy_config)}
+            elif is_observability_service_name(name):
+                key = "obs"
+            elif "mgmt" in name:
+                key = "mgmt"
+            else:
+                continue
+            result.setdefault(key, _build_fqdn(svc, role_name_val))
+        if "infer" not in result and services:
+            svc = {**services[0], C.NAME: get_coordinator_service_name(deploy_config)}
+            result["infer"] = _build_fqdn(svc, role_name_val)
         return result
 
     controller_service = get_service_fqdn_for_role(C.CONTROLLER)
@@ -719,9 +767,9 @@ def init_infer_service_domain_name(infer_service_template_yaml, deploy_config, u
     if not controller_service or not coord_fqdns:
         raise ValueError("Controller or coordinator role not found in infer_service_template.yaml")
     set_controller_service(controller_service)
-    set_coordinator_service(coord_fqdns.get(1026, ""))
-    set_coordinator_infer_service(coord_fqdns.get(1025, ""))
-    set_coordinator_obs_service(coord_fqdns.get(1027, ""))
+    set_coordinator_service(coord_fqdns.get("mgmt", ""))
+    set_coordinator_infer_service(coord_fqdns.get("infer", ""))
+    set_coordinator_obs_service(coord_fqdns.get("obs", ""))
 
     kv_store_role = get_infer_role(infer_doc, C.ROLE_KV_STORE)
     if kv_store_role and kv_store_role.get(C.SERVICES):

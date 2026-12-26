@@ -221,6 +221,54 @@ ETCD 服务端须与客户端的协议和认证配置匹配。服务端接入要
 >
 >`multi_deployment` 模式下 `template_spec` 仅作用于角色的工作负载（Deployment）文档，不修改模板中已有的 Service、RBAC 等其他资源；`infer_service_set` 模式下作用于 InferServiceSet 中的对应角色对象，不要覆盖角色的 `name`。`single_container` 部署模式下暂不支持该字段。
 
+**api_config 和 template_spec 的 Service 端口配置优先级说明**
+
+Controller 和 Coordinator 的 Service 端口请统一在 `api_config` 中配置：
+
+- Controller：`controller_api_port`、`observability_api_port`
+- Coordinator：`coordinator_api_infer_port`、`coordinator_api_mgmt_port`、`coordinator_obs_port`
+
+部署器生成 Service 时，会使用上述 `api_config` 端口值改写对应 Service 的 `port` 和 `targetPort`。如果在 `template_spec` 的 `services[].spec.ports[].port/targetPort` 中也写了这组端口，它只作为模板占位值；当 `api_config` 显式配置对应端口时，最终会被 `api_config` 覆盖。为避免同一组端口在两处维护造成混淆，不建议在 `template_spec` 中重复配置。
+
+如果旧配置曾在 `template_spec.services[].spec.ports` 中修改过端口，请删除重复的 `port/targetPort`，改到 `api_config` 中配置；其他 Service 或工作负载定制可以继续保留在 `template_spec`。注意 `services` 列表按索引合并，迁移前请保留模板中的完整列表顺序。
+
+例如，将 Coordinator 观测端口从模板默认 `1027` 改为 `2127`：
+
+迁移前（在 `template_spec` 中覆盖端口）：
+
+```json
+{
+  "motor_coordinator_config": {
+    "template_spec": {
+      "services": [
+        {
+          "name": "mindie-motor-coordinator-infer",
+          "spec": {"ports": [{"port": 1025, "targetPort": 1025}]}
+        },
+        {
+          "name": "mindie-motor-coordinator-mgmt",
+          "spec": {"ports": [{"port": 1026, "targetPort": 1026}]}
+        },
+        {
+          "name": "mindie-motor-coordinator-obs",
+          "spec": {"ports": [{"port": 2127, "targetPort": 2127}]}
+        }
+      ]
+    }
+  }
+}
+```
+
+迁移后（统一在 `api_config` 中配置）：
+
+```json
+{
+  "motor_coordinator_config": {
+    "api_config": {"coordinator_obs_port": 2127}
+  }
+}
+```
+
 ## motor_controller_config
 
 motor_controller_config字段配置样例如下所示：

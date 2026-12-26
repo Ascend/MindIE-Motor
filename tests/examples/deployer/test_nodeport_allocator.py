@@ -404,6 +404,16 @@ def test_purpose_for_accepts_non_string_service_name():
     assert "Service" in _purpose_for(12345, None)
 
 
+def test_purpose_for_uses_role_and_app_for_custom_service_names():
+    assert _purpose_for("custom-infer-svc", 2125, role_name="coordinator") == "Coordinator infer"
+    assert _purpose_for("custom-obs", 2127, role_name="coordinator") == "Coordinator metrics"
+    assert _purpose_for("custom-infer-svc", 2125, app_name="mindie-motor-coordinator") == "Coordinator infer"
+    assert (
+        _purpose_for("mindie-motor-observability", 2127, app_name="mindie-motor-controller")
+        == "Controller observability"
+    )
+
+
 def test_resolve_non_tty_treats_as_n(tmp_path: Path, monkeypatch):
     yaml_path = tmp_path / "svc.yaml"
     _write_svc_yaml(yaml_path, "mindie-motor-coordinator-infer", "ns2", 31015, 1025)

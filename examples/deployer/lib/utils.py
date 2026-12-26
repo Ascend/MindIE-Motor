@@ -296,6 +296,36 @@ def apply_controller_observability_node_port(service_data, deploy_config):
     apply_service_node_port(service_data, deploy_config, C.CONTROLLER_OBSERVABILITY_NODE_PORT)
 
 
+def _validated_service_port(port):
+    if isinstance(port, bool) or not isinstance(port, (int, str)):
+        raise ValueError(f"Service port must be an integer between 1 and 65535, got {port!r}")
+    if isinstance(port, str):
+        value = port.strip()
+        if not value.isdigit():
+            raise ValueError(f"Service port must be an integer between 1 and 65535, got {port!r}")
+        port = int(value)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"Service port must be an integer between 1 and 65535, got {port!r}")
+    return port
+
+
+def apply_service_port(service_data, port):
+    """Keep Service port/targetPort in sync with the component's api_config."""
+    if port is None:
+        return
+    if not isinstance(service_data, dict):
+        return
+    resolved_port = _validated_service_port(port)
+    spec = service_data.get(C.SPEC)
+    if not isinstance(spec, dict):
+        return
+    ports = spec.get(C.PORTS)
+    if not isinstance(ports, list) or not ports or not isinstance(ports[0], dict):
+        return
+    ports[0][C.PORT] = resolved_port
+    ports[0][C.TARGET_PORT] = resolved_port
+
+
 def resolve_workload_image(user_config, component_config=None):
     """Use component image_name when set, otherwise motor_deploy_config.image_name."""
     if isinstance(component_config, dict):

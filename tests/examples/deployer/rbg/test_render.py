@@ -16,6 +16,7 @@ import lib.constant as C
 import pytest
 import yaml
 from lib.generator import k8s_utils
+from lib.rbg import lifecycle as rbg_lifecycle
 from lib.rbg import render
 from lib.rbg.pods import pod_template
 
@@ -229,6 +230,73 @@ def test_engine_digest_only_tracks_consumed_control_configuration(config, facts,
             assert (pod_template(old) != pod_template(new)) == restarts_engine
         elif C.RBG_ROLE_CONFIGS[old["name"]] == section:
             assert pod_template(old) != pod_template(new)
+
+
+def test_rbg_services_follow_api_config_ports(config, facts):
+    config[C.MOTOR_CONTROLLER_CONFIG]["api_config"] = {
+        "controller_api_port": 2126,
+        "observability_api_port": 2127,
+    }
+    config[C.MOTOR_COORDINATOR_CONFIG]["api_config"] = {
+        "coordinator_api_infer_port": 2125,
+        "coordinator_api_mgmt_port": 2126,
+        "coordinator_obs_port": 2127,
+    }
+    bundle = render.generate_rbg_resources(config, {}, facts=facts)
+    services = {service["metadata"]["name"]: service for service in bundle["services"]}
+    assert [
+        (p["port"], p["targetPort"]) for p in services["mindie-motor-service-vllm-0-controller"]["spec"]["ports"]
+    ] == [(2126, 2126)]
+    assert [
+        (p["port"], p["targetPort"]) for p in services["mindie-motor-observability-vllm-0-controller"]["spec"]["ports"]
+    ] == [(2127, 2127)]
+    assert [
+        (p["port"], p["targetPort"])
+        for p in services["mindie-motor-coordinator-infer-vllm-0-coordinator"]["spec"]["ports"]
+    ] == [(2125, 2125)]
+    assert [
+        (p["port"], p["targetPort"])
+        for p in services["mindie-motor-coordinator-mgmt-vllm-0-coordinator"]["spec"]["ports"]
+    ] == [(2126, 2126)]
+    assert [
+        (p["port"], p["targetPort"])
+        for p in services["mindie-motor-coordinator-obs-vllm-0-coordinator"]["spec"]["ports"]
+    ] == [(2127, 2127)]
+
+
+def test_rbg_controller_management_service_identified_with_custom_port(config, facts):
+    config[C.MOTOR_CONTROLLER_CONFIG]["api_config"] = {"controller_api_port": 2126}
+    config[C.MOTOR_DEPLOY_CONFIG]["rbg_config"] = {"logical_service_name": "vllm-obs"}
+    bundle = render.generate_rbg_resources(config, {}, facts=facts)
+    settings = render.deployment_settings(config)
+    controller_services = [
+        service for service in bundle["services"] if service["metadata"]["labels"].get(C.RBG_ROLE_LABEL) == C.CONTROLLER
+    ]
+    management = [
+        service for service in controller_services if rbg_lifecycle._is_controller_management_service(service, settings)
+    ]
+    assert len(management) == 1
+    assert management[0]["metadata"]["name"] == "mindie-motor-service-vllm-obs-0-controller"
+    assert management[0]["spec"]["ports"][0]["port"] == 2126
+    assert not any(
+        rbg_lifecycle._is_controller_management_service(service, settings)
+        for service in controller_services
+        if service is not management[0]
+    )
+
+
+def test_rbg_service_update_preserves_live_nodeport_when_api_port_changes(config, facts):
+    base = render.generate_rbg_resources(config, {}, facts=facts)
+    obs_name = "mindie-motor-coordinator-obs-vllm-0-coordinator"
+    live = deepcopy(next(service for service in base["services"] if service["metadata"]["name"] == obs_name))
+    live["spec"]["ports"][0]["nodePort"] = 32117
+    config[C.MOTOR_COORDINATOR_CONFIG]["api_config"] = {"coordinator_obs_port": 2127}
+    facts["services"] = {obs_name: live}
+
+    updated = render.generate_rbg_resources(config, {}, facts=facts)
+    desired = next(service for service in updated["services"] if service["metadata"]["name"] == obs_name)
+    assert [(port["port"], port["targetPort"]) for port in desired["spec"]["ports"]] == [(2127, 2127)]
+    assert desired["spec"]["ports"][0]["nodePort"] == 32117
 
 
 def test_unknown_coordinator_service_port_reports_template_context(config, facts, monkeypatch):

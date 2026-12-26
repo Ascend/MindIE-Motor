@@ -13,6 +13,7 @@ import os
 import lib.constant as C
 from lib.utils import (
     apply_coordinator_infer_node_port,
+    apply_service_port,
     apply_volcano_queue_annotations,
     generate_unique_id,
     get_coordinator_service_name,
@@ -60,6 +61,8 @@ def generate_yaml_single_container(input_yaml, output_file, user_config):
 
     service_data = data[1]
     service_data[C.METADATA][C.NAME] = get_coordinator_service_name(deploy_config)
+    api_config = (user_config.get(C.MOTOR_COORDINATOR_CONFIG) or {}).get("api_config") or {}
+    apply_service_port(service_data, api_config.get("coordinator_api_infer_port"))
     apply_coordinator_infer_node_port(service_data, deploy_config)
     service_data[C.METADATA][C.LABELS][C.APP] = app_name
     service_data[C.METADATA][C.NAMESPACE] = deploy_config[C.CONFIG_JOB_ID]

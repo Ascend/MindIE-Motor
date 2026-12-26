@@ -81,11 +81,29 @@ class ClusterNodePort:
     service_name: str
 
 
-def _purpose_for(service_name: str, container_port: int | None) -> str:
+def _purpose_for(
+    service_name: str,
+    container_port: int | None,
+    *,
+    role_name: str | None = None,
+    app_name: str | None = None,
+) -> str:
     name = str(service_name or "").lower()
+    role = str(role_name or "").lower()
+    app = str(app_name or "").lower()
+    obs_name = is_observability_service_name(name)
+    if role == "controller" or "controller" in app:
+        if obs_name:
+            return "Controller observability"
+        return f"Service {service_name or 'unknown'}"
+    if role == "coordinator" or "coordinator" in app:
+        if obs_name:
+            return "Coordinator metrics"
+        if "mgmt" in name or "management" in name:
+            return f"Service {service_name or 'unknown'}"
+        return "Coordinator infer"
     if "infer" in name or container_port == _CONTAINER_PORT_COORD_INFER:
         return "Coordinator infer"
-    obs_name = is_observability_service_name(name)
     if "controller" in name and obs_name:
         return "Controller observability"
     if obs_name and "coordinator" not in name and container_port == _CONTAINER_PORT_COORD_METRICS:
@@ -121,6 +139,7 @@ def _planned_from_service_spec(
     svc_spec: dict,
     infer_set_name: str | None = None,
     role_name: str | None = None,
+    app_name: str | None = None,
 ) -> list[PlannedNodePort]:
     planned: list[PlannedNodePort] = []
     for port_entry in (svc_spec or {}).get("ports") or []:
@@ -150,7 +169,7 @@ def _planned_from_service_spec(
                 yaml_path=yaml_path,
                 service_name=svc_name,
                 service_namespace=svc_ns,
-                purpose=_purpose_for(svc_name, container_port_i),
+                purpose=_purpose_for(svc_name, container_port_i, role_name=role_name, app_name=app_name),
                 container_port=container_port_i,
                 infer_set_name=infer_set_name,
                 role_name=role_name,
@@ -161,11 +180,14 @@ def _planned_from_service_spec(
 
 def _collect_from_service_doc(doc: dict, yaml_path: str) -> list[PlannedNodePort]:
     meta = doc.get("metadata") or {}
+    spec = doc.get("spec") or {}
+    selector = spec.get("selector") or {}
     return _planned_from_service_spec(
         yaml_path=yaml_path,
         svc_name=meta.get("name") or "",
         svc_ns=meta.get("namespace") or "",
-        svc_spec=doc.get("spec") or {},
+        svc_spec=spec,
+        app_name=selector.get("app"),
     )
 
 

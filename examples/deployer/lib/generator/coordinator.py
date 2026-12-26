@@ -13,6 +13,7 @@ from lib.utils import (
     apply_coordinator_infer_node_port,
     apply_coordinator_obs_node_port,
     apply_node_selector_override,
+    apply_service_port,
     apply_template_spec,
     generate_unique_id,
     get_coordinator_service_name,
@@ -102,13 +103,18 @@ def modify_coordinator_yaml(data, user_config):
     # An upper-layer gateway then routes requests based on these tenant-specific
     # service endpoints.
     coordinator_service_name = get_coordinator_service_name(deploy_config)
+    api_config = (user_config.get(C.MOTOR_COORDINATOR_CONFIG) or {}).get("api_config") or {}
     for service_data in service_list:
         svc_name = service_data[C.METADATA][C.NAME]
         if svc_name == "mindie-motor-coordinator-infer":
             service_data[C.METADATA][C.NAME] = coordinator_service_name
+            apply_service_port(service_data, api_config.get("coordinator_api_infer_port"))
             apply_coordinator_infer_node_port(service_data, deploy_config)
         elif is_observability_service_name(svc_name):
+            apply_service_port(service_data, api_config.get("coordinator_obs_port"))
             apply_coordinator_obs_node_port(service_data, deploy_config)
+        elif "mgmt" in svc_name.lower():
+            apply_service_port(service_data, api_config.get("coordinator_api_mgmt_port"))
     set_services_namespace(service_list, namespace)
     container = deployment_data[C.SPEC][C.TEMPLATE][C.SPEC][C.CONTAINERS][0]
     set_engine_weight_mount(deployment_data, container, deploy_config)

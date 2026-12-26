@@ -48,6 +48,7 @@ from lib.rbg.pods import load_documents, managed_labels, render_role
 from lib.runtime_env import apply_decode_timeout, model_engine_section
 from lib.utils import (
     apply_service_node_port,
+    apply_service_port,
     get_coordinator_service_name,
     resolve_model_name,
 )
@@ -203,6 +204,8 @@ def build_services(
     services = []
     addresses = dict(facts.get("external_service_addresses", {}))
     deploy = config[C.MOTOR_DEPLOY_CONFIG]
+    controller_api = (config.get(C.MOTOR_CONTROLLER_CONFIG) or {}).get("api_config") or {}
+    coordinator_api = (config.get(C.MOTOR_COORDINATOR_CONFIG) or {}).get("api_config") or {}
     for service in templates:
         metadata, spec = service["metadata"], service["spec"]
         name = metadata["labels"].pop(C.RBG_TEMPLATE_ROLE_LABEL)
@@ -212,7 +215,10 @@ def build_services(
         port = ports[0]["port"]
         purpose = name.replace("-", "_")
         config_key = None
+        service_port_key = None
+        api_config = {}
         if name == C.COORDINATOR:
+            api_config = coordinator_api
             port_suffixes = {
                 C.COORDINATOR_INFER_SERVICE_PORT: "_infer",
                 C.COORDINATOR_MANAGEMENT_SERVICE_PORT: "",
@@ -228,11 +234,22 @@ def build_services(
             if port == C.COORDINATOR_INFER_SERVICE_PORT:
                 metadata["name"] = get_coordinator_service_name(deploy)
                 config_key = C.COORDINATOR_INFER_NODE_PORT
+                service_port_key = "coordinator_api_infer_port"
             elif port == C.COORDINATOR_OBSERVABILITY_SERVICE_PORT:
                 config_key = C.COORDINATOR_OBS_NODE_PORT
-        elif name == C.CONTROLLER and port == 1027:
-            purpose += "_obs"
-            config_key = C.CONTROLLER_OBSERVABILITY_NODE_PORT
+                service_port_key = "coordinator_obs_port"
+            else:
+                service_port_key = "coordinator_api_mgmt_port"
+        elif name == C.CONTROLLER:
+            api_config = controller_api
+            if port == 1027:
+                purpose += "_obs"
+                config_key = C.CONTROLLER_OBSERVABILITY_NODE_PORT
+                service_port_key = "observability_api_port"
+            else:
+                service_port_key = "controller_api_port"
+        if service_port_key:
+            apply_service_port(service, api_config.get(service_port_key))
         if name == C.ROLE_KV_STORE:
             kv = config.get(C.KV_CACHE_STORE_CONFIG, {})
             values = [kv.get(C.KV_CACHE_STORE_PORT, C.DEFAULT_KV_CACHE_STORE_PORT)]
@@ -270,9 +287,16 @@ def build_services(
             apply_service_node_port(service, deploy, config_key)
         existing = facts.get("services", {}).get(metadata["name"])
         if existing and (not config_key or config_key not in deploy):
-            live_ports = {(p.get("name"), p["port"]): p for p in existing["spec"]["ports"]}
+            existing_ports = (existing.get("spec") or {}).get("ports") or []
+            single_unnamed = (
+                len(existing_ports) == len(ports) == 1
+                and isinstance(existing_ports[0], dict)
+                and not existing_ports[0].get("name")
+                and not ports[0].get("name")
+            )
+            live_ports = {(p.get("name"), p.get("port")): p for p in existing_ports if isinstance(p, dict)}
             for item in ports:
-                live = live_ports.get((item.get("name"), item["port"]), {})
+                live = existing_ports[0] if single_unnamed else live_ports.get((item.get("name"), item.get("port")), {})
                 if spec.get("type") == "NodePort" and "nodePort" in live:
                     item["nodePort"] = live["nodePort"]
         for item in ports:
