@@ -22,14 +22,14 @@
   "motor_engine_prefill_config": {
     "engine_type": "vllm",
     "engine_config": {
-      "data_parallel_size": 2,
+      "data_parallel_size": 1,
       "tensor_parallel_size": 2,
-      "pipeline_parallel_size": 2,
+      "pipeline_parallel_size": 4,
       "data_parallel_rpc_port": 9000,
       "served_model_name": "qwen38-flash-next-a3-pd",
       "model": "<请按实际情况填写模型权重文件的访问路径>",
       "enable_expert_parallel": true,
-      "max-model-len": 262144,
+      "max-model-len": 143360,
       "max-num-batched-tokens": 8192,
       "max-num-seqs": 32,
       "enforce-eager": true,
@@ -62,17 +62,20 @@
             {
               "kv_connector": "MooncakeConnectorV2",
               "kv_role": "kv_producer",
-              "kv_port": 32600,
+              "kv_port": 33470,
               "kv_connector_extra_config": {
                 "prefill": {
-                  "dp_size": 2,
+                  "dp_size": 1,
                   "tp_size": 2,
-                  "pp_size": 2
+                  "pp_size": 4,
+                  "pcp_size": 1
                 },
                 "decode": {
                   "dp_size": 4,
-                  "tp_size": 2
-                }
+                  "tp_size": 2,
+                  "pp_size": 1
+                },
+                "use_layerwise": true
               }
             },
             {
@@ -81,20 +84,23 @@
               "kv_connector_extra_config": {
                 "backend": "memcache",
                 "lookup_rpc_port": "qwen38_pool_p",
-                "use_layerwise": false
+                "use_layerwise": true
               }
             }
           ]
         },
         "engine_id": "0",
-        "kv_port": "32600"
+        "kv_port": "33470"
       },
-      "mamba-cache-mode": "align",
       "mamba-ssm-cache-dtype": "bfloat16",
       "engram-config": {
         "cpu_offload": true,
-        "dp_shared_memory": true
-      }
+        "dp_shared_memory": false
+      },
+      "generation-config": "auto",
+      "kv-cache-dtype": "auto",
+      "prefill-context-parallel-size": 1,
+      "prefix-match-unit": 128
     }
   },
   "motor_engine_decode_config": {
@@ -107,7 +113,7 @@
       "served_model_name": "qwen38-flash-next-a3-pd",
       "model": "<请按实际情况填写模型权重文件的访问路径>",
       "enable_expert_parallel": true,
-      "max-model-len": 262144,
+      "max-model-len": 143360,
       "max-num-batched-tokens": 8192,
       "max-num-seqs": 32,
       "async-scheduling": true,
@@ -145,17 +151,20 @@
             {
               "kv_connector": "MooncakeConnectorV2",
               "kv_role": "kv_consumer",
-              "kv_port": 32700,
+              "kv_port": 33480,
               "kv_connector_extra_config": {
                 "prefill": {
-                  "dp_size": 2,
+                  "dp_size": 1,
                   "tp_size": 2,
-                  "pp_size": 2
+                  "pp_size": 4,
+                  "pcp_size": 1
                 },
                 "decode": {
                   "dp_size": 4,
-                  "tp_size": 2
-                }
+                  "tp_size": 2,
+                  "pp_size": 1
+                },
+                "use_layerwise": true
               }
             },
             {
@@ -170,15 +179,17 @@
           ]
         },
         "engine_id": "1",
-        "kv_port": "32700"
+        "kv_port": "33480"
       },
       "enable-prefix-caching": true,
-      "mamba-cache-mode": "align",
       "mamba-ssm-cache-dtype": "bfloat16",
       "engram-config": {
         "cpu_offload": true,
         "dp_shared_memory": true
-      }
+      },
+      "generation-config": "auto",
+      "kv-cache-dtype": "auto",
+      "prefix-match-unit": 128
     }
   },
   "kv_cache_store_config": {

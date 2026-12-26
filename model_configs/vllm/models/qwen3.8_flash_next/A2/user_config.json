@@ -89,7 +89,6 @@
         "engine_id": "0",
         "kv_port": "32600"
       },
-      "mamba-cache-mode": "align",
       "mamba-ssm-cache-dtype": "bfloat16",
       "engram-config": {
         "cpu_offload": true,
@@ -173,7 +172,6 @@
         "kv_port": "32700"
       },
       "enable-prefix-caching": true,
-      "mamba-cache-mode": "align",
       "mamba-ssm-cache-dtype": "bfloat16",
       "engram-config": {
         "cpu_offload": true,

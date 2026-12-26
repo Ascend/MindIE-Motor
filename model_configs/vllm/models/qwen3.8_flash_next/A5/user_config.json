@@ -26,27 +26,24 @@
       "served_model_name": "qwen38-megamoe-sp-pd",
       "model": "<请按实际情况填写模型权重文件的访问路径>",
       "enable_expert_parallel": true,
-      "max-model-len": 262144,
-      "max-num-batched-tokens": 4096,
-      "max-num-seqs": 64,
+      "max-model-len": 141312,
+      "max-num-batched-tokens": 8192,
+      "max-num-seqs": 128,
       "async-scheduling": true,
       "enable-prefix-caching": true,
       "trust-remote-code": true,
       "gpu_memory_utilization": 0.9,
       "quantization": "ascend",
-      "tool-call-parser": "qwen3_coder",
-      "enable-auto-tool-choice": true,
-      "reasoning-parser": "qwen3",
       "speculative-config": {
         "method": "qwen3_5_mtp",
-        "num_speculative_tokens": 3
+        "num_speculative_tokens": 2
       },
       "additional-config": {
         "enable_cpu_binding": true,
         "enable_shared_expert_dp": true,
         "multistream_overlap_shared_expert": true,
         "ascend_compilation_config": {
-          "enable_npugraph_ex": true,
+          "enable_npugraph_ex": false,
           "enable_static_kernel": false,
           "fuse_norm_quant": false,
           "enable_super_kernel": false
@@ -62,16 +59,19 @@
             {
               "kv_connector": "MooncakeConnectorV2",
               "kv_role": "kv_producer",
-              "kv_port": "32470",
+              "kv_port": 33470,
               "kv_connector_extra_config": {
                 "prefill": {
                   "dp_size": 2,
-                  "tp_size": 2
+                  "tp_size": 2,
+                  "pp_size": 1
                 },
                 "decode": {
                   "dp_size": 2,
-                  "tp_size": 2
-                }
+                  "tp_size": 2,
+                  "pp_size": 1
+                },
+                "use_layerwise": true
               }
             },
             {
@@ -79,16 +79,15 @@
               "kv_role": "kv_producer",
               "kv_connector_extra_config": {
                 "backend": "memcache",
-                "lookup_rpc_port": "0",
-                "use_layerwise": false
+                "lookup_rpc_port": "qwen38_pool_p",
+                "use_layerwise": true
               }
             }
           ]
         },
         "engine_id": "0",
-        "kv_port": "32470"
+        "kv_port": "33470"
       },
-      "mamba-cache-mode": "align",
       "mamba-ssm-cache-dtype": "bfloat16",
       "engram-config": {
         "cpu_offload": true,
@@ -96,7 +95,14 @@
       },
       "compilation-config": {
         "cudagraph_mode": "NONE"
-      }
+      },
+      "generation-config": "auto",
+      "kv-cache-dtype": "mxfp8",
+      "block-size": 1792,
+      "kv-cache-dtype-skip-layers": [
+        "48"
+      ],
+      "api-server-count": 1
     }
   },
   "motor_engine_decode_config": {
@@ -109,14 +115,11 @@
       "served_model_name": "qwen38-megamoe-sp-pd",
       "model": "<请按实际情况填写模型权重文件的访问路径>",
       "enable_expert_parallel": true,
-      "max-model-len": 262144,
-      "max-num-batched-tokens": 4096,
-      "max-num-seqs": 64,
+      "max-model-len": 141312,
+      "max-num-batched-tokens": 8192,
+      "max-num-seqs": 128,
       "async-scheduling": true,
       "trust-remote-code": true,
-      "tool-call-parser": "qwen3_coder",
-      "enable-auto-tool-choice": true,
-      "reasoning-parser": "qwen3",
       "gpu_memory_utilization": 0.9,
       "quantization": "ascend",
       "compilation-config": {
@@ -124,7 +127,7 @@
       },
       "speculative-config": {
         "method": "qwen3_5_mtp",
-        "num_speculative_tokens": 3,
+        "num_speculative_tokens": 2,
         "enforce_eager": false
       },
       "additional-config": {
@@ -132,14 +135,16 @@
         "multistream_overlap_shared_expert": true,
         "ascend_compilation_config": {
           "enable_npugraph_ex": true,
-          "enable_static_kernel": true,
+          "enable_static_kernel": false,
           "fuse_norm_quant": false,
           "enable_super_kernel": false
         },
         "enable_flashcomm1": true,
         "scheduler_config": {
           "recompute_scheduler_enable": true
-        }
+        },
+        "enable_shared_expert_dp": true,
+        "enable_fused_mc2": 0
       },
       "kv_transfer_config": {
         "kv_connector": "MultiConnector",
@@ -149,16 +154,19 @@
             {
               "kv_connector": "MooncakeConnectorV2",
               "kv_role": "kv_consumer",
-              "kv_port": "32480",
+              "kv_port": 33480,
               "kv_connector_extra_config": {
                 "prefill": {
                   "dp_size": 2,
-                  "tp_size": 2
+                  "tp_size": 2,
+                  "pp_size": 1
                 },
                 "decode": {
                   "dp_size": 2,
-                  "tp_size": 2
-                }
+                  "tp_size": 2,
+                  "pp_size": 1
+                },
+                "use_layerwise": true
               }
             },
             {
@@ -166,22 +174,28 @@
               "kv_role": "kv_consumer",
               "kv_connector_extra_config": {
                 "backend": "memcache",
-                "lookup_rpc_port": "1",
+                "lookup_rpc_port": "qwen38_pool_d",
                 "use_layerwise": false
               }
             }
           ]
         },
         "engine_id": "1",
-        "kv_port": "32480"
+        "kv_port": "33480"
       },
       "enable-prefix-caching": true,
-      "mamba-cache-mode": "align",
       "mamba-ssm-cache-dtype": "bfloat16",
       "engram-config": {
         "cpu_offload": true,
         "dp_shared_memory": true
-      }
+      },
+      "generation-config": "auto",
+      "kv-cache-dtype": "mxfp8",
+      "block-size": 1792,
+      "kv-cache-dtype-skip-layers": [
+        "48"
+      ],
+      "api-server-count": 1
     }
   },
   "kv_cache_store_config": {
