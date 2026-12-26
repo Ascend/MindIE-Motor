@@ -523,3 +523,148 @@ class TestChunkedAndActualByteEnforcement:
         assert record["called"] is False
         assert middleware.stats["body_size_rejected_requests"] == 1
         assert middleware.stats["blocked_requests"] == 0, "Rate limiter must not be invoked"
+
+
+class TestBodyReadOptimization:
+    """Body reads are limited to requests that need size or priority inspection."""
+
+    def test_default_config_passes_receive_through_without_reading(self):
+        """Known Content-Length and no priority controls keep the original receive."""
+        record = {}
+
+        async def app(scope, receive, send):
+            record["receive"] = receive
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        limiter = SimpleRateLimiter(max_requests=10, window_size=60)
+        middleware = SimpleRateLimitMiddleware(
+            app=app,
+            rate_limiter=limiter,
+            config_holder=RateLimitConfigHolder(max_request_body_size=0),
+        )
+        original_receive = _make_body_receive([b"x" * KB])
+        scope = _make_scope(headers=[(b"content-length", str(KB).encode()), (b"content-type", b"application/json")])
+
+        sent = _drive(middleware, scope, original_receive)
+
+        assert sent[0]["status"] == 200
+        assert record["receive"] is original_receive
+        assert middleware.stats["body_size_rejected_requests"] == 0
+
+    def test_priority_preread_is_limited_to_json_capable_requests(self):
+        """Text requests need no priority inspection; JSON requests are buffered and replayed."""
+        observed = {}
+
+        def make_app():
+            async def app(scope, receive, send):
+                body = b""
+                while True:
+                    message = await receive()
+                    body += message.get("body", b"") or b""
+                    if not message.get("more_body", False):
+                        break
+                observed["body"] = body
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+                await send({"type": "http.response.body", "body": b"ok"})
+
+            return app
+
+        limiter = SimpleRateLimiter(max_requests=100, window_size=60, priority_reserve_ratio=0.2)
+        middleware = SimpleRateLimitMiddleware(app=make_app(), rate_limiter=limiter)
+        payload = b'{"agent_hint":{"priority":3}}'
+
+        text_receive = _make_body_receive([payload])
+        text_scope = _make_scope(
+            headers=[(b"content-type", b"text/plain"), (b"content-length", str(len(payload)).encode())]
+        )
+        _drive(middleware, text_scope, text_receive)
+
+        observed["body"] = b""
+        json_receive = _make_body_receive([payload])
+        json_scope = _make_scope(
+            headers=[(b"content-type", b"application/json"), (b"content-length", str(len(payload)).encode())]
+        )
+        _drive(middleware, json_scope, json_receive)
+
+        assert observed["body"] == payload
+        assert middleware.stats["allowed_requests"] == 2
+
+    def test_disconnect_mid_body_aborts_without_replaying_partial_body(self):
+        """A partial chunk followed by http.disconnect never reaches the downstream app."""
+        record = {"called": False}
+        middleware = SimpleRateLimitMiddleware(
+            app=_recording_app(record),
+            rate_limiter=SimpleRateLimiter(max_requests=10, window_size=60),
+            max_request_body_size=1 * KB_AS_MB,
+        )
+
+        async def receive():
+            calls = getattr(receive, "calls", 0)
+            setattr(receive, "calls", calls + 1)
+            if calls == 0:
+                return {"type": "http.request", "body": b"partial", "more_body": True}
+            return {"type": "http.disconnect"}
+
+        sent = _drive(middleware, _make_scope(headers=[]), receive)
+
+        assert sent == []
+        assert record["called"] is False
+        assert middleware.stats["body_size_rejected_requests"] == 0
+
+    def test_extract_agent_hint_prunes_and_catches_recursion(self, monkeypatch):
+        """Bodies without the hint key skip decoding; recursion failures are contained."""
+        decode_calls = []
+
+        def fail_decode(*args, **kwargs):
+            decode_calls.append(1)
+            raise RecursionError("too deep")
+
+        monkeypatch.setattr(
+            "motor.coordinator.middleware.fastapi_middleware.msgspec.json.decode",
+            fail_decode,
+        )
+
+        assert SimpleRateLimitMiddleware._extract_agent_hint(b'{"messages":[]}') is None
+        assert decode_calls == []
+        assert SimpleRateLimitMiddleware._extract_agent_hint(b'{"agent_hint":[]}') is None
+        assert decode_calls == [1]
+
+    def test_middleware_priority_matches_scheduler_parser(self):
+        """Scalar priority and strict priority keep the same semantics on both sides."""
+        from motor.coordinator.domain.agent_hint import parse_agent_hint
+
+        hint = {"priority": 3, "strict_priority": {"level": 2}}
+        parsed = parse_agent_hint({"agent_hint": hint})
+        holder = RateLimitConfigHolder(strict_priority_enabled=True, strict_priority_tokens=["tok"])
+        middleware = SimpleRateLimitMiddleware(app=None, config_holder=holder)
+        scope = {
+            "type": "http",
+            "path": "/v1/completions",
+            "method": "POST",
+            "headers": [(b"x-strict-priority-token", b"tok")],
+        }
+
+        info = middleware._extract_request_data(scope, hint)
+
+        assert info["priority"] == parsed.priority_control.priority == 3
+        assert info["strict_priority"] == parsed.priority_control.strict_priority.level == 2
+
+    def test_priority_extraction_failure_does_not_reject_request(self, monkeypatch):
+        """Unexpected extraction errors fall back to no priority and still serve the request."""
+        app, middleware, _ = _build_app_and_middleware()
+        middleware.rate_limiter.priority_reserve_ratio = 0.2
+        middleware.config_holder = RateLimitConfigHolder(max_request_body_size=0)
+
+        def fail_extract(body):
+            raise RuntimeError("parse failure")
+
+        monkeypatch.setattr(middleware, "_extract_agent_hint", fail_extract)
+        payload = b'{"messages":[],"agent_hint":{"priority":3}}'
+        scope = _make_scope(
+            headers=[(b"content-type", b"application/json"), (b"content-length", str(len(payload)).encode())]
+        )
+
+        sent = _drive(middleware, scope, _make_body_receive([payload]))
+
+        assert sent[0]["status"] == 200

@@ -178,9 +178,14 @@ MindIE Motor与各组件需要配套使用，请勿跨版本混用各组件。
 
 - 对业务的影响
 
-  对业务无影响。但需注意`cache_control.type=pin`已移除：旧客户端继续发送`pin`时请求不失败，只是`pin`语义被静默丢弃，KV可能被提前淘汰。升级前可执行
-  `kubectl logs -n <namespace> <coordinator-pod> | grep -cE "Invalid cache_control\.type=.*dropping cache_control|X-Agent-Hint cache_control\.type=.*not engine-representable"`
-  统计存量`pin`流量，并改造为`ephemeral`后再升级。
+  存在以下破坏性变更，升级前需完成客户端适配：
+
+  - 移除 `X-Agent-Hint` 请求头入口，生命周期状态改为通过请求体 `agent_hint.session.state` 传递。
+  - 移除公开的 `/agent-status` 路由。
+  - 移除 `agent_status_config.require_infer_auth`、`kvc_lifecycle_config.idle_offload_s`、`kvc_lifecycle_config.idle_evict_s` 和 `kvc_lifecycle_config.offload_kv_usage_high_water` 配置项；存量配置中的这些键会被忽略并打印弃用告警，生命周期动作改由请求内的会话状态驱动。
+  - `cache_control.type=pin` 已移除：旧客户端继续发送 `pin` 时请求不失败，只是 `pin` 语义被静默丢弃，KV 可能被提前淘汰。升级前可执行
+    `kubectl logs -n <namespace> <coordinator-pod> | grep -cE "Invalid cache_control\.type=.*dropping cache_control|cache_control\.type=.*not engine-representable"`
+    统计存量`pin`流量，并改造为`ephemeral`后再升级。
 
 - 对网络通信的影响
 

@@ -34,7 +34,10 @@ for _mod_name in [
     if _mod_name not in sys.modules:
         sys.modules[_mod_name] = MagicMock()
 
-from motor.coordinator.api_server.observability_server import ObservabilityServer  # noqa: E402
+from motor.coordinator.api_server.observability_server import (  # noqa: E402
+    ObservabilityServer,
+    SchedulerMetricsShmReader,
+)
 from motor.config.coordinator import CoordinatorConfig  # noqa: E402
 
 
@@ -273,15 +276,12 @@ def test_observability_server_has_no_central_owner_by_default():
     assert server._central_lifecycle is None
 
 
-def test_obs_central_route_owns_timer_and_finalize(monkeypatch):
-    """Same pause/running delivered to the single owner cancels the idle timer."""
-    import time
-
+def test_obs_central_route_owns_ledger_and_finalize(monkeypatch):
+    """Pause/running update state without dispatch; finalize evicts on the single owner."""
     config = CoordinatorConfig()
     config.agent_status_config.enabled = True
     config.agent_status_config.central_lifecycle = True
     config.kvc_lifecycle_config.enabled = True
-    config.kvc_lifecycle_config.idle_offload_s = 0.02
 
     server = ObservabilityServer(config=config)
     manage = AsyncMock(return_value=[{"op_status": True}])
@@ -291,9 +291,6 @@ def test_obs_central_route_owns_timer_and_finalize(monkeypatch):
         def __init__(self):
             self.send_session_manage_request = manage
             self.report_agent_status = report
-
-        def capacity_pressure(self):
-            return True
 
         def drop_session_pins(self, session_id):
             return 1
@@ -310,28 +307,92 @@ def test_obs_central_route_owns_timer_and_finalize(monkeypatch):
 
     server._scheduler_connection = _Connection()
     client = TestClient(server.observability_app)
-    event = lambda state: {"session": {"session_id": "s-owner"}, "agent_status": {"state": state}}
 
-    assert client.post("/internal/agent-status", json=event("pause")).status_code == 200
-    time.sleep(0.01)
-    assert client.post("/internal/agent-status", json=event("running")).status_code == 200
-    time.sleep(0.08)
-    manage.assert_not_awaited()
+    def _event(state):
+        return {"session": {"session_id": "s-owner"}, "agent_status": {"state": state}}
 
-    assert client.post("/internal/agent-status", json=event("finalize")).status_code == 200
+    assert client.post("/internal/agent-status", json=_event("pause")).status_code == 200
+    assert client.post("/internal/agent-status", json=_event("running")).status_code == 200
+
+    assert client.post("/internal/agent-status", json=_event("finalize")).status_code == 200
     manage.assert_awaited_once_with("s-owner", "evict")
     report.assert_awaited_once_with("s-owner", "finalize", None)
     metrics = {metric.name: metric.label for metric in server._provide_kvc_metrics()}
     assert metrics["motor:kvc_evict_total"] == ['motor:kvc_evict_total{scope="central"}']
 
 
+def test_obs_central_route_applies_inband_edit_intent_without_dispatch():
+    """The central owner mirrors in-band edit intent before any engine response."""
+    config = CoordinatorConfig()
+    config.agent_status_config.enabled = True
+    config.agent_status_config.central_lifecycle = True
+    config.kvc_lifecycle_config.enabled = True
+
+    server = ObservabilityServer(config=config)
+    manage = AsyncMock(return_value=[{"op_status": True}])
+
+    class _Client:
+        send_session_manage_request = manage
+
+    class _Connection:
+        def get_client(self):
+            return _Client()
+
+    server._scheduler_connection = _Connection()
+    client = TestClient(server.observability_app)
+    session = {"session_id": "s-inband-route", "epoch": 1}
+
+    def _event(state, edits):
+        return {
+            "session": session,
+            "agent_status": {"state": state},
+            "dispatch_action": False,
+            "inband_edits": edits,
+        }
+
+    assert client.post("/internal/agent-status", json=_event("pause", ["offload"])).status_code == 200
+    lifecycle = server._central_lifecycle.lifecycle
+    record = lifecycle._sessions["s-inband-route"]
+    assert (record.offloaded, record.evicted) == (True, False)
+
+    assert client.post("/internal/agent-status", json=_event("running", ["evict"])).status_code == 200
+    record = lifecycle._sessions["s-inband-route"]
+    assert (record.offloaded, record.evicted) == (False, True)
+    manage.assert_not_awaited()
+
+
+def test_obs_central_route_rejects_non_integer_epochs():
+    """Bools and strings must not coerce into a lifecycle generation."""
+    config = CoordinatorConfig()
+    config.agent_status_config.enabled = True
+    config.agent_status_config.central_lifecycle = True
+    config.kvc_lifecycle_config.enabled = True
+
+    server = ObservabilityServer(config=config)
+
+    class _Client:
+        send_session_manage_request = AsyncMock(return_value=[{"op_status": True}])
+
+    class _Connection:
+        def get_client(self):
+            return _Client()
+
+    server._scheduler_connection = _Connection()
+    client = TestClient(server.observability_app)
+
+    for index, (raw_epoch, expected_epoch) in enumerate([(True, 0), ("7", 0), (7, 7), (-3, 0)]):
+        session_id = f"s-epoch-{index}"
+        body = {
+            "session": {"session_id": session_id, "epoch": raw_epoch},
+            "agent_status": {"state": "pause"},
+            "dispatch_action": False,
+        }
+        assert client.post("/internal/agent-status", json=body).status_code == 200
+        assert server._central_lifecycle.lifecycle._sessions[session_id].epoch == expected_epoch
+
+
 def test_sched_metrics_shm_not_ready_still_exports_kvc_metrics():
     """A lagging sched shm must not hide KVC counters from /metrics."""
-    from motor.coordinator.api_server.observability_server import (
-        ObservabilityServer,
-        SchedulerMetricsShmReader,
-    )
-
     server = ObservabilityServer.__new__(ObservabilityServer)
     server._sched_metrics_reader = None
 

@@ -2,28 +2,28 @@
 
 ## 特性介绍
 
-Agent Hint特性让Coordinator识别`X-Agent-Hint`会话提示，以及Claude Code、Codex、DSH、OpenCode等主流Agent框架通过原生字段携带的会话身份，把同一会话（及其派生子会话）的推理请求粘滞到同一实例以复用KV Cache、为并发新建会话做负载均衡放置、为高优先级请求提供准入预留，并在会话结束（finalize）时释放亲和绑定与缓存保留声明。
+Agent Hint特性让Coordinator识别Agent框架在请求体 `agent_hint` JSON 块中下发的会话提示，把同一会话（及其派生子会话）的推理请求粘滞到同一实例以复用KV Cache、为并发新建会话做负载均衡放置、为高优先级请求提供准入预留，并在会话结束（finalize）时释放亲和绑定与缓存保留声明。
 
 **收益**：
 
 - 多轮对话、多 Agent 协作场景下同一会话/父子会话复用同一实例的 KV Cache，减少重复 prefill，降低 TTFT。
 - 并发新建会话 burst 按“钉扎会话数 + 在途负载 + 单调计数”摊匀落点，避免请求在少数实例上聚集被粘滞放大。
 - 服务过载时，高优先级请求仍能穿透限流预留、豁免软负载门槛，保障关键链路。
-- 会话生命周期（running/tool/pause/suspend/finalize）可上报并驱动亲和 pin 的释放，长连接场景不再依赖 LRU 兜底。
+- 会话生命周期（`session.state`：start/append/pause/resume/stop/compact）随推理请求带内传递，可驱动亲和 pin 的释放，长连接场景不再依赖 LRU 兜底。
 
 该功能具有以下特点：
 
 - 默认关闭：全部新行为由环境变量/配置段门控，不开启时基线调度行为零变化。
-- 客户端依赖：仅使用会话亲和时，可直接使用主流 harness 的原生 session 字段；优先级、epoch、缓存保留与生命周期等扩展能力仍通过 `X-Agent-Hint`、`/agent-status` 或对应插件提供。
+- 客户端依赖：需在 Agent 框架（harness）侧安装并启用对应 agent-hint 插件，把提示写入请求体 `agent_hint`；Motor 侧不主动探测。
 - 兼容性：畸形 hint 只记录 WARN 并丢弃，通常不会因 hint 解析失败而中断推理请求。
-- 无额外依赖，可与其他特性共存；原生 session 身份只作用于 Coordinator 调度，不转换为请求体 `agent_hint`。
+- 无额外依赖，可与其他特性共存；协议字段不再通过请求头传递。
 
 ### 工作原理
 
 ```mermaid
 flowchart LR
-    REQ["推理请求"] --> MW["fastapi_middleware<br/>限流：优先级预留 / strict 旁路"]
-    MW --> IS["inference_server<br/>解码 X-Agent-Hint"]
+    REQ["推理请求"] --> MW["fastapi_middleware<br/>缓冲 JSON body / 限流：优先级预留 / strict 旁路"]
+    MW --> IS["inference_server<br/>读取请求体 agent_hint"]
     IS --> SC["scheduler_client"]
     SC --> POL["policy_plugin API v3（可选）<br/>placement / migration / ranked 局部覆盖"]
     SC --> PIN["SessionAffinityRuntime.resolve<br/>Motor 推导 hit/parent/fresh/stale/epoch"]
@@ -35,24 +35,23 @@ flowchart LR
     MGMT -->|"PUB agent_status"| W["全体 worker 释放会话 pin"]
 ```
 
-1. **入口解码**：Coordinator 从 `X-Agent-Hint`（base64url JSON）解码会话、优先级、状态等提示；该头是 spec 字段的唯一合法通道。若请求未携带显式会话身份，则继续解析 `/v1/responses` body 与主流 harness 的原生 session 字段。
+1. **入口解析**：Coordinator 读取请求体 `agent_hint` 中的会话、优先级、状态等提示；规范化嵌套块优先，旧扁平字段作为兼容回退。
 2. **亲和解析**：按 `(role, session_id)` 查询亲和表，命中则回到原实例；自身无 pin 时按角色池内父会话 pin 传播；epoch 变更（上下文重写）会使旧 pin 失效。
-3. **策略插件与再平衡**：统一复用 `scheduler_config.policy_plugin`，API v3 插件可分别返回新 pin `placement`、迁移 `migration` 和 endpoint 排序 `ranked`；未覆盖、插件不可用或语义校验失败时由 Motor 内置能力补齐。Motor 根据权威 pin 表推导命中、父会话传播、stale/epoch 与清理，不再由插件返回 `pin` 或 outcome。Motor 内置再平衡不依赖插件即可运行；插件返回 `migration` 候选时，同样经过 Motor 校验与角色白名单、单会话冷却、每角色预算准入。
-4. **新建放置**：Motor 推导出的 `fresh/stale/epoch` 决策若配置 `MOTOR_SESSION_AFFINITY_PLACEMENT=balanced`，按钉扎会话数、在途负载、进程内单调计数三元组选择实例；API v3 插件也可直接提供 candidate 放置。
-5. **优先级准入**：限流器按 `priority_reserve_ratio` 预留额度，普通请求消费下限为预留值，高优先级请求可穿透；调度侧 `priority_load_threshold` 过滤过载实例，过滤后无可用实例时回退原实例列表，不影响请求正常调度。
-6. **生命周期**：`/agent-status` 带外事件驱动会话状态机；`finalize` 通过本地释放 + PUB 广播释放全体 worker 的该会话 pin；显式 `cache_control.ttl_s` 声明到期后释放 pin 并触碰保活。
+3. **新建放置**：`fresh/stale/epoch` 决策可选择均衡放置，按钉扎会话数、在途负载、进程内单调计数三元组选择实例，决策时即提交 pin。
+4. **优先级准入**：限流器按 `priority_reserve_ratio` 预留额度，普通请求消费下限为预留值，高优先级请求可穿透；调度侧 `priority_load_threshold` 过滤过载实例，过滤后无可用实例时回退原实例列表，不影响请求正常调度。
+5. **生命周期**：请求体 `agent_hint.session.state` 带内驱动会话状态机；`stop` 归一化为 `finalize`，通过本地释放 + PUB 广播释放全体 worker 的该会话 pin；显式 `cache_control.ttl_s` 声明到期后释放 pin 并触碰保活。
 
-`X-Agent-Hint` 请求头（base64url 编码 JSON，可省略填充）常用字段：
+请求体 `agent_hint` 对象常用字段（下表路径均相对于 `agent_hint`）：
 
 | 字段 | 说明 |
 | --- | --- |
 | session.session_id | 会话标识（稳定），用于亲和与父会话传播。 |
 | session.parent_session_id | 父会话标识，子 Agent 复用父会话实例。 |
 | session.epoch | 上下文版本（重写/压缩时递增），变更使旧 pin 失效。 |
-| priority.level / priority.reason | 软优先级等级与原因，进入 `prio=` / `reason=` 审计日志。 |
-| strict_priority.level | 硬优先级；仅在 `X-Strict-Priority-Token` 校验通过后生效。 |
+| priority_control.priority.level / reason | 软优先级等级与原因，进入 `prio=` / `reason=` 审计日志。 |
+| priority_control.strict_priority.level | 硬优先级；仅在 `X-Strict-Priority-Token` 校验通过后生效。 |
 | cache_control.ttl_s | 显式保留声明（秒，钳制 [60, 3600]），进入亲和生命周期。 |
-| agent_status.state | 会话状态：`running`/`tool`/`pause`/`suspend`/`finalize`。 |
+| session.state | 会话状态：`start`/`append`/`pause`/`resume`/`stop`/`compact`。 |
 
 ### 原生会话身份
 
@@ -93,7 +92,7 @@ flowchart LR
 | 共享亲和表 | `MOTOR_SESSION_AFFINITY_SHARED=1` 时亲和表落 `/dev/shm`，多 worker 进程、重启后仍可见。 |
 | 优先级准入 | 限流预留 `rate_limit_config.priority_reserve_ratio` + 调度软负载门槛 `scheduler_config.priority_load_threshold`，`priority_admission_level` 为分界等级。 |
 | strict 信任门 | `X-Strict-Priority-Token` 命中 `strict_priority_config.tokens` 才可信；可信请求全局旁路限流、完全豁免软负载门槛。 |
-| agent_status 通道 | `POST /agent-status` 上报、`GET /agent-status?session_id=` 查询；finalize 释放会话亲和 pin。 |
+| 会话生命周期 | 请求体 `agent_hint.session.state` 带内驱动；`stop` 归一化为 `finalize` 并释放会话亲和 pin。 |
 | cache_control 生命周期 | 仅显式 TTL 声明入账；到期释放、未到期触碰保活；`finalize` 协同不二次释放。 |
 
 ### 约束与限制
@@ -102,11 +101,11 @@ flowchart LR
 | --- | --- |
 | 硬件 | 无额外硬件限制，已验证适配以下产品：<ul><li>Atlas 800I A2推理服务器</li><li>Atlas 800I A3超节点服务器</li><li>Ascend 950PR&950DT系列产品</li></ul> |
 | 部署场景 | 作用在 Coordinator 推理面；PD 分离、PD 混部、Coordinator 独立部署均可用。 |
-| 引擎 | 原生 session 身份只影响调度与亲和，不写入引擎请求体；既有 `X-Agent-Hint` legacy 映射与 `MOTOR_ENGINE_AGENT_HINT` 开关语义保持不变。 |
+| 引擎 | 协议字段通过请求体 `agent_hint` 传递，Motor 调度侧消费；本阶段不改变引擎 KV 驱逐策略。 |
 | 特性互斥 | 无，可在既有基线上增量开启。 |
-| 软件依赖 | 无额外依赖。`MOTOR_SESSION_AFFINITY_SHARED=1` 或开启再平衡时依赖共享账本目录可写（默认 `/dev/shm`）；可通过 `scheduler_config.session_affinity_rebalance.state_dir` 指定其他绝对路径。 |
-| 客户端依赖 | 仅会话亲和可直接使用 Claude Code/Codex/DSH/OpenCode 原生字段或 `/v1/responses` body；优先级、epoch、缓存保留与生命周期等扩展能力需发送 `X-Agent-Hint` / `/agent-status`，或安装对应 agent-hint 插件（见[对接 Agent 框架](#对接agent框架harness插件)）。 |
-| 其他限制 | <ul><li>环境变量与 `user_config.json` 在 Coordinator 启动时读取，修改后需重启 Coordinator 生效。</li><li>`X-Agent-Hint` 仅支持请求头通道（请求体 `agent_hint` 为冻结的 legacy 通道，spec 字段不进入 body）。</li><li>原生身份不支持 epoch；session ID 最长 256 UTF-8 字节且不能包含控制字符，非法值会被忽略且不影响请求返回，最终无可用身份时记录 WARN。</li><li>策略插件 `decide()`（以及兼容 v2 的 `rank()`）必须同步执行且为 CPU-only；异步方法会在加载阶段被拒绝。</li><li>内置或插件再平衡仅在 Motor 准入后迁移；`enabled=false` 时关闭，启用时 `budget` 必须为有限正数，`0` 不等同于无限预算。</li><li>`cache_control` 生命周期交付的是 **affinity TTL**（路由表与 pin 生命周期），不是引擎 KV 驻留保证：pin 存在时 KV 仍可能被引擎驱逐，pin 删除后 KV 也可能仍驻留。</li><li>ZMQ PUB 事件不排队，worker 未就绪时可能漏收 finalize，残留 pin 由 epoch/stale/LRU 兜底。</li><li>畸形 hint / 畸形 `/agent-status` 字段只 WARN + 丢弃（HTTP 200 + `applied=false`），不会使请求失败。</li></ul> |
+| 软件依赖 | 无额外依赖。`MOTOR_SESSION_AFFINITY_SHARED=1` 依赖容器内 `/dev/shm` 可写。 |
+| 客户端依赖 | 需在 Agent 框架（harness）侧安装并启用对应 agent-hint 插件（DSH/LangChain/Hermes/Pi/Dify，见[对接 Agent 框架](#对接agent框架harness插件)）。 |
+| 其他限制 | <ul><li>环境变量在 Coordinator 进程启动时读取，修改后需重启 Coordinator 生效。</li><li>`X-Agent-Hint` 请求头不再承载规范化协议，协议字段统一放在请求体 `agent_hint` 中。</li><li>`cache_control` 生命周期交付的是 **affinity TTL**（路由表与 pin 生命周期），不是引擎 KV 驻留保证：pin 存在时 KV 仍可能被引擎驱逐，pin 删除后 KV 也可能仍驻留。</li><li>ZMQ PUB 事件不排队，worker 未就绪时可能漏收 finalize，残留 pin 由 epoch/stale/LRU 兜底。</li><li>畸形 hint 字段只 WARN + 丢弃，不会使请求失败。</li></ul> |
 
 ## 特性使用
 
@@ -115,12 +114,12 @@ flowchart LR
 - 已使用 MindIE Motor 完成基础推理服务部署，服务运行正常，参考 [服务部署](../../deployment/README.md)。
 - 所有开关通过 Coordinator 的环境变量与 `user_config.json` 配置。K8s/Helm 场景将环境变量写入 `env.json` 的 `motor_coordinator_env`（ConfigMap `user-config` 内或 Helm `envConfig`）；Docker 场景写入 `env.json` 后由 deployer 注入。
 - 修改环境变量后需重启 Coordinator；`user_config.json` 中的新增配置段均有默认值，热更新行为见各小节说明。
-- 使用共享亲和表（`MOTOR_SESSION_AFFINITY_SHARED=1`）或会话再平衡时，确认 Coordinator 容器内 `/dev/shm` 可写（默认可用）。
-- 若仅使用会话亲和，Claude Code、Codex、DSH、OpenCode 可直接使用各自原生 session 字段；若需优先级、epoch、缓存保留或状态事件，请在 harness 侧发送 `X-Agent-Hint` / `/agent-status`，或安装对应插件（见[对接 Agent 框架](#对接agent框架harness插件)）。
+- 使用共享亲和表（`MOTOR_SESSION_AFFINITY_SHARED=1`）时，确认 Coordinator 容器内 `/dev/shm` 可写（默认可用）。
+- 已在 Agent 框架（harness）侧安装并启用对应的 agent-hint 插件（见[对接 Agent 框架](#对接agent框架harness插件)），否则请求不会在请求体 `agent_hint` 中携带会话状态信号。
 
 ### 对接Agent框架（harness插件）
 
-Motor 侧提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/agent-status` 带外事件，并直接识别主流 harness 的原生 session 字段。对于优先级、epoch、缓存保留声明与状态事件，仍由 Agent 框架（harness）侧的 agent-hint 插件产生 `X-Agent-Hint`（base64url 编码 JSON），并可通过带外通道上报会话生命周期事件到 `/agent-status`。插件不修改模型可见负载，也不修改 harness 源码。
+Motor 侧只提供消费端能力：解析请求体 `agent_hint`。**hint 信号由 Agent 框架（harness）侧的 agent-hint 插件产生**——插件在主线模型请求体中加入 `agent_hint` JSON 块（含会话标识、优先级、缓存保留声明等），会话生命周期也通过同一块中的 `session.state` 带内传递。插件在请求体增加调度提示，不改动模型可见的消息或系统提示内容，也不修改 harness 源码。
 
 未安装插件且请求未携带受支持的原生 session 字段时，Motor 按基线调度处理（`aff=none`、无优先级与缓存声明）。各 harness 对应的可选增强插件如下：
 
@@ -133,7 +132,7 @@ Motor 侧提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/agen
 | Dify | <https://github.com/tree-zby/agent-hints> | Dify 平台的 OpenAI 兼容模型 provider 插件 |
 
 >[!NOTE] 说明
->同一 harness 不要同时启用多个 agent-hint 生产者：它们会争用同一个 `X-Agent-Hint` 头，个别插件（如 Pi）与内置实现共存时会拒绝覆盖。以上为社区/harness 侧插件，非 Ascend 官方组件。
+>同一 harness 不要同时启用多个 agent-hint 生产者：它们会争用同一个请求体 `agent_hint` 字段，个别插件（如 Pi）与内置实现共存时会拒绝覆盖。以上为社区/harness 侧插件，非 Ascend 官方组件。若插件版本仍只写 `X-Agent-Hint` 请求头，需要升级或改用 body `agent_hint` 协议；Motor 不会读取该头。
 
 ### 使用场景
 
@@ -373,7 +372,7 @@ Motor 侧提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/agen
 
 4. 开启优先级准入（软优先级）。
 
-   “软优先级”指客户端通过 `X-Agent-Hint` 的 `priority.level` 声明的提示性优先级（无需认证），用于穿透限流预留额度、豁免调度软负载门槛。
+   “软优先级”指客户端通过请求体 `agent_hint.priority_control.priority.level` 声明的提示性优先级（无需认证），用于穿透限流预留额度、豁免调度软负载门槛。
 
    在 `user_config.json` 的 `motor_coordinator_config` 中配置限流预留与调度软负载门槛：
 
@@ -400,7 +399,7 @@ Motor 侧提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/agen
    | scheduler_config.priority_load_threshold | int | 0 | 端点负载评分门槛，取值为0时表示关闭；普通请求过滤“评分 ≥ 门槛”的实例，过滤后为空则回退原列表（不会因此拒绝请求）。 |
    | scheduler_config.priority_admission_level | int | 3 | 高优先级分界，限流与调度共用的唯一配置源。 |
 
-   客户端通过 `X-Agent-Hint` 的 `priority.level` 声明等级。`priority_reserve_ratio` 支持热更新（`max_requests`/`window_size`/`priority_reserve_ratio` 均可运行时重载）。
+   客户端通过请求体 `agent_hint.priority_control.priority.level` 声明等级。`priority_reserve_ratio` 支持热更新（`max_requests`/`window_size`/`priority_reserve_ratio` 均可运行时重载）。
 
     <a id="step2"></a>
 
@@ -426,9 +425,9 @@ Motor 侧提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/agen
    | `strict_priority_config.enabled` | bool | `false` | 信任门开关；开启时 `tokens` 必须非空，否则启动校验报错。 |
    | `strict_priority_config.tokens` | list[str] | `[]` | 可信 token 列表（bootstrap 静态凭据）。 |
 
-   客户端请求同时携带 `X-Agent-Hint: {"strict_priority": {"level": 3}}` 与 `X-Strict-Priority-Token: <token>`。校验通过后该请求全局旁路限流（不消耗令牌、不受限流拒绝）、完全豁免软负载门槛；未通过则入口剥离 `strict_priority`（置空 + WARN），不会出现“未认证但被消费”的路径。
+   客户端在请求体 `agent_hint.priority_control.strict_priority` 中声明 `{"level": 3}`，同时携带 `X-Strict-Priority-Token: <token>`。校验通过后该请求全局旁路限流（不消耗令牌、不受限流拒绝）、完全豁免软负载门槛；未通过则入口剥离 `strict_priority`（置空 + WARN），不会出现“未认证但被消费”的路径。
 
-6. 开启 agent_status 带外通道。
+6. 开启会话生命周期状态跟踪（带内）。
 
    ```json
    {
@@ -436,8 +435,7 @@ Motor 侧提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/agen
        "agent_status_config": {
          "enabled": true,
          "session_ttl_s": 3600,
-         "max_sessions": 65536,
-         "require_infer_auth": false
+         "max_sessions": 65536
        }
      }
    }
@@ -445,17 +443,11 @@ Motor 侧提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/agen
 
    | 配置项 | 类型 | 默认值 | 说明 |
    | --- | --- | --- | --- |
-   | `agent_status_config.enabled` | bool | `false` | 是否注册 `/agent-status` 端点并启用状态机（**启动时生效**，不支持热更新）。 |
+   | `agent_status_config.enabled` | bool | `false` | 是否启用带内 `session.state` 状态机（**启动时生效**，不支持热更新）；不注册公开状态端点。 |
    | `agent_status_config.session_ttl_s` | int | `3600` | 会话记录 TTL（秒，>0），可热更新。 |
    | `agent_status_config.max_sessions` | int | `65536` | 状态机有界容量（>0），可热更新。 |
-   | `agent_status_config.require_infer_auth` | bool | `false` | `true` 时 `/agent-status` 从 API-key 与限流 skip 集移除，继承推理面双门。 |
 
-   开启后推理面新增：
-
-   - `POST /agent-status`：上报会话状态事件 `{"session": {"session_id": "s-1"}, "agent_status": {"state": "running"}}`。
-   - `GET /agent-status?session_id=s-1`：查询当前状态记录。
-
-   `finalize` 状态会释放该会话的亲和 pin（本地即时生效 + PUB 广播至全体 worker）。
+   生命周期状态随推理请求体 `agent_hint.session.state` 传递，例如 `session.state=stop`。`stop` 会释放该会话的亲和 pin（本地即时生效 + PUB 广播至全体 worker）。
 
 7. 开启 cache_control 声明生命周期。
 
@@ -479,20 +471,7 @@ Motor 侧提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/agen
 
 8. 客户端请求示例。
 
-   `X-Agent-Hint` 为 base64url 编码的 JSON 对象（可省略 `=` 填充）。可用如下命令生成：
-
-   ```bash
-   HINT=$(python3 - <<'PY'
-   import base64, json
-   payload = {
-       "session": {"session_id": "s-1001", "parent_session_id": "s-1000", "epoch": 1},
-       "priority": {"level": 3, "reason": "critical_path"},
-       "cache_control": {"type": "ephemeral", "ttl_s": 600}
-   }
-   print(base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("="))
-   PY
-   )
-   ```
+   hint 直接放在请求体 `agent_hint` 对象中，不再做 base64 编码，也不使用 `X-Agent-Hint` 头。
 
    `cache_control.type` 仅支持 `ephemeral`；已废弃的 `pin` 会被丢弃。**注意这是静默降级**：
    旧客户端继续发送 `pin` 时请求仍正常返回（HTTP 200），但 `pin` 语义不再生效，KV 可能被提前淘汰，
@@ -500,7 +479,7 @@ Motor 侧提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/agen
 
    ```bash
    kubectl logs -n <namespace> <coordinator-pod> | grep -cE \
-     "Invalid cache_control\.type=.*dropping cache_control|X-Agent-Hint cache_control\.type=.*not engine-representable"
+     "Invalid cache_control\.type=.*dropping cache_control|cache_control\.type=.*not engine-representable"
    ```
 
    命中数即仍需改造的请求量；同时排查配置中已废弃的 `kvc_lifecycle_config.pin_ttl_s`：
@@ -509,21 +488,34 @@ Motor 侧提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/agen
    kubectl logs -n <namespace> <coordinator-pod> | grep -c "kvc_lifecycle_config.pin_ttl_s is deprecated"
    ```
 
-   携带 hint 发起推理：
+   携带 hint 发起推理，先构造请求体：
+
+   ```bash
+   cat > request.json <<'JSON'
+   {
+     "model": "<model_name>",
+     "messages": [{"role": "user", "content": "你好"}],
+     "max_tokens": 64,
+     "temperature": 0,
+     "agent_hint": {
+       "session": {"session_id": "s-1001", "parent_session_id": "s-1000", "epoch": 1},
+       "priority_control": {"priority": {"level": 3, "reason": "critical_path"}},
+       "cache_control": {"type": "ephemeral", "ttl_s": 600}
+     }
+   }
+   JSON
+   ```
+
+   再发送：
 
    ```bash
    curl http://<coordinator_ip>:<port>/v1/chat/completions \
      -H "Content-Type: application/json" \
-     -H "X-Agent-Hint: ${HINT}" \
-     -d '{
-         "model": "<model_name>",
-         "messages": [{"role": "user", "content": "你好"}],
-         "max_tokens": 64,
-         "temperature": 0
-     }'
+     -d @request.json
    ```
 
-   使用硬优先级时追加请求头：
+   使用硬优先级时，在 `agent_hint.priority_control` 中增加
+   `"strict_priority": {"level": 3}`，并追加凭据请求头：
 
    ```bash
    -H "X-Strict-Priority-Token: <your-control-plane-token>"
@@ -577,21 +569,17 @@ Motor 侧提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/agen
 
 2. **验证会话粘滞**：对同一 `session_id` 连续发送两次请求，两次应调度到相同 `instance=`（`aff=hit`）。
 
-3. **验证 finalize 释放**：先让会话命中 `aff=hit`，再上报 finalize：
+3. **验证 finalize 释放**：先让会话命中 `aff=hit`，再发送带 `session.state=stop` 的推理请求：
 
    ```bash
-   curl http://<coordinator_ip>:<port>/agent-status \
+   curl http://<coordinator_ip>:<port>/v1/chat/completions \
      -H "Content-Type: application/json" \
-     -d '{"session": {"session_id": "s-1001"}, "agent_status": {"state": "finalize"}}'
+     -d '{"model": "<model_name>", "messages": [{"role": "user", "content": "结束会话"}], "max_tokens": 1, "agent_hint": {"session": {"session_id": "s-1001", "state": "stop"}}}'
    ```
 
-   预期返回 HTTP 200 且 `applied=true`；随后同 `session_id` 请求应回到 `aff=fresh`。查询状态：
+   随后同 `session_id` 的普通请求应回到 `aff=fresh`。生命周期状态只通过推理请求体 `agent_hint.session.state` 携带，Motor 不提供公开的状态查询端点。
 
-   ```bash
-   curl "http://<coordinator_ip>:<port>/agent-status?session_id=s-1001"
-   ```
-
-4. **验证优先级预留**：开启预留后，把普通流量打到接近 `max_requests`，普通请求开始返回 HTTP 429，而带 `priority.level >= priority_admission_level` 的请求仍返回 200。
+4. **验证优先级预留**：开启预留后，把普通流量打到接近 `max_requests`，普通请求开始返回 HTTP 429，而请求体 `agent_hint.priority_control.priority.level >= priority_admission_level` 的请求仍返回 200。
 
 5. **验证共享表可跨 worker**：开启 `MOTOR_SESSION_AFFINITY_SHARED=1` 后，多 worker 部署下同一会话在不同 worker 命中应保持一致（日志 `aff=hit`）。若亲和表降级为进程内，日志会提示 `shared session affinity table unavailable ... falling back to in-process table`。
 
@@ -625,7 +613,7 @@ Motor 侧提供消费端能力：解析 `X-Agent-Hint` 请求头、接收 `/agen
 
 ## 常见问题
 
-### 请求未携带可识别会话身份（日志aff=none、无优先级）
+### 请求未携带 agent_hint（日志aff=none、无优先级）
 
 **问题描述**
 
@@ -633,13 +621,13 @@ Agent 框架已接入，但 `scheduled` 日志中 `aff` 恒为 `none`、`prio=` 
 
 **原因分析**
 
-请求既未携带 `X-Agent-Hint` / legacy `agent_hint`，也未携带受支持的原生 session 字段；或字段值因超长、类型错误、包含控制字符而被忽略。优先级、epoch、缓存保留与状态事件仍依赖 `X-Agent-Hint` / `/agent-status`。
+hint 信号由 Agent 框架（harness）侧的 agent-hint 插件产生；若未安装或未启用插件，请求体不会携带 `agent_hint`，Motor 按基线调度处理。
 
 **解决步骤**
 
-1. 仅需会话亲和时，确认请求携带[原生会话身份](#原生会话身份)表中对应的字段；否则按[对接 Agent 框架](#对接agent框架harness插件)安装并启用 agent-hint 插件。
-2. 查看日志中的 `session identity resolved`，确认 `session_source` 与预期一致；若只有 WARN，检查 ID 是否非空、不超过 256 UTF-8 字节且不含控制字符。
-3. 需要优先级、epoch 或缓存保留时，确认请求携带 `X-Agent-Hint`；若同时启用了多个 hint 生产者，关闭多余插件避免争用同一请求头。
+1. 按[对接 Agent 框架](#对接agent框架harness插件)在对应 harness 侧安装并启用 agent-hint 插件（DSH/LangChain/Hermes/Pi/Dify）。
+2. 确认插件仅对主线模型请求体注入 `agent_hint`（辅助调用如上下文压缩、标题生成不注入属正常）。
+3. 查看/抓包确认请求体包含 `agent_hint`；若同时启用了多个生产者，关闭多余插件避免争用同一字段。
 
 ### 开启后亲和完全没有生效（日志无 aff= 变化）
 
@@ -655,7 +643,7 @@ Agent 框架已接入，但 `scheduled` 日志中 `aff` 恒为 `none`、`prio=` 
 
 1. 确认 `env.json` 中 `motor_coordinator_env` 含 `MOTOR_SESSION_AFFINITY`。
 2. 重启 Coordinator（K8s 删除 Pod 或触发滚动重启）。
-3. 确认请求携带了 `session_id`（`X-Agent-Hint`、legacy `agent_hint`、受支持的原生 session 字段或 `/v1/responses` body 字段），否则 `aff=none`。
+3. 确认请求体 `agent_hint` 携带了 `session_id`（或旧扁平 `session_id`），否则 `aff=none`。
 
 ### 多worker部署下同会话经常不命中
 
@@ -722,12 +710,12 @@ Agent 框架已接入，但 `scheduled` 日志中 `aff` 恒为 `none`、`prio=` 
 
 **原因分析**
 
-请求的 `priority.level` 未达到 `scheduler_config.priority_admission_level`；或请求体携带的 `priority` 不被识别（优先级仅从 `X-Agent-Hint` 头部解析，请求体不读）。
+请求的 `priority_control.priority.level` 未达到 `scheduler_config.priority_admission_level`；或字段放错层级、值不是有效整数（优先级从请求体 `agent_hint` 解析）。
 
 **解决步骤**
 
-1. 确认 `X-Agent-Hint` 的 `priority.level` ≥ `priority_admission_level`。
-2. 需要无条件穿透时，改用 strict 信任门（[步骤5](#step2)）并携带正确的 `X-Strict-Priority-Token`。
+1. 确认请求体 `agent_hint.priority_control.priority.level` ≥ `priority_admission_level`。
+2. 需要无条件穿透时，改用 strict 信任门（[步骤4](#step2)）并携带正确的 `X-Strict-Priority-Token`。
 3. 确认 `rate_limit_config.enable_rate_limit=true` 且预留比例已热更新生效（观察日志 `priority_reserve=`）。
 
 ### 硬优先级被剥离
@@ -746,21 +734,22 @@ Agent 框架已接入，但 `scheduled` 日志中 `aff` 恒为 `none`、`prio=` 
 2. 确认请求头 `X-Strict-Priority-Token` 与配置完全一致（大小写、空白）。
 3. 热更新轮转 token 后旧 token 立即失效，需同步更新客户端。
 
-### /agent-status返回404或400
+### 会话生命周期状态没有释放亲和
 
 **问题描述**
 
-调用 `/agent-status` 报 404 或 400。
+请求体 `agent_hint` 携带了 `session.state`，但会话 pin 没有按预期释放或状态没有更新。
 
 **原因分析**
 
-`agent_status_config.enabled=false` 时端点不注册（404）；缺失 `session_id` / `agent_status`、非 JSON、或非 UTF-8 body 属结构性错误（400）。
+`agent_status_config.enabled=false` 且 `kvc_lifecycle_config.enabled=false` 时状态机未启用；`session.state` 字段缺失、取值不在 `start|append|pause|resume|stop|compact` 内，或请求体无法解析为合法 JSON 时，hint 会被 WARN 丢弃。
 
 **解决步骤**
 
-1. 设置 `agent_status_config.enabled=true` 并重启 Coordinator。
-2. 请求体需为合法 JSON 对象，且同时包含 `session.session_id` 与 `agent_status`。
-3. 字段级畸形（如非法 `state`）会返回 HTTP 200 + `applied=false` + WARN，属预期行为，不会失败。
+1. 设置 `agent_status_config.enabled=true`（或启用 `kvc_lifecycle_config`）并重启 Coordinator。
+2. 确认请求体 `agent_hint` 是 JSON 对象，且 `session.session_id` 与 `session.state` 同时存在。
+3. `stop` 归一化为 `finalize` 并释放亲和 pin；`compact` 归一化为 `running` 并触发 evict 管理编辑。
+4. 生命周期状态需随推理请求体 `agent_hint.session.state` 发送。
 
 ### 升级后旧客户端的cache_control.type=pin静默失效
 
@@ -770,7 +759,7 @@ Agent 框架已接入，但 `scheduled` 日志中 `aff` 恒为 `none`、`prio=` 
 
 **原因分析**
 
-`cache_control.type` 已收敛为仅支持 `ephemeral`，`pin` 被移除。旧客户端发送 `pin` 时不会失败，而是丢弃整条 `cache_control`（body 通道）或忽略该声明（`X-Agent-Hint` 通道），属于**静默降级**：pin 语义丢失、KV 可能提前淘汰，客户端无感知。
+`cache_control.type` 已收敛为仅支持 `ephemeral`，`pin` 被移除。旧客户端发送 `pin` 时不会失败，而是丢弃整条 `cache_control`，属于**静默降级**：pin 语义丢失、KV 可能提前淘汰，客户端无感知。
 
 **解决步骤**
 
@@ -778,7 +767,7 @@ Agent 框架已接入，但 `scheduled` 日志中 `aff` 恒为 `none`、`prio=` 
 
    ```bash
    kubectl logs -n <namespace> <coordinator-pod> | grep -cE \
-     "Invalid cache_control\.type=.*dropping cache_control|X-Agent-Hint cache_control\.type=.*not engine-representable"
+     "Invalid cache_control\.type=.*dropping cache_control|cache_control\.type=.*not engine-representable"
    ```
 
 2. 将客户端 `cache_control.type` 改为 `ephemeral`；如需更长保留，显式携带 `ttl_s`（[60, 3600]）。

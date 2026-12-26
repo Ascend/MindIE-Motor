@@ -64,9 +64,12 @@ def _scheduled_affinity_outcome(caplog) -> str:
     raise AssertionError("no scheduling log line captured")
 
 
-def _request(req_id: str, session_id: str, cache_control: dict) -> RequestInfo:
-    """Build a request whose hint comes from the real header parser."""
-    hint = parse_agent_hint({}, header_hint={"session": {"session_id": session_id}, "cache_control": cache_control})
+def _request(req_id: str, session_id: str, cache_control: dict, state: str | None = None) -> RequestInfo:
+    """Build a request whose hint comes from the real body parser."""
+    session = {"session_id": session_id}
+    if state is not None:
+        session["state"] = state
+    hint = parse_agent_hint({"agent_hint": {"session": session, "cache_control": cache_control}})
     return RequestInfo(
         req_id=req_id,
         req_data={},
@@ -100,6 +103,24 @@ async def _client_with_lifecycle():
     client._session_affinity = SessionAffinityTable()
     client._cache_declarations = CacheDeclarationTable()
     return client, writer
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("native_lib")
+async def test_finalize_request_does_not_create_a_new_session_pin():
+    """A terminal stop may use an old pin but must not re-pin the session."""
+    client, writer = await _client_with_lifecycle()
+    try:
+        result = await client.select_and_allocate(
+            PDRole.ROLE_P,
+            _request("stop-a", "s-stop", {"type": "ephemeral"}, state="stop"),
+        )
+
+        assert result is not None
+        assert client._session_affinity.get("s-stop", _ROLE) is None
+    finally:
+        client._workload_reader.detach()
+        writer.release()
 
 
 @pytest.mark.asyncio

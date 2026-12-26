@@ -33,6 +33,19 @@ def test_invalid_required_fields_are_rejected(body):
     assert exc_info.value.status_code == 400
 
 
+@pytest.mark.parametrize("input_value", ["", []])
+@pytest.mark.parametrize(
+    "agent_hint",
+    [
+        {"session": {"state": "stop"}},
+        {"session_control": {"type": "stop"}},
+    ],
+)
+def test_empty_input_is_allowed_for_manage_requests(input_value, agent_hint):
+    """Empty Responses input is valid when it carries an actionable lifecycle request."""
+    _validate_responses_request({"model": "qwen3", "input": input_value, "agent_hint": agent_hint})
+
+
 @pytest.mark.parametrize(
     "input_value",
     [

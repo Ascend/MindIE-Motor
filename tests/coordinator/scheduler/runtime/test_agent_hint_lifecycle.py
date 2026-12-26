@@ -9,9 +9,8 @@
 # See the Mulan PSL v2 for more details.
 """Unit tests for the Agent Hint KVC lifecycle controller (L0/L1)."""
 
-import asyncio
+import logging
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -124,184 +123,110 @@ async def test_scheduler_client_manage_request_disabled_returns_empty():
     assert await client.send_session_manage_request("s-1", "evict") == []
 
 
-def _offload_notifying_sender() -> tuple[AsyncMock, asyncio.Queue[str]]:
-    offloads: asyncio.Queue[str] = asyncio.Queue()
+@pytest.mark.asyncio
+async def test_missing_epoch_is_not_stale_and_reuses_session_epoch():
+    """An epoch-less resume still acts on a session that already advanced."""
+    sender = AsyncMock(return_value=[{"op_status": True}])
+    manager = AgentHintLifecycleManager(sender=sender)
+    try:
+        await manager.on_status(
+            "s-1",
+            "pause",
+            epoch=5,
+            dispatch_action=False,
+            inband_edits=("offload",),
+        )
+        sender.assert_not_awaited()
 
-    def observe(session_id: str, edit_type: str) -> list[dict[str, bool]]:
-        if edit_type == "offload":
-            offloads.put_nowait(session_id)
-        return [{"op_status": True}]
+        await manager.on_status("s-1", "resume", epoch=None)
 
-    return AsyncMock(side_effect=observe), offloads
+        sender.assert_awaited_once_with("s-1", "prefetch")
+    finally:
+        await manager.aclose()
 
 
 @pytest.mark.asyncio
-async def test_pause_offloads_once_then_resume_prefetches_and_pause_rearms():
+async def test_resume_after_inband_offload_prefetches():
     sender = AsyncMock(return_value=[{"op_status": True}])
-    manager = AgentHintLifecycleManager(sender=sender, idle_offload_s=0.01)
+    manager = AgentHintLifecycleManager(sender=sender)
     try:
-        await manager.on_status("s-1", "pause")
-        await manager.on_status("s-1", "pause")
-        await asyncio.sleep(0.05)
-        sender.assert_awaited_once_with("s-1", "offload")
+        await manager.on_status(
+            "s-1",
+            "pause",
+            dispatch_action=False,
+            inband_edits=("offload",),
+        )
+        sender.assert_not_awaited()
 
         await manager.on_status("s-1", "resume")
-        await manager.on_status("s-1", "pause")
-        await asyncio.sleep(0.05)
-        assert sender.await_count == 3
-        assert [call.args for call in sender.await_args_list] == [
-            ("s-1", "offload"),
-            ("s-1", "prefetch"),
-            ("s-1", "offload"),
-        ]
-        assert manager.stats()["offload_total"] == 2
+
+        sender.assert_awaited_once_with("s-1", "prefetch")
+        assert manager.stats()["offload_total"] == 1
         assert manager.stats()["prefetch_total"] == 1
     finally:
         await manager.aclose()
 
 
 @pytest.mark.asyncio
-async def test_running_before_idle_timer_cancels_offload():
+async def test_running_after_inband_offload_does_not_prefetch_without_resume():
     sender = AsyncMock(return_value=[{"op_status": True}])
-    manager = AgentHintLifecycleManager(sender=sender, idle_offload_s=0.05)
+    manager = AgentHintLifecycleManager(sender=sender)
     try:
-        await manager.on_status("s-1", "pause")
+        await manager.on_status(
+            "s-1",
+            "pause",
+            dispatch_action=False,
+            inband_edits=("offload",),
+        )
         await manager.on_status("s-1", "running")
-        await asyncio.sleep(0.1)
 
         sender.assert_not_awaited()
-    finally:
-        await manager.aclose()
-
-
-@pytest.mark.asyncio
-async def test_idle_evict_runs_after_offload():
-    calls: list[str] = []
-    evict_observed = asyncio.Event()
-
-    async def sender(_session_id: str, edit_type: str) -> list[dict[str, Any]]:
-        calls.append(edit_type)
-        if edit_type == "evict":
-            evict_observed.set()
-        return [{"op_status": True}]
-
-    manager = AgentHintLifecycleManager(sender=sender, idle_offload_s=0.01, idle_evict_s=0.03)
-    try:
-        await manager.on_status("s-1", "pause")
-        await asyncio.wait_for(evict_observed.wait(), timeout=2.0)
-
-        assert calls == ["offload", "evict"]
-        assert manager.stats()["offload_total"] == 1
-        assert manager.stats()["evict_total"] == 1
-    finally:
-        await manager.aclose()
-
-
-@pytest.mark.asyncio
-async def test_resume_after_offload_prefetches():
-    sender, offloads = _offload_notifying_sender()
-    manager = AgentHintLifecycleManager(sender=sender, idle_offload_s=0.01)
-    try:
-        await manager.on_status("s-1", "pause")
-        assert await asyncio.wait_for(offloads.get(), timeout=2.0) == "s-1"
-        await manager.on_status("s-1", "resume")
-
-        assert [call.args[1] for call in sender.await_args_list] == ["offload", "prefetch"]
-        assert manager.stats()["prefetch_total"] == 1
-    finally:
-        await manager.aclose()
-
-
-@pytest.mark.asyncio
-async def test_running_after_offload_does_not_prefetch_without_resume():
-    sender, offloads = _offload_notifying_sender()
-    manager = AgentHintLifecycleManager(sender=sender, idle_offload_s=0.01)
-    try:
-        await manager.on_status("s-1", "pause")
-        assert await asyncio.wait_for(offloads.get(), timeout=2.0) == "s-1"
-        await manager.on_status("s-1", "running")
-
-        assert [call.args[1] for call in sender.await_args_list] == ["offload"]
+        assert manager._sessions["s-1"].offloaded is True
         assert manager.stats()["prefetch_total"] == 0
     finally:
         await manager.aclose()
 
 
 @pytest.mark.asyncio
-async def test_zero_idle_delays_disable_idle_actions():
+async def test_finalize_then_new_epoch_running_revives_ledger():
     sender = AsyncMock(return_value=[{"op_status": True}])
-    manager = AgentHintLifecycleManager(sender=sender, idle_offload_s=0.0, idle_evict_s=0.0)
-    try:
-        await manager.on_status("s-1", "pause")
-        await asyncio.sleep(0.02)
-
-        sender.assert_not_awaited()
-    finally:
-        await manager.aclose()
-
-
-@pytest.mark.asyncio
-async def test_repeated_pause_does_not_restart_idle_timer():
-    calls: list[str] = []
-
-    async def sender(_session_id: str, edit_type: str):
-        calls.append(edit_type)
-        return [{"op_status": True}]
-
-    manager = AgentHintLifecycleManager(sender=sender, idle_offload_s=0.05)
-    try:
-        await manager.on_status("s-1", "pause")
-        await asyncio.sleep(0.03)
-        await manager.on_status("s-1", "pause")
-        await asyncio.sleep(0.04)
-
-        assert calls == ["offload"]
-    finally:
-        await manager.aclose()
-
-
-@pytest.mark.asyncio
-async def test_finalize_then_new_epoch_running_revives_and_allows_offload_again():
-    sender, offloads = _offload_notifying_sender()
-    manager = AgentHintLifecycleManager(sender=sender, idle_offload_s=0.01)
+    manager = AgentHintLifecycleManager(sender=sender)
     try:
         await manager.on_status("s-1", "finalize", epoch=0)
         await manager.on_status("s-1", "running", epoch=1)
-        await manager.on_status("s-1", "pause", epoch=1)
-        assert await asyncio.wait_for(offloads.get(), timeout=2.0) == "s-1"
+        await manager.on_status(
+            "s-1",
+            "pause",
+            epoch=1,
+            dispatch_action=False,
+            inband_edits=("offload",),
+        )
 
-        assert [call.args[1] for call in sender.await_args_list] == ["evict", "offload"]
+        sender.assert_awaited_once_with("s-1", "evict")
         assert manager.stats()["epoch_revive"] == 1
+        assert manager._sessions["s-1"].offloaded is True
     finally:
         await manager.aclose()
 
 
 @pytest.mark.asyncio
-async def test_capacity_gate_skips_actions_without_pressure():
-    sender, offloads = _offload_notifying_sender()
-    pressure_checked = asyncio.Event()
-    has_pressure = False
-
-    def pressure_provider() -> bool:
-        pressure_checked.set()
-        return has_pressure
-
-    manager = AgentHintLifecycleManager(
-        sender=sender,
-        idle_offload_s=0.01,
-        pressure_provider=pressure_provider,
-    )
+async def test_explicit_lifecycle_actions_follow_inband_intent():
+    sender = AsyncMock(return_value=[{"op_status": True}])
+    manager = AgentHintLifecycleManager(sender=sender)
     try:
-        await manager.on_status("s-1", "tool")
-        await asyncio.wait_for(pressure_checked.wait(), timeout=2.0)
+        await manager.on_status(
+            "s-1",
+            "pause",
+            dispatch_action=False,
+            inband_edits=("offload",),
+        )
         sender.assert_not_awaited()
-        assert manager.stats()["gate_skip"] == 1
 
-        has_pressure = True
         await manager.on_status("s-1", "resume")
-        await manager.on_status("s-1", "pause")
-        assert await asyncio.wait_for(offloads.get(), timeout=2.0) == "s-1"
-        sender.assert_awaited_once_with("s-1", "offload")
+        sender.assert_awaited_once_with("s-1", "prefetch")
+
+        await manager.on_status("s-1", "finalize")
+        assert sender.await_args_list[-1].args == ("s-1", "evict")
     finally:
         await manager.aclose()
 
@@ -333,31 +258,6 @@ def test_affinity_load_gate_is_disabled_at_zero_and_never_empties():
     assert client._apply_affinity_load_gate({1, 2}) == {1, 2}
 
 
-def test_capacity_pressure_uses_kv_usage_high_water(monkeypatch):
-    from motor.coordinator.scheduler.runtime.scheduler_client import AsyncSchedulerClient
-    import motor.coordinator.scheduler.runtime.scheduler_client as scheduler_client_module
-
-    client = AsyncSchedulerClient.__new__(AsyncSchedulerClient)
-    client._kvc_lifecycle = SimpleNamespace(offload_kv_usage_high_water=0.8)
-    endpoint = SimpleNamespace(id=1)
-    instance = SimpleNamespace(id=1, get_all_endpoints=lambda include_headless=True: [endpoint])
-    client._instances_from_cache = lambda: {1: instance}
-    monkeypatch.setattr(scheduler_client_module, "get_endpoint_kv_cache_usage", lambda _i, _e: 0.5)
-    assert client.capacity_pressure() is False
-    monkeypatch.setattr(scheduler_client_module, "get_endpoint_kv_cache_usage", lambda _i, _e: 0.9)
-    assert client.capacity_pressure() is True
-    monkeypatch.setattr(scheduler_client_module, "get_endpoint_kv_cache_usage", lambda _i, _e: None)
-    assert client.capacity_pressure() is False
-
-
-def test_capacity_pressure_disabled_by_zero_threshold():
-    from motor.coordinator.scheduler.runtime.scheduler_client import AsyncSchedulerClient
-
-    client = AsyncSchedulerClient.__new__(AsyncSchedulerClient)
-    client._kvc_lifecycle = SimpleNamespace(offload_kv_usage_high_water=0.0)
-    assert client.capacity_pressure() is True
-
-
 @pytest.mark.asyncio
 async def test_stats_listener_receives_counter_snapshots():
     snapshots: list[dict[str, int]] = []
@@ -373,41 +273,152 @@ async def test_stats_listener_receives_counter_snapshots():
 
 
 @pytest.mark.asyncio
-async def test_central_lifecycle_cancels_idle_offload_on_later_running():
-    """One owner sees pause then running, so the idle timer must be cancelled."""
+async def test_central_lifecycle_in_band_flags_suppress_duplicate_actions():
+    """An in-band manage edit must not trigger a second lifecycle action."""
     sender = AsyncMock(return_value=[{"op_status": True}])
-    central = CentralAgentLifecycle(
-        kvc_config=KvcLifecycleConfig(enabled=True, idle_offload_s=0.05),
-    )
+    central = CentralAgentLifecycle(kvc_config=KvcLifecycleConfig(enabled=True))
     central.set_sender(sender)
     try:
-        await central.apply("s-central", "pause")
-        await asyncio.sleep(0.01)
-        await central.apply("s-central", "running")
-        await asyncio.sleep(0.1)
+        await central.apply("s-central", "pause", dispatch_action=False)
+        await central.apply("s-central", "resume", dispatch_action=False)
+        await central.apply("s-central", "finalize", dispatch_action=False)
 
         sender.assert_not_awaited()
-        assert central.stats()["offload_total"] == 0
+        assert central.get("s-central")["state"] == "finalize"
     finally:
         await central.aclose()
 
 
 @pytest.mark.asyncio
-async def test_central_lifecycle_offload_then_prefetch_on_same_owner():
+async def test_central_lifecycle_in_band_edits_update_residency_intent_synchronously():
+    """In-band edits move the local ledger without an engine response or resend."""
     sender = AsyncMock(return_value=[{"op_status": True}])
     central = CentralAgentLifecycle(
-        kvc_config=KvcLifecycleConfig(enabled=True, idle_offload_s=0.02, prefetch_enabled=True),
+        kvc_config=KvcLifecycleConfig(enabled=True, prefetch_enabled=True),
     )
     central.set_sender(sender)
     try:
-        await central.apply("s-central", "pause")
-        await asyncio.sleep(0.08)
-        assert sender.await_args_list[-1].args == ("s-central", "offload")
+        await central.apply(
+            "s-inband-ledger",
+            "pause",
+            dispatch_action=False,
+            inband_edits=("offload",),
+        )
+        session = central.lifecycle._sessions["s-inband-ledger"]
+        assert (session.offloaded, session.evicted) == (True, False)
 
-        await central.apply("s-central", "resume")
-        assert sender.await_args_list[-1].args == ("s-central", "prefetch")
+        await central.apply(
+            "s-inband-ledger",
+            "running",
+            dispatch_action=False,
+            inband_edits=("evict",),
+        )
+        session = central.lifecycle._sessions["s-inband-ledger"]
+        assert (session.offloaded, session.evicted) == (False, True)
+
+        await central.apply(
+            "s-inband-ledger",
+            "resume",
+            dispatch_action=False,
+            inband_edits=("prefetch",),
+        )
+        session = central.lifecycle._sessions["s-inband-ledger"]
+        assert (session.offloaded, session.evicted) == (False, False)
+
+        await central.apply(
+            "s-inband-ledger",
+            "finalize",
+            dispatch_action=False,
+            inband_edits=("evict",),
+        )
+        session = central.lifecycle._sessions["s-inband-ledger"]
+        assert (session.offloaded, session.evicted) == (False, True)
         assert central.stats()["offload_total"] == 1
         assert central.stats()["prefetch_total"] == 1
+        assert central.stats()["evict_total"] == 2
+        sender.assert_not_awaited()
+    finally:
+        await central.aclose()
+
+
+@pytest.mark.asyncio
+async def test_inband_evict_after_pause_does_not_warn_about_missing_resume(caplog):
+    """compact maps to running + evict, so the resulting eviction is expected."""
+    central = CentralAgentLifecycle(
+        kvc_config=KvcLifecycleConfig(enabled=True, prefetch_enabled=True),
+    )
+    try:
+        await central.apply("s-compact", "pause", dispatch_action=False, inband_edits=("offload",))
+        with caplog.at_level(logging.WARNING):
+            await central.apply("s-compact", "running", dispatch_action=False, inband_edits=("evict",))
+
+        assert not any("without an explicit resume" in record.getMessage() for record in caplog.records)
+        session = central.lifecycle._sessions["s-compact"]
+        assert (session.offloaded, session.evicted) == (False, True)
+    finally:
+        await central.aclose()
+
+
+@pytest.mark.asyncio
+async def test_finalized_session_ignores_offload_intent():
+    """A terminal stop must not be undone by a conflicting explicit offload edit."""
+    central = CentralAgentLifecycle(kvc_config=KvcLifecycleConfig(enabled=True))
+    try:
+        await central.apply("s-finalized", "finalize", dispatch_action=False, inband_edits=("offload",))
+
+        session = central.lifecycle._sessions["s-finalized"]
+        assert session.finalized is True
+        assert session.offloaded is False
+        assert session.evicted is False
+    finally:
+        await central.aclose()
+
+
+@pytest.mark.asyncio
+async def test_central_missing_epoch_is_not_stale():
+    """The central lifecycle preserves a missing epoch through its KVC layer."""
+    sender = AsyncMock(return_value=[{"op_status": True}])
+    central = CentralAgentLifecycle(
+        kvc_config=KvcLifecycleConfig(enabled=True, prefetch_enabled=True),
+    )
+    central.set_sender(sender)
+    try:
+        await central.apply(
+            "s-central",
+            "pause",
+            epoch=7,
+            dispatch_action=False,
+            inband_edits=("offload",),
+        )
+        sender.assert_not_awaited()
+
+        await central.apply("s-central", "resume", epoch=None)
+
+        sender.assert_awaited_once_with("s-central", "prefetch")
+        assert central.get("s-central")["state"] == "resume"
+    finally:
+        await central.aclose()
+
+
+@pytest.mark.asyncio
+async def test_central_lifecycle_finalize_without_in_band_action_still_releases_pins():
+    sender = AsyncMock(return_value=[{"op_status": True}])
+    release = AsyncMock(return_value=None)
+    central = CentralAgentLifecycle(kvc_config=KvcLifecycleConfig(enabled=True))
+    central.set_sender(sender)
+    try:
+        result = await central.apply(
+            "s-central",
+            "finalize",
+            finalize_release=release,
+            dispatch_action=False,
+        )
+
+        assert result["applied"] is True
+        release.assert_awaited_once_with("s-central", None)
+        sender.assert_not_awaited()
+        session = central.lifecycle._sessions["s-central"]
+        assert (session.offloaded, session.evicted) == (False, False)
     finally:
         await central.aclose()
 
@@ -433,16 +444,14 @@ async def test_central_lifecycle_finalize_evicts_and_releases_pins():
 @pytest.mark.asyncio
 async def test_tool_and_suspend_aliases_are_pause():
     sender = AsyncMock(return_value=[{"op_status": True}])
-    manager = AgentHintLifecycleManager(sender=sender, idle_offload_s=0.01)
+    manager = AgentHintLifecycleManager(sender=sender)
     try:
         await manager.on_status("s-tool", "tool")
         await manager.on_status("s-suspend", "suspend")
-        await asyncio.sleep(0.03)
 
-        assert [call.args for call in sender.await_args_list] == [
-            ("s-tool", "offload"),
-            ("s-suspend", "offload"),
-        ]
+        sender.assert_not_awaited()
+        assert manager._sessions["s-tool"].state == "pause"
+        assert manager._sessions["s-suspend"].state == "pause"
     finally:
         await manager.aclose()
 
@@ -471,7 +480,7 @@ async def test_manage_request_build_error_keeps_prior_results_and_continues(monk
     pins = [SimpleNamespace(instance_id=1, endpoint_id=10), SimpleNamespace(instance_id=2, endpoint_id=20)]
     instances = {1: SimpleNamespace(model_name="m1"), 2: SimpleNamespace(model_name="m2")}
     client._session_pins_for_manage = lambda _sid: pins
-    client._instances_from_cache = lambda: instances
+    client._instances_from_cache = lambda _role=None: instances
     client._endpoint_for_pin = lambda _instance, _endpoint_id: SimpleNamespace(ip="127.0.0.1", business_port=8000)
     client._post_manage_request = AsyncMock(return_value={"op_status": True})
     calls = {"count": 0}

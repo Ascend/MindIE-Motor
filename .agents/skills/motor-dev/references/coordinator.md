@@ -376,8 +376,35 @@ and `load_weight` affect ranking, not that delta. Release uses the committed wor
 count instead of falling through to the policy; epoch mismatches invalidate the
 pin and parent pins propagate to child sessions. `MOTOR_SESSION_AFFINITY_ROUTE=0`
 keeps the pin as a location ledger only (KVC manage requests use it, routing
-does not).
-
+does not). The normalized protocol is body-only: canonical nested blocks in request-body
+`agent_hint` take precedence field by field over legacy flat fields in the same object;
+unknown extensions are preserved. `X-Agent-Hint` is not decoded. Lifecycle state travels
+in body `agent_hint.session.state`; dispatch maps it into session-targeted
+`context_management` (`pause`→offload, `resume`→prefetch, `stop`/`compact`→evict,
+`start`/`append` no edit) so resume/control reaches the engine in the same request. A valid
+session-targeted explicit `context_management` manage request wins and drops
+the `session_control` fallback; otherwise an existing context-management block
+is merged without overwriting unrelated edits or extensions. Only
+`manage_request=true` with non-empty `edits` counts as an explicit manage
+request; `manage_request=false` is treated as no intent and does not suppress
+the fallback. The lifecycle hook runs only after dispatch succeeds with a
+non-error response, so routing uses the old pin and failed requests do not
+commit lifecycle state. It drives the KVC lifecycle (`kvc_lifecycle_config`)
+with four canonical states: `pause` records pause, `resume` prefetches an
+offloaded session, plain `running` never prefetches, and `finalize` evicts and
+releases pins. There are no server-side idle timers. Terminal `stop`/`finalize`
+requests may use an existing pin for placement but never write a new one. It
+also mirrors the request's actual session-targeted `context_management` edits
+into the local `offloaded` / `evicted` ledger under the same session lock,
+without waiting for an engine response; once finalized, only explicit `evict`
+intent is accepted. This ledger records Motor's accepted local residency
+intent, not confirmed physical engine KV state. `tool`/`suspend` are deprecated
+aliases for `pause`, and only a `running` event with a newer epoch may reuse a
+finalized `session_id` as a fresh context generation. A status event without an
+epoch does not compare against or overwrite the recorded epoch; it acts on the
+current session epoch. Actions are serialized through a bounded queue; the removed
+`offload_kv_usage_high_water` capacity gate is no longer applied. Per-worker counters are exported as
+`motor:kvc_*_total{worker="N"}` (`agent_hint_metrics.py`).
 Session affinity, placement, and endpoint ranking share the existing
 `scheduler_config.policy_plugin` socket and `mindie_motor.scheduling_policies`
 Entry Point group; there is no separate `session_affinity_policy` config or
@@ -447,16 +474,6 @@ their estimated cost; target/cost samples describe admission, not later
 allocation success. Built-in cost uses request active tokens (or `min_cost`);
 an external policy defines its own `migration_cost` unit, which must remain in
 the same unit as the configured budget.
-
-The out-of-band `/agent-status` channel drives the KVC lifecycle
-(`kvc_lifecycle_config`) with four canonical states: `pause` starts Motor-owned
-idle timers (`idle_offload_s` / `idle_evict_s`; 0 disables each stage),
-`resume` cancels them and prefetches an offloaded session, plain `running`
-never prefetches, and `finalize` evicts. `tool`/`suspend` are deprecated wire
-aliases for `pause`; only a `running` event with a newer epoch may reuse a
-finalized `session_id` as a fresh context generation. Actions are serialized
-through a bounded queue and gated by `offload_kv_usage_high_water`. Per-worker
-counters are exported as `motor:kvc_*_total{worker="N"}` (`agent_hint_metrics.py`).
 
 **Registration config:** Runtime fields live in `scheduler_config.kv_conductor_config`.
 Deployer requires top-level `user_config.kv_conductor_config.http_server_port` to enable its service.

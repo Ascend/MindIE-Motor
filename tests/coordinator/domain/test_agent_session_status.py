@@ -279,3 +279,22 @@ def test_missing_epoch_is_not_treated_as_stale():
     record = machine.get("s-1")
     assert record.state == "pause"
     assert record.epoch == 2
+
+
+def test_default_finalize_records_current_epoch_and_blocks_old_start():
+    """A stop without an epoch finalizes at the session's current epoch."""
+    machine = AgentSessionStateMachine()
+    assert machine.apply("s-1", "running", epoch=5).applied is True
+    assert machine.apply("s-1", "finalize").applied is True
+
+    record = machine.get("s-1")
+    assert record.state == "finalize"
+    assert record.epoch == 5
+    assert record.finalized_epoch == 5
+
+    stale_restart = machine.apply("s-1", "running", epoch=1)
+    same_epoch_restart = machine.apply("s-1", "running", epoch=5)
+    assert stale_restart.applied is False
+    assert same_epoch_restart.applied is False
+    assert record.state == "finalize"
+    assert record.epoch == 5

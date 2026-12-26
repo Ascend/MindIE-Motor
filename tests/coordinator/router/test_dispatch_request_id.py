@@ -133,14 +133,17 @@ async def test_ingress_resolves_identity_without_rewriting_engine_fields(model, 
     config = CoordinatorConfig()
     config.scheduler_config.kv_conductor_config.identity_mode = "v1"
     config.request_model_map = {"base": {"kind": "base"}, "sql": {"kind": "lora", "name": "sql"}}
-    payload = {"model": model, "cache_salt": salt, "prompt": "hello"}
+    payload = {
+        "model": model,
+        "cache_salt": salt,
+        "prompt": "hello",
+        "agent_hint": {"session": {"session_id": "identity-session"}},
+    }
     manager = AsyncMock()
     manager.generate_request_id.return_value = "identity-request"
-    header = _b64_hint({"session": {"session_id": "identity-session"}})
-    raw = _IngressRequest(b"{}", payload, headers={"x-agent-hint": header})
+    raw = _IngressRequest(b"{}", payload)
     result = await __create_request_info(raw, manager, config=config)
-    assert result.req_data == payload
-    assert result.req_data["agent_hint"]["session_id"] == "identity-session"
+    assert result.req_data["agent_hint"]["session"]["session_id"] == "identity-session"
     if kind is None:
         assert result.cache_identity is None
     else:
@@ -159,55 +162,46 @@ async def test_ingress_rejects_invalid_identity_fields(fields):
     assert error.value.status_code == 400
 
 
-def _b64_hint(payload: dict) -> str:
-    import base64
-    import json
-
-    return base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
-
-
 @pytest.mark.asyncio
-async def test_create_request_info_header_only_session_reaches_engine_body():
-    """Header-only hints (no body agent_hint) must reach req_data, not only request_json.
-
-    Regression for the E2E finding: dispatch copied request_json before merging the
-    X-Agent-Hint header, so a header-only session never entered the engine request.
-    """
-    header = _b64_hint(
-        {
-            "session": {"session_id": "s-header-only"},
-            "cache_control": {"type": "ephemeral", "ttl_s": 120, "range": {"end": 2}},
-        }
-    )
-    payload = {"messages": [{"role": "user", "content": "hi"}]}
-    raw = _IngressRequest(b'{"messages":[]}', payload, headers={"x-agent-hint": header})
+async def test_create_request_info_body_session_reaches_engine_body():
+    """Body hints must reach req_data, and the engine view gets translated cache_control."""
+    body_hint = {
+        "session": {"session_id": "s-body"},
+        "cache_control": {"type": "ephemeral", "ttl_s": 120, "range": {"end": 2}},
+    }
+    payload = {
+        "messages": [{"role": "user", "content": "hi"}],
+        "agent_hint": body_hint,
+    }
+    raw = _IngressRequest(b'{"messages":[]}', payload)
     request_manager = AsyncMock()
-    request_manager.generate_request_id.return_value = "req-header-only"
+    request_manager.generate_request_id.return_value = "req-body"
 
     req_info = await __create_request_info(raw, request_manager)
 
-    assert req_info.req_data["agent_hint"]["session_id"] == "s-header-only"
+    assert req_info.req_data["agent_hint"]["session"]["session_id"] == "s-body"
     # Spec cache_control is translated into the engine view only; the parse view
-    # stays header-only for parse_agent_hint.
+    # keeps the client's canonical body shape.
     assert req_info.req_data["agent_hint"]["cache_control"] == {
         "type": "ephemeral",
         "ttl": 120,
         "msg_offset": 2,
     }
-    assert "cache_control" not in payload["agent_hint"]
+    assert req_info.req_data["agent_hint"] is not body_hint
+    assert body_hint["cache_control"]["ttl_s"] == 120
 
 
 @pytest.mark.asyncio
 async def test_create_request_info_attaches_offsets_for_plain_cache_control():
     """Ordinary requests with cache_control must translate msg -> block coordinates."""
-    header = _b64_hint(
-        {
+    payload = {
+        "messages": [{"role": "user", "content": "hi"}],
+        "agent_hint": {
             "session": {"session_id": "s-cc"},
             "cache_control": {"type": "ephemeral", "ttl_s": 60, "range": {"end": 1}},
-        }
-    )
-    payload = {"messages": [{"role": "user", "content": "hi"}]}
-    raw = _IngressRequest(b'{"messages":[]}', payload, headers={"x-agent-hint": header})
+        },
+    }
+    raw = _IngressRequest(b'{"messages":[]}', payload)
     request_manager = AsyncMock()
     request_manager.generate_request_id.return_value = "req-cc"
 
@@ -234,14 +228,14 @@ async def test_create_request_info_skips_offsets_without_hint():
 async def test_engine_hint_strip_keeps_scheduler_hint(monkeypatch):
     """Motor-only affinity: parse the hint, but leave the engine prefix cache untouched."""
     monkeypatch.setenv("MOTOR_ENGINE_AGENT_HINT", "0")
-    header = _b64_hint(
-        {
+    payload = {
+        "messages": [{"role": "user", "content": "hi"}],
+        "agent_hint": {
             "session": {"session_id": "s-motor-only"},
             "cache_control": {"type": "ephemeral", "ttl_s": 300},
-        }
-    )
-    payload = {"messages": [{"role": "user", "content": "hi"}]}
-    raw = _IngressRequest(b'{"messages":[]}', payload, headers={"x-agent-hint": header})
+        },
+    }
+    raw = _IngressRequest(b'{"messages":[]}', payload)
     request_manager = AsyncMock()
     request_manager.generate_request_id.return_value = "req-motor-only"
 

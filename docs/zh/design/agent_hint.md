@@ -2,7 +2,7 @@
 
 ## 1. 背景与要解决的问题
 
-Agent 框架通过 `X-Agent-Hint` HTTP 头（base64url JSON）向推理服务传递调度提示：
+Agent 框架通过请求体中的 `agent_hint` JSON 块向推理服务传递调度提示：
 会话标识与派生关系（spawn/fork/handoff）、缓存保留声明（cache_control）、
 上下文重写版本（epoch）、优先级（priority/strict_priority）、状态与预测
 （agent_status/prediction）。
@@ -11,36 +11,53 @@ Coordinator 此前已有最小实现：请求体 `agent_hint` 块解析（sessio
 context_management 管理请求、块坐标回传引擎）与 `x-session-id` 头回退。
 本设计在协议层与调度层完成 Agent Hint 的完整推理侧支持：
 
-1. **协议层**：spec schema 对齐、header/body 通道边界、wire 层映射。
+1. **协议层**：规范化 schema、body 主通道、旧扁平体字段兼容回退、字段默认兜底、wire 层映射；
 2. **调度层**：会话亲和（角色隔离、epoch 失效、父会话传播）、fresh 均衡放置、
-   软优先级准入（限流预留 + 软负载门槛）、strict_priority 信任机制。
-3. **会话生命周期**：agent_status 带外事件通道、finalize 释放亲和、
-   cache_control 声明的保活与到期释放。
+   软优先级准入（限流预留 + 软负载门槛）、strict_priority 信任机制；
+3. **会话生命周期**：`session.state` 带内驱动（resume/pause/stop/compact 转为管理请求）、
+   finalize 释放亲和、cache_control 声明的保活与到期释放；不再提供公开的带外状态上报通道。
 
 总原则：**畸形输入永不使请求失败**（WARN + 丢弃）；所有新行为默认关闭，
 默认配置下基线调度零变化。
 
-## 2. 协议边界与身份来源
+## 2. 协议边界（统一以请求体 `agent_hint` 为准）
 
-| 通道 | 载体 | 职责 |
-| --- | --- | --- |
-| spec 带内 | `X-Agent-Hint` 头（base64url JSON） | spec 全部字段的唯一合法载体（嵌套 `session{}`、`agent_status`、`prediction`、`strict_priority`、spec `cache_control`） |
-| legacy 带内 | 请求体 `agent_hint` 块 | 冻结接口：仅接受既有键（扁平 session_id、ephemeral cache_control{ttl,msg_offset}、context/session_control、latency/priority_control）；spec 键按未知字段进 raw_extra |
-| 带外事件 | `POST/GET /agent-status`（推理面） | Agent 框架状态事件（running/tool/pause/suspend/finalize），只写会话状态机与亲和 pin 生命周期，不进入请求 body、不透传引擎 |
+| 载体 | 职责 |
+| --- | --- |
+| 请求体 `agent_hint`（规范化主通道） | 规范字段的唯一通道：`session` / `context_management` / `latency_control` / `priority_control` / `cache_control`；缺失字段按默认值兜底 |
+| 请求体 `agent_hint` 内的旧扁平字段 | 旧客户端兼容回退；规范块存在时对应规范块优先，旧 `session_id`、`agent_status`、`prediction`、`strict_priority`、`session_control`、`cache_control{ttl,msg_offset}` 继续解析 |
+| `x-session-id` / `x-parent-session-id` 请求头 | 仅作为旧会话 ID 的回退来源，不承载规范化协议 |
+| `X-Strict-Priority-Token` 请求头 | strict_priority 的凭据；`strict_priority` 声明本身仍来自请求体 |
+
+`X-Agent-Hint` 不再承载协议字段，入口不再解码或合并该头。生命周期状态只通过请求内的
+`session.state` 传递；不再注册公开的 `POST/GET /agent-status` 端点。
 
 通道裁决规则：
 
-- wire 层（`agent_hint_wire.py`）仅做 spec→legacy 映射（扁平 `session_id/parent_session_id`、`priority.level`→`priority_control.priority`、`prediction.latency_ms`→`latency_control.latency_sensitivity`，fill-if-absent，body wins），spec 块不进入 body——body 会原样转发引擎，未定义字段扩大引擎解析面，且 body 通道会绕过 strict_priority信任机制（安全边界）。
-- 原生 harness 身份（第一批）：Motor 直接识别 Claude Code、Codex、DSH、OpenCode 的原生 session 请求头及 `/v1/responses` body 字段；该来源只参与 Motor 调度身份解析，不写入请求体、不注入 `agent_hint`、不转换成引擎字段，也不需要安装 harness 插件。
-- session 标识解析优先级：body 扁平值 > `X-Agent-Hint` 嵌套 `session{}` > 原生 harness 身份。原生身份内部优先级为：`/v1/responses` 的 `conversation_params.conversation_id` > Claude Code > Codex > DSH > OpenCode > `/v1/responses` 的 `client_metadata.thread_id` > `client_metadata.session_id`。
-- session 标识校验：非空、UTF-8 编码不超过 256 字节、不含 Unicode 控制字符（`Cc`）；头部值先做 trim。非法值按畸形输入 WARN + 丢弃，不使请求失败。
-- 带内 `agent_status` 与带外状态机各自独立记录，不合并（避免双通道表达冲突）。
+- 解析层（`agent_hint.py`）直接读取 `request_json["agent_hint"]`，规范化嵌套块与旧扁平
+  字段在同一个 body 对象内合并；**规范块优先**，旧扁平值仅在对应规范字段缺失时生效；
+- session 标识解析优先级：body 嵌套 `session{}` > body 扁平值 > `x-session-id` 等头回退；
+- `session.state` 在同一请求内映射为 `context_management` 管理请求：`pause`→`offload`、
+  `resume`→`prefetch`、`stop`/`compact`→`evict`，`start`/`append` 不产生管理编辑；同一请求
+  已有有效的 session-targeted 显式 `context_management` 时，按旧兼容语义保留显式块并丢弃
+  `session_control`，不追加状态隐含的编辑；其他显式块（非 session 目标或
+  `manage_request=false`）保留已有 edits，追加状态隐含的 session edit 并启用
+  `manage_request`，同一 session 编辑类型不重复追加；
+- 旧请求体 `agent_status` 字段仍按 body 兼容回退解析，但新请求以 `session.state` 为准；带内
+  `session.state` 是唯一生命周期控制入口；
+- 字段修改范围：每条请求可携带或更新 `session.state`、`session.epoch`、`session.call_index`
+  以及五个规范控制块；`session_id` 用于标识会话，`parent_session_id` / `derivation` /
+  `agent_type` 声明会话关系。同一会话后续请求可更新状态与提示，但 `finalize` 后只有
+  携带更新 `epoch` 的 `running` 才能作为新的上下文代复用该 `session_id`。
+- 未知顶层字段从 body `agent_hint` 保留到 `raw_extra`；已知块内和嵌套对象内的未知字段以点分路径
+  保留（如 `session.vendor_flag`、`context_management.edits[0].vendor_edit`），未知字段
+  不导致请求失败，为后续扩展预留入口；未知字段不参与 Motor 的调度或生命周期控制。
 
 ## 3. 模块与数据流
 
 ```text
-请求 ──► fastapi_middleware（限流：优先级预留/strict 旁路）
-     ──► inference_server（X-Agent-Hint 解码 → parse_agent_hint）
+请求 ──► fastapi_middleware（缓冲 JSON body；限流：优先级预留/strict 旁路）
+     ──► inference_server（请求体 agent_hint → parse_agent_hint）
      ──► dispatch（strict_priority 信任裁决 → 请求信息）
      ──► AsyncSchedulerClient
             ├─ policy_plugin API v3（可选，一次返回 placement / migration / ranked）
@@ -51,37 +68,73 @@ context_management 管理请求、块坐标回传引擎）与 `x-session-id` 头
             ├─ _apply_priority_load_gate（软负载门槛，普通请求过滤）
             ├─ record(session_id, instance, role, epoch)
             └─ cache_declaration（显式 TTL 入账）+ keeper（保活/到期释放）
-控制面：finalize 事件 ──► Mgmt dispatcher ──► PUB agent_status ──► 全体 worker drop pin
+控制面：带内 session.state ──► lifecycle hook ──► 状态机/KVC ledger（central 模式转发 internal API）──► finalize 释放 pin / PUB
 ```
 
-涉及模块：`domain/agent_hint.py`（Pydantic schema）、`domain/agent_hint_wire.py`、`domain/agent_session_status.py`（状态机）、`domain/cache_declaration.py`（声明账本）、`domain/block_offset_translator.py`（块坐标守卫）、`domain/request_workload.py`（策略无关的请求负载估算）、`middleware/rate_limiter.py`、`scheduler/policy/{api,affinity,rebalance,plugin_runner,plugin_worker}.py`、`scheduler/affinity/{api,runtime,store}.py`、`scheduler/runtime/{session_affinity,session_affinity_shared,pin_rebalance,pin_rebalance_state,scheduler_client,scheduler_server,zmq_protocol,builtin_endpoint_policy}.py`、`api_server/inference_server.py`。
+涉及模块：`domain/agent_hint.py`（Pydantic schema）、`domain/agent_hint_wire.py`、
+`domain/agent_session_status.py`（状态机）、`domain/cache_declaration.py`（声明账本）、
+`domain/block_offset_translator.py`（块坐标守卫）、`middleware/rate_limiter.py`、
+`scheduler/runtime/{session_affinity,session_affinity_shared,scheduler_client,
+scheduler_server,zmq_protocol}.py`、`api_server/inference_server.py`。
 
 ## 4. 子特性设计
 
 ### 4.1 Schema 对齐与 wire 映射
 
-`agent_hint.py` 新增 Pydantic 模型：`SessionHint`（derivation/agent_type/call_index/epoch）、`AgentStatusHint`（state 白名单 + tools）、`PredictionHint`（remaining_calls/output_tokens/interval_ms/next_action 等）、`PriorityHint`（level/reason），`AgentHintInfo` 结构化扩展，未知字段进 `raw_extra`。
+`agent_hint.py` 的规范化模型：
 
-spec `cache_control` 仅从 header 解析：`type` 仅接受 `ephemeral`（`pin` 已废弃并删除）；`ttl_s` 与 legacy `ttl` 并存（`ttl_s` 优先，钳制 [60, 3600]）；`range.unit` **仅接受 `message`**——`range.end` 映射为 `msg_offset`（1-based 生效起点，与 `compute_block_offset` 对齐），`start>0` 与其他取值（含 `token`）丢弃 range + WARN、保留 `type`/`ttl` 等其余字段。`token` 不是协议取值：只存储不换算会把"保留前 N token"悄悄放大为"保留整段会话"，故收敛白名单并删除死代码分支；`compute_block_offset()` 对 `msg_offset=None` 增加守卫。
+- `SessionHint`：`session_id` / `parent_session_id` / `call_index` / `epoch` /
+  `state`（`start|pause|resume|stop|compact|append`）及既有派生字段；
+- `ContextManagement`：`manage_request` + `edits[{type,start,end,target}]`；
+- `LatencyControl`：`remaining_calls` / `output_tokens` / `interval_ms` /
+  `latency_ms` / `latency_sensitive` / `next_action{state,tools[{name,expected_duration_s}],prob}`；
+- `PriorityControl`：`priority{level,reason}` 与 `strict_priority{level,reason}`；
+- `CacheControl`：`type=ephemeral` / `ttl_s` / `msg_offset`。
+
+解析结果继续使用扁平 `AgentHintInfo` 供既有消费者读取：优先级展平为
+`priority_control.priority: int` + `reason`，`strict_priority` 进入
+`AgentHintInfo.strict_priority` 并经过信任门；缺失字段使用默认值，未知字段进入
+`raw_extra`（顶层按字段名，已知块内按点分路径）。旧 body 形状（扁平 `session_id`、`agent_status`、`prediction`、
+顶层 `strict_priority`、`session_control`、legacy `cache_control{ttl,msg_offset}`）
+继续兼容解析。`agent_hint_wire.py` 只做 body 字段提取与 body→引擎字段翻译，
+不再解析请求头协议。
+
+cache_control：`type` 仅接受 `ephemeral`（`pin` 已废弃并删除）；`ttl_s` 与 legacy
+`ttl` 并存（`ttl_s` 优先，钳制 [60, 3600]）；`range.unit` **仅接受 `message`**——
+`range.end` 映射为 `msg_offset`（1-based 生效起点，与 `compute_block_offset` 对齐），
+`start>0` 与其他取值（含 `token`）丢弃 range + WARN、保留 `type`/`ttl` 等其余字段。
+`token` 不是协议取值：只存储不换算会把"保留前 N token"悄悄放大为"保留整段会话"，
+故收敛白名单并删除死代码分支；`compute_block_offset()` 对 `msg_offset=None` 增加守卫。
 
 可观测性：`scheduled` 调度日志追加 `prio=<level>`、`aff=<outcome>`、`sp=<level>`、
 `reason=` 字段。
 
 ### 4.2 会话亲和：角色隔离、epoch 失效、父会话传播
 
-- **角色隔离**：亲和表键从 `session_id` 改为 `(role, session_id)`。P/D 分离下同一请求先分配 P 再分配 D，全局键会误删 P 的 pin 导致拓扑下粘性失效；角色池命名空间互不可见。
-- **epoch 感知**：pin 记录创建时的 `session.epoch`。失效规则：仅当存储 epoch 与请求 epoch 均非 None 且不等时失效——兼容不带 epoch 的客户端（永不误杀）。
-- **父会话传播**：子 agent 与父会话共享系统提示与长前缀，own pin 不存在时探测parent pin（不做 epoch 校验），避免重复 prefill。
+- **角色隔离**：亲和表键从 `session_id` 改为 `(role, session_id)`。P/D 分离下同一
+  请求先分配 P 再分配 D，全局键会误删 P 的 pin 导致拓扑下粘性失效；角色池命名空间
+  互不可见。
+- **epoch 感知**：pin 记录创建时的 `session.epoch`。失效规则：仅当存储 epoch 与
+  请求 epoch 均非 None 且不等时失效——兼容不带 epoch 的客户端（永不误杀）。
+- **父会话传播**：子 agent 与父会话共享系统提示与长前缀，own pin 不存在时探测
+  parent pin（不做 epoch 校验），避免重复 prefill。
 
-`SessionAffinityRuntime` 根据 Motor 权威状态推导 `hit/parent/fresh/stale/epoch/none`，即 `aff=` 日志取值；不再维护独立 `BuiltinSessionAffinityPolicy` 类。API v3 插件只能提交新 pin 的 `placement` 或有既有 own pin 时的 `migration`，不再返回 `pin`、outcome、`drop_own` 或 `expected_own`；命中、父会话传播、stale/epoch 判定与条件清理均由 Motor 内部完成。Motor 始终持有 pin 表、共享内存、revision/CAS、负载记账、迁移准入和最终校验，插件只能返回不可变决策对象。解析仅作用于未受 `SchedulingConstraint` 钉扎的请求（约束钉扎优先）；分配成功后 `record` 子会话自己的 pin。
-
-`SessionAffinityStore` Protocol 定义在 `scheduler/affinity/store.py`，明确规定 `get/peek/record/drop/placement_snapshot/record_if_revision*/record_if_matches/record_balanced/count_pins_by_instance/retention/close` 等能力。进程内 `SessionAffinityTable` 与 `/dev/shm` 的 `SharedSessionAffinityTable` 统一实现该协议（`MOTOR_SESSION_AFFINITY_SHARED=1`，跨 worker/重启可见，不可用时降级回进程内表）；`SessionAffinityRuntime` 直接按协议调用，不再用 `getattr` 探测可选方法，也不再反向依赖 `scheduler/runtime/*`。
+pin 解析为纯函数 `resolve_session_pin(table, session_id, parent_session_id, epoch,
+role, eligible) -> (instance_id, outcome)`，outcome ∈ `hit/parent/fresh/stale/epoch/none/-`
+即 `aff=` 日志取值。解析仅作用于未受 `SchedulingConstraint` 钉扎的请求（约束钉扎
+优先）；分配成功后 `record` 子会话自己的 pin。亲和表支持进程内实现与
+`/dev/shm` 共享内存实现（`MOTOR_SESSION_AFFINITY_SHARED=1`，跨 worker/重启可见，
+不可用时捕获 ImportError 降级回进程内表）。
 
 ### 4.3 fresh 均衡放置（balanced placement）
 
-粘滞模式下 fresh 是唯一放置时机，但常规策略是无记忆的瞬时负载选择：并发 freshburst（~50ms 内到达）各自读到同一份 workload SHM 快照、互相不可见提交，平局仲裁退化为非确定落点，钉扎把偏差锁死放大（实验：8 会话请求分布 71/29，P90 TTFT 1839ms vs 基线 1235ms）。
+粘滞模式下 fresh 是唯一放置时机，但常规策略是无记忆的瞬时负载选择：并发 fresh
+burst（~50ms 内到达）各自读到同一份 workload SHM 快照、互相不可见提交，平局仲裁
+退化为非确定落点，钉扎把偏差锁死放大（实验：8 会话请求分布 71/29，P90 TTFT
+1839ms vs 基线 1235ms）。
 
-`MOTOR_SESSION_AFFINITY_PLACEMENT=balanced` 对将新建 pin 的决策（Motor 推导的 outcome ∈ fresh/stale/epoch）按三元组字典序取最小实例：
+`MOTOR_SESSION_AFFINITY_PLACEMENT=balanced` 对将新建 pin 的决策
+（outcome ∈ fresh/stale/epoch）按三元组字典序取最小实例：
 
 ```text
 score(i) = ( 亲和表中钉扎到 i 的会话数,   # 粘滞承诺负载（决策时即提交，摊匀跨批次到达）
@@ -89,25 +142,23 @@ score(i) = ( 亲和表中钉扎到 i 的会话数,   # 粘滞承诺负载（决�
              placement_seq % len(tied) )  # 进程本地单调计数，摊匀 50ms 级 burst
 ```
 
-纯算法位于 `scheduler/policy/affinity.py`：`select_balanced_instance()` 计算三元组，`BuiltinAffinityPolicy.uses_balanced_placement` 根据 `placement_mode` 决定是否启用；`SessionAffinityRuntime` 只负责调用存储层原子提交，进程内表与共享表的 `record_balanced()` 在锁内调用上述纯算法并写入 pin。`hit`/`parent` 路径保持粘滞语义；候选集与钉扎路径过滤对齐（engine_type/dispatch_capability/熔断），选中实例不会在后续钉扎解析中失败；eligible 为空回退常规策略路径。共享表 O(1) 计数并处理溢出回退。日志在 affinity INFO 行追加 `placement=balanced`，`aff=` 口径不变。
+`hit`/`parent` 路径零改动（钉扎跟随是粘滞收益来源）；候选集与钉扎路径过滤对齐
+（engine_type/dispatch_capability/熔断），选中实例不会在后续钉扎解析中失败；
+eligible 为空回退常规策略路径。共享表新增 `count_pins_by_instance()` 槽位扫描。
+日志在 affinity INFO 行追加 `placement=balanced`，`aff=` 口径不变。
 
-own-pin 的再平衡判断使用完整 eligible 集合以发现迁移收益，而新 pin `place()` 使用经过软负载门槛过滤的
-`gated_eligible`。API v3 插件可在 `SchedulingDecision.placement` 中返回仅含 `instance_id` 和可选
-`endpoint_id` 的 `PlacementDecision`，覆盖内置 fresh 放置；未返回、返回 `None`、目标不在 gated eligible
-或决策被拒绝时，使用 Motor 配置的 `MOTOR_SESSION_AFFINITY_PLACEMENT` 语义。插件 `candidate` 提交使用按
-role 拆分的 pin 计数 revision，只在新增、删除、换实例或跨实例驱逐导致计数实际变化时递增，同实例刷新不打断
-并发 candidate；revision 冲突时本次不提交 candidate，直接继续内置放置/正常选点路径。分配完成后，endpoint
-写回以实际提交或复用的 pin 为预期做条件更新。
-`_RoundRobin.calculate_demand()` 仍返回 `Workload()`（零负载）；未进入会话亲和或 API v3 插件路径时，
-`round_robin` 保持该基线。进入亲和/插件路径后，请求与分配记账统一复用同一次
-`calculate_request_workload()` 结果，确保 `request_active_tokens` 与账本、迁移成本同口径。
+### 4.4 软优先级准入（限流预留 + 调度门槛）
 
-### 4.4 软优先级准入（限流预留与调度门槛）
+优先级从请求体 `agent_hint` 提取：middleware 在限流前读取有限 JSON body 中的
+`priority_control`/`strict_priority`，并把同一份 body 重放给下游；`X-Agent-Hint`
+不再参与优先级解析。
 
-优先级识别仅从 header 提取（middleware 不读请求体）：`extract_priority_from_hint_headers()`。
-
-- **限流预留**：`RateLimitConfig.priority_reserve_ratio`（[0, 0.9]，0=关闭）——桶容量按比例预留，普通请求消费下限为 reserve（满桶时 429 行为同今天），优先级 ≥ `priority_admission_level` 的请求可穿透预留额度；热更新同步重算。
-- **调度软负载门槛**：`SchedulerConfig.priority_load_threshold`（端点负载评分门槛，0=关闭）——普通请求过滤"全部端点评分 ≥ threshold"的实例；**门槛永不导致请求失败**，过滤后为空返回原列表并 WARNING。权威重选路径（CAS 冲突兜底）不做门槛过滤。
+- **限流预留**：`RateLimitConfig.priority_reserve_ratio`（[0, 0.9]，0=关闭）——
+  桶容量按比例预留，普通请求消费下限为 reserve（满桶时 429 行为同今天），优先级 ≥
+  `priority_admission_level` 的请求可穿透预留额度；热更新同步重算。
+- **调度软负载门槛**：`SchedulerConfig.priority_load_threshold`（端点负载评分门槛，
+  0=关闭）——普通请求过滤"全部端点评分 ≥ threshold"的实例；**门槛永不导致请求失败**，
+  过滤后为空返回原列表并 WARNING。权威重选路径（CAS 冲突兜底）不做门槛过滤。
 - `priority_admission_level` 单一配置源在 `SchedulerConfig`，限流与调度共用。
 
 ### 4.5 strict_priority 信任机制
@@ -120,60 +171,134 @@ role 拆分的 pin 计数 revision，只在新增、删除、换实例或跨实�
 规则：enabled && tokens 非空 && token 命中 → 可信；否则入口剥离（置 None + WARN）
 ```
 
-信任规则唯一入口 `strict_priority_trusted()`，dispatch 与限流中间件共享；不可信声明即不可见，不存在"未鉴权但被消费"的路径。`enabled=true` 而 tokens 为空为配置校验错误。可信声明的消费点：限流**全局旁路**（不消耗令牌、永不 429）、软负载门槛**完全豁免**。信任入口的唯一化使鉴权/签名/mTLS 升级不触碰消费点。`priority.reason` 无信任要求，进 `reason=` 审计字段。
+信任规则唯一入口 `strict_priority_trusted()`，dispatch 与限流中间件共享；
+不可信声明即不可见，不存在"未鉴权但被消费"的路径。`enabled=true` 而 tokens 为空
+为配置校验错误。可信声明的消费点：限流**全局旁路**（不消耗令牌、永不 429）、
+软负载门槛**完全豁免**。信任入口的唯一化使鉴权/签名/mTLS 升级不触碰消费点。
+`priority.reason` 无信任要求，进 `reason=` 审计字段。
 
-### 4.6 agent_status 带外事件通道与会话状态机
+### 4.6 生命周期状态：带内 `session.state`
 
-端点挂推理面 app（Agent 框架 baseURL 指向推理端口，origin 推导 `origin + /agent-status`）：
+规范化请求把生命周期状态放在请求体的 `agent_hint.session.state`。状态到既有生命周期
+状态的归一化：
 
-- `POST /agent-status`：结构性错误（非 JSON/缺 session_id/缺 agent_status）→ 400；字段级畸形 → 200 + `{"applied": false, "reason": ...}` + WARN（畸形永不失败，
-  且客户端只认 2xx，400 会触发无意义重试）；不调用 `verify_api_key`，`/agent-status`加入 APIKey 与限流默认 skip 集。
-- `GET /agent-status?session_id=`：查询状态记录（无记录 404）。
+| `session.state` | 生命周期状态 | 同请求 `context_management` 编辑 |
+| --- | --- | --- |
+| `start` / `append` | `running` | 无 |
+| `pause` | `pause` | `offload`（target=session） |
+| `resume` | `resume` | `prefetch`（target=session） |
+| `compact` | `running` | `evict`（target=session） |
+| `stop` | `finalize` | `evict`（target=session） |
 
-`AgentSessionStateMachine`（worker 进程内有界 LRU，默认 65536 条）：迁移规则乱序全容忍、`finalize` 终态幂等（终态后其他状态 applied=false）、TTL 按服务端接收时间惰性过期（不信任客户端时钟）、无后台清扫线程。pause/suspend 的引擎侧 KV 动作（offload/prefetch）依赖引擎消费能力确认，当前降级为状态跟踪 + WARN 钩子。
+`apply_session_control_autofill` 在 dispatch 解析前把 `session.state` 映射为同一请求的
+`context_management` 管理请求。因此 resume/pause/stop/compact 的引擎动作由**请求内的
+管理请求**携带；同一请求已有有效的 session-targeted 显式 `context_management`
+（`manage_request=true` 且含 session-targeted edit）时，按旧兼容语义由显式块优先，
+`session_control` 被丢弃且不追加状态隐含的编辑；其他显式块（非 session 目标或
+`manage_request=false`）保留已有 edits，追加状态隐含的 session edit 并启用
+`manage_request`，同一 session 编辑类型不重复追加。`session.state` 仍作为带内生命周期状态。
+
+dispatch 在路由成功返回后调用 `_on_agent_hint_state` 更新状态机/KVC 账本：选点阶段仍使用
+旧会话亲和 pin，失败响应不提交生命周期状态；`stop` 请求不会写入新的亲和 pin。
+当请求已带管理请求时，hook 以 `dispatch_action=false` 避免重复下发引擎动作；状态仍会被
+记录，`finalize` 仍释放会话亲和 pin。`finalize` 后账本只接受 `evict`，不会被同请求的
+`offload` 重新标记为已卸载。Motor 不再维护空闲定时器，`pause` 不会在服务端延迟触发
+offload/evict。
+同一请求中实际携带的 session-targeted `context_management` 编辑类型会同步更新本会话的
+`offloaded` / `evicted` 账本：`offload` 标记已卸载，`evict` 标记已驱逐并清除卸载标记，
+`prefetch` 清除两者；`evict` 与 `running` 同请求到达时不会误报 pause 后未 resume 的告警。
+该更新不等待引擎响应，记录的是 Motor 已接受的本地驻留意图，
+不代表物理 KV 已按意图完成；不能由规范化后的状态推断动作（例如 `compact` 与
+`start` / `append` 都归为 `running`）时，以请求中的实际编辑类型为准。
+`central_lifecycle=true` 时，worker 把带内状态转发到 Obs 的 `/internal/agent-status`
+（携带同一组标志和 session-targeted 编辑类型），由单所有者维护状态机与账本。
+转发进入有界队列并由单个后台 worker 顺序发送；队列满时丢弃并告警，服务关闭时停止接收并等待清理未完成的转发。
+
+状态机由 `agent_status_config.enabled` **或** `kvc_lifecycle_config.enabled` 启用。
+`AgentSessionStateMachine`（worker 进程内有界 LRU，默认 65536 条）迁移规则乱序全容忍、
+`finalize` 终态幂等（终态后其他状态 applied=false）、TTL 按服务端接收时间惰性过期
+（不信任客户端时钟）、无后台清扫线程。旧 `tool`/`suspend` 别名归一化为 `pause`。
 
 **finalize → 释放会话亲和 pin**（跨 worker）：
 
 ```text
-worker(POST /agent-status, state=finalize)
+worker（带内 session.state=stop）
   ├─ 本表直接 drop_all_roles(session_id)      # 单 worker 即时生效（主路径）
   └─ DEALER notify → Mgmt dispatcher
         └─ PUB topic agent_status → 所有 worker SUB
               └─ 各 worker drop_all_roles（幂等 no-op）
 ```
 
-新增控制面请求类型 `AGENT_STATUS_NOTIFY` 与 PUB topic `agent_status`，镜像circuit-breaker 事件的 fire-and-forget 模式（传输断连 WARN 丢弃）。PUB 不排队：worker 未就绪时可能漏收，pin 残留由 epoch/stale/LRU 兜底；共享表模式下`drop_all_roles` 单次本地清理即全机生效，PUB 广播对回退表型（进程内表多 worker）仍必要。默认 `enabled=false`：不注册路由、不建状态机、不发 notify。
+新增控制面请求类型 `AGENT_STATUS_NOTIFY` 与 PUB topic `agent_status`，镜像
+circuit-breaker 事件的 fire-and-forget 模式（传输断连 WARN 丢弃）。PUB 不排队：
+worker 未就绪时可能漏收，pin 残留由 epoch/stale/LRU 兜底；共享表模式下
+`drop_all_roles` 单次本地清即全机生效，PUB 广播对回退表型（进程内表多 worker）
+仍必要。
 
 ### 4.7 cache_control 声明生命周期（affinity TTL）
 
-会话亲和的绑定只受 LRU 容量、finalize、实例丢失约束，客户端"保留这段前缀 N 秒"的声明此前无消费者。新增 `CacheDeclarationTable`（锁保护 OrderedDict 有界 LRU，`time.monotonic` 基准，TTL 双重钳制）+ `AsyncSchedulerClient` 后台 keeper 任务。
+会话亲和的绑定只受 LRU 容量、finalize、实例丢失约束，客户端"保留这段前缀 N 秒"
+的声明此前无消费者。新增 `CacheDeclarationTable`（锁保护 OrderedDict 有界 LRU，
+`time.monotonic` 基准，TTL 双重钳制）+ `AsyncSchedulerClient` 后台 keeper 任务。
 
-**命名与边界**：本阶段交付物是 **affinity TTL**——保留声明的账本与亲和生命周期（入账、保活、到期释放），**不是 KV 驻留保证**：keeper 只刷新路由表 LRU 与释放 pin，不改变引擎 block 的保留/驱逐策略；pin 存在时 KV 仍可能已被引擎驱逐，pin删除后 KV 也可能仍驻留。真实的块级 retain/offload/prefetch 需要引擎能力协商与完成反馈，属于 §4.6 预留钩子之后的后续能力（与 vLLM 上游 KvHintsEnvelope 的"只传递、不执行"定位一致）。验收口径见验证文档 §1。
+**命名与边界**：本阶段交付物是 **affinity TTL**——保留声明的账本与亲和生命周期
+（入账、保活、到期释放），**不是 KV 驻留保证**：keeper 只刷新路由表 LRU 与释放
+pin，不改变引擎 block 的保留/驱逐策略；pin 存在时 KV 仍可能已被引擎驱逐，pin
+删除后 KV 也可能仍驻留。真实的块级 retain/offload/prefetch 需要引擎能力协商与
+完成反馈，属于 §4.6 预留钩子之后的后续能力（与 vLLM 上游 KvHintsEnvelope 的
+"只传递、不执行"定位一致）。验收口径见验证文档 §1。
 
-- **入账**：仅显式携带 `ttl`/`ttl_s` 的声明入账（解析层新增服务端派生字段 `ttl_explicit` 区分"客户端要求了保留"与"解析层默认值 300"；不序列化进引擎payload）。三个主流 harness 均不发 `ttl_s`，该限定保证现网零行为影响。
-- **到期释放**：sweep 取出到期声明后条件释放——pin 槽的 `renewed_at`（仅 record 更新、get 触碰不动）晚于本 worker 声明的 wall 入账时间，说明其他 worker 在声明之后重新分配/续期了该 pin（其声明更晚、可能更长），此时跳过释放并把管理权交给续期 worker 的 keeper，避免本地短 TTL 账本误删共享表上仍有效的绑定；释放动作按 `_SWEEP_RELEASE_BATCH`（64/轮）限量，集中到期分多轮消化，不长时间阻塞事件循环；惰性过期不丢事件——请求路径与 keeper 并发时，过期声明移入pending-release 队列（有界）。
-- **保活防护**：对活跃声明逐个 `get(session_id, role)` 刷新亲和 LRU recency，不改淘汰算法本身，代价远离请求路径。
-- **协同**：finalize/既有释放路径删声明并取消 pending-release（keeper 不二次释放）；容量驱逐只丢账本不入队（溢出降级为今日行为，不做客户端未要求的破坏性动作）；keeper 单轮故障被吞掉并告警，绝不影响请求路径。
+- **入账**：仅显式携带 `ttl`/`ttl_s` 的声明入账（解析层新增服务端派生字段
+  `ttl_explicit` 区分"客户端要求了保留"与"解析层默认值 300"；不序列化进引擎
+  payload）。三个主流 harness 均不发 `ttl_s`，该限定保证现网零行为影响；
+- **到期释放**：sweep 取出到期声明后条件释放——pin 槽的 `renewed_at`（仅 record
+  更新、get 触碰不动）晚于本 worker 声明的 wall 入账时间，说明其他 worker 在声明
+  之后重新分配/续期了该 pin（其声明更晚、可能更长），此时跳过释放并把管理权交给
+  续期 worker 的 keeper，避免本地短 TTL 账本误删共享表上仍有效的绑定；释放动作
+  按 `_SWEEP_RELEASE_BATCH`（64/轮）限量，集中到期分多轮消化，不长时间阻塞事件
+  循环；惰性过期不丢事件——请求路径与 keeper 并发时，过期声明移入
+  pending-release 队列（有界）；
+- **保活防护**：对活跃声明逐个 `get(session_id, role)` 刷新亲和 LRU recency，
+  不改淘汰算法本身，代价离请求路径；
+- **协同**：finalize/既有释放路径删声明并取消 pending release（keeper 不二次
+  释放）；容量驱逐只丢账本不入队（溢出降级为今日行为，不做客户端未要求的
+  破坏性动作）；keeper 单轮故障被吞掉并告警，绝不影响请求路径。
 
 ### 4.8 共享亲和表实现加固（评审修复）
 
-`session_affinity_shared.py` 的共享内存布局升级（含后续回合，当前 `MSAFF8`），修复多个评审发现的实现缺陷：
+`session_affinity_shared.py` 的共享内存布局升级（含后续回合，当前 `MSAFF7`），
+修复多个评审发现的实现缺陷：
 
-- **tombstone 删除**：线性探测表原先删除即清零槽位，截断探测链——与被删 key 起始槽相同的后续 key 全部不可达（评审 194527742 两会话碰撞复现）。删除改为 tombstone 标记（保留探测链，插入优先复用 tombstone 缩短链长）。
-- **session 摘要标签**：槽位 session 区原存截断到 64 字节的原始 id，而 key 摘要按完整 id 计算——超长/多字节 id record 后 get/finalize 永远 miss（评审 194527795 复现）。改为存 `sha256(session_id)[:32]` hex 标签，任意 id 全程一致。
-- **O(1) per-instance 计数**：balanced 放置的钉扎计数原先在请求路径全表 flock 扫描（65536 槽数十毫秒级）。文件头新增 per-(role, instance) 增量计数区（record/drop 同锁维护、attach 时全量对账修复漂移），`count_pins_by_instance` 变为 O(1) 读取；未知 role、或存在 id≥`_COUNTER_INSTANCES` 的 pin（每 role 溢出标记非零）时回退全表扫描，避免越界实例漏统计（PR #1196 评审）。
-- **per-role revision（MSAFF8）**：文件头由单个 revision 扩展为 `MAGIC(8) | revisions[4 roles] u64 | counters...`，slot 布局保持 144 字节。revision 仅在该 role 的 pin 计数因新增、删除、换实例或跨实例驱逐实际变化时递增；同实例 hit/重录不递增，P/D 变更互不打断 candidate 提交。旧 `MSAFF7` magic 在 attach 时按既有布局升级路径自动重建。
+- **tombstone 删除**：线性探测表原先删除即清零槽位，截断探测链——与被删 key
+  起始槽相同的后续 key 全部不可达（评审 194527742 两会话碰撞复现）。删除改为
+  tombstone 标记（保留探测链，插入优先复用 tombstone 缩短链长）；
+- **session 摘要标签**：槽位 session 区原存截断到 64 字节的原始 id，而 key 摘要
+  按完整 id 计算——超长/多字节 id record 后 get/finalize 永远 miss（评审
+  194527795 复现）。改为存 `sha256(session_id)[:32]` hex 标签，任意 id 全程一致；
+- **O(1) per-instance 计数**：balanced 放置的钉扎计数原先在请求路径全表 flock
+  扫描（65536 槽数十毫秒级）。文件头新增 per-(role, instance) 增量计数区
+  （record/drop 同锁维护、attach 时全量对账修复漂移），`count_pins_by_instance`
+  变为 O(1) 读取；未知 role、或存在 id≥`_COUNTER_INSTANCES` 的 pin（每 role 溢出
+  标记非零）时回退全表扫描，避免越界实例漏统计（PR #1196 评审）。
 
-### 4.9 agent_status 通道加固（评审修复）
+### 4.9 会话状态机加固（评审修复）
 
-- **跨 worker 终态**：PUB `agent_status` 扇出此前只驱动 pin 释放；worker 的状态机各自独立，A worker finalize 后 B worker 仍可接受 running，违反终态不可逆契约（评审 194528015）。现在扇出事件同时驱动各 worker 本地状态机（`agent_status_state_listener`，监听器故障只 WARN、不影响 pin 释放）；GET 仍只应答本进程记录（有界存储的设计限制不变）。
-- **鉴权边界**：`agent_status_config.require_infer_auth`（默认 false，保持 harness 无鉴权头契约）为 true 时，`/agent-status` 从 api-key 与限流的 skip 集移除、继承推理面双门（评审 194528088）——finalize 可变更已知会话的亲和，推理端口超出可信网络时必须开启。
+- **跨 worker 终态**：PUB `agent_status` 扇出此前只驱动 pin 释放；worker 的
+  状态机各自独立，A worker finalize 后 B worker 仍可接受 running，违反终态
+  不可逆契约（评审 194528015）。现在扇出事件同时驱动各 worker 本地状态机
+  （`agent_status_state_listener`，监听器故障只 WARN、不影响 pin 释放）。
 
 ### 4.10 strict 信任门加固（评审修复）
 
-- **热更新即时生效**：middleware 不再复制 enabled/tokens 快照，改为 live 读`RateLimitConfigHolder`，`_apply_config_changes` 同步刷新 holder 字段——禁用或轮转 token 后旧凭据立即失效（评审 194528148）。
-- **凭据脱敏**：`X-Strict-Priority-Token` 加入 `filter_sensitive_headers`名单，DEBUG 头转储不再泄漏明文凭据（评审 194528212）。
-- **数值容错**：hint 解析的全部数值入口统一 `_finite_int`（拒绝 `1e999` 类非有限数、捕获 OverflowError），嵌套 `prediction.next_action.tools[]` 的Pydantic 构造纳入异常边界——畸形可选 hint 保持 WARN + 丢弃，不使推理请求500（评审 194526933 / 194527501）。
+- **热更新即时生效**：middleware 不再复制 enabled/tokens 快照，改为 live 读
+  `RateLimitConfigHolder`，`_apply_config_changes` 同步刷新 holder 字段——
+  禁用或轮转 token 后旧凭据立即失效（评审 194528148）；
+- **凭据脱敏**：`X-Strict-Priority-Token` 加入 `filter_sensitive_headers`
+  名单，DEBUG 头转储不再泄漏明文凭据（评审 194528212）；
+- **数值容错**：hint 解析的全部数值入口统一 `_finite_int`（拒绝 `1e999` 类
+  非有限数、捕获 OverflowError），嵌套 `prediction.next_action.tools[]` 的
+  Pydantic 构造纳入异常边界——畸形可选 hint 保持 WARN + 丢弃，不使推理请求
+  500（评审 194526933 / 194527501）。
 
 ### 4.11 统一调度策略插件与软 pin 再平衡
 
@@ -352,19 +477,18 @@ parent_session_id, source)`，`parse_agent_hint()` 在显式 body / `X-Agent-Hin
 
 ### 5.1 user_config 新增段（均有默认值，缺省=关闭=零行为变化）
 
-| 配置项 | 字段 | 默认 | 说明 |
+| 段 | 字段 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| rate_limit_config.priority_reserve_ratio | float | 0.0 | 限流预留比例 [0, 0.9] |
-| scheduler_config.priority_load_threshold | int | 0 | 软负载评分门槛，0=关闭 |
-| scheduler_config.priority_admission_level | int | 3 | 优先级 ≥ 该值豁免门槛/穿透预留 |
-| strict_priority_config.enabled | bool | false | 信任门开关（开时 tokens 必须非空） |
-| strict_priority_config.tokens | list[str] | [] | bootstrap 信任 token |
-| agent_status_config.enabled | bool | false | `/agent-status` 端点 + 状态机（启动时生效） |
-| agent_status_config.session_ttl_s | int | 3600 | 会话记录 TTL（>0） |
-| agent_status_config.max_sessions | int | 65536 | 有界存储上限（>0） |
-| agent_status_config.require_infer_auth | bool | false | true 时 `/agent-status` 继承推理面 API-key 与限流门 |
-| scheduler_config.policy_plugin | list[object] | `[]` | 统一调度策略插件；API v3 `decide()` 可局部覆盖 placement/migration/ranked，兼容 v2 `rank()`；无插件时内置亲和与再平衡完整可用 |
-| scheduler_config.session_affinity_rebalance | object | 见 §4.11 | 软 pin 再平衡配置，包含 `enabled/roles/budget/budget_window_s/cooldown_s/load_weight/min_cost/skew_ratio/state_dir` 9 项，启动时校验 |
+| `rate_limit_config.priority_reserve_ratio` | float | 0.0 | 限流预留比例 [0, 0.9] |
+| `scheduler_config.priority_load_threshold` | int | 0 | 软负载评分门槛，0=关闭 |
+| `scheduler_config.priority_admission_level` | int | 3 | 优先级 ≥ 该值豁免门槛/穿透预留 |
+| `strict_priority_config.enabled` | bool | false | 信任门开关（开时 tokens 必须非空） |
+| `strict_priority_config.tokens` | list[str] | [] | bootstrap 信任 token |
+| `agent_status_config.enabled` | bool | false | 启用带内 `session.state` 状态机（启动时生效；不注册公开状态端点） |
+| `agent_status_config.central_lifecycle` | bool | false | true 时 Obs 单所有者维护状态机与 KVC 账本，worker 转发事件 |
+| `agent_status_config.session_ttl_s` | int | 3600 | 会话记录 TTL（>0） |
+| `agent_status_config.max_sessions` | int | 65536 | 有界存储上限（>0） |
+| `kvc_lifecycle_config.enabled` | bool | false | KVC 生命周期账本（显式带内 offload/prefetch/evict）；无空闲定时驱逐 |
 
 ### 5.2 环境变量（跟随 session affinity 的 env 家族模式）
 
@@ -383,14 +507,18 @@ parent_session_id, source)`，`parse_agent_hint()` 在显式 body / `X-Agent-Hin
 
 ## 6. 失败模型与信任边界
 
-- **解析层**：畸形 hint WARN + 丢弃，永不使请求失败（三条通道一致）。
-- **调度层**：亲和/门槛/放置全部遵循"可用性优先"——eligible 为空回退常规路径。
-- **信任边界**：`strict_priority` 配置式 token；`/agent-status` 无鉴权可写内容 = 会话状态记录（有界）+ finalize 触发的 pin 清理（影响=缓存亲和扰动，与带内自报 hint 同级），恶意滥用不可能使请求失败；安全加固随后续鉴权能力对齐。
-- **事件通道**：ZMQ PUB 不排队可能漏收，pin/状态残留由 TTL/LRU/stale 兜底。
+- **解析层**：畸形 hint WARN + 丢弃，永不使请求失败（规范化 body 与旧扁平字段一致）；
+- **调度层**：亲和/门槛/放置全部遵循"可用性优先"——eligible 为空回退常规路径；
+- **信任边界**：`strict_priority` 配置式 token；带内 `session.state` 可自报会话状态，
+  写入内容 = 会话状态记录（有界）+ finalize 触发的 pin 清理（影响=缓存亲和扰动）；
+  无鉴权时按自报 hint 同级处理，恶意滥用不可能使请求失败，安全加固随后续鉴权能力对齐；
+- **事件通道**：ZMQ PUB 不排队可能漏收，pin/状态残留由 TTL/LRU/stale 兜底；
 - **资源边界**：状态机与声明表均 LRU 有界，pending-release 队列有界。
 
 ## 7. 测试与验证
 
-单元与集成测试覆盖：协议解析（spec/legacy/畸形输入）、亲和角色隔离/epoch/parent/LRU 边界、统一策略 API v2/v3 加载/局部覆盖/校验/回退/冷却、Motor 状态推导与清理、per-role revision、`placement/migration/ranked` 契约、`policy/affinity.py` balanced 放置与 burst 确定性、`policy/rebalance.py` 评分与 `MigrationScore`、`RebalanceGuard` budget/cooldown/sidecar、9 项配置与非法值校验、load gate 与 demand 时机、`request_workload` 注入 tokenizer、限流预留语义与热更新、门槛过滤与兜底、信任门剥离、状态机迁移契约、finalize 跨进程释放、声明入账/到期释放/保活协同。测试清单与执行记录见 [Agent Hint 验证记录](agent_hint_verification.md)。
-第一批原生身份另覆盖 Claude/Codex/DSH/OpenCode 根与子会话、`/v1/responses` body/header/metadata 优先级、
-原生根不混用通用 parent、长度/控制字符淘汰、`session_source` 日志与引擎 body 不污染。
+单元与集成测试覆盖：body 规范化协议解析（规范块优先/旧扁平回退/畸形输入）、`session.state`
+到管理请求的映射与去重、亲和角色隔离/epoch/parent/LRU 边界、balanced 放置三元组与
+burst 确定性、限流预留语义与热更新、门槛过滤与兜底、信任门剥离、状态机迁移契约、
+finalize 跨进程释放、声明入账/到期释放/保活协同。测试清单与执行记录见
+[Agent Hint 验证记录](agent_hint_verification.md)。

@@ -120,6 +120,62 @@ async def test_response_preserves_precommit_upstream_status_body_and_headers():
 
 
 @pytest.mark.asyncio
+async def test_on_committed_runs_only_after_response_start_and_only_once():
+    messages = []
+    committed_seen = []
+    controller = StreamCommitController.requiring({"engine"})
+    controller.begin_attempt(1)
+
+    async def source():
+        controller.mark_ready("engine", 1)
+        yield b"first"
+
+    async def send(message):
+        messages.append(message)
+
+    async def on_committed():
+        committed_seen.append(len(messages))
+
+    response = CommitAwareStreamingResponse(source(), controller, on_committed=on_committed)
+    await response(_scope(), _never_disconnect, send)
+
+    assert committed_seen == [1]
+    assert messages[0]["type"] == "http.response.start"
+    assert messages[1]["body"] == b"first"
+    await response._notify_committed()
+    assert committed_seen == [1]
+
+
+@pytest.mark.asyncio
+async def test_on_committed_skips_precommit_failure():
+    called = []
+    error_body = b'{"error":{"message":"bad request"}}'
+    controller = StreamCommitController.requiring({"engine"})
+    controller.begin_attempt(1)
+
+    async def source():
+        raise UpstreamHTTPError(
+            status_code=400,
+            body=error_body,
+            headers={"content-type": "application/json"},
+            phase="stream",
+        )
+        yield b""  # pylint: disable=unreachable
+
+    async def send(message):
+        pass
+
+    async def on_committed():
+        called.append(True)
+
+    response = CommitAwareStreamingResponse(source(), controller, on_committed=on_committed)
+    await response(_scope(), _never_disconnect, send)
+
+    assert called == []
+    assert controller.committed is False
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("detail", ["decode failed", "decode \ud800"])
 async def test_response_preserves_upstream_json_as_sse_after_commit(detail):
     messages = []

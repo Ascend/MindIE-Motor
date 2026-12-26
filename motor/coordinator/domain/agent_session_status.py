@@ -7,13 +7,13 @@
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
-"""Out-of-band agent session state machine (Agent Hint spec §2.2, Phase 4).
+"""Agent session state machine (Agent Hint lifecycle).
 
-Status events arrive via ``POST /agent-status`` on the inference plane (the
-DSH emit seam derives ``<baseURL origin>/agent-status``, spec §4/§5). The
-machine keeps a bounded per-session record of the agent framework's lifecycle
-state so ``finalize`` can release session-affinity pins (WP-A T-A4) and later
-phases can hook engine KV actions (T-A2/A5, gated on engine capability B1).
+Normalized requests carry ``agent_hint.session.state`` in the request body, which
+is dispatched in-band to this state machine. The machine keeps a
+bounded per-session record of the agent framework's lifecycle state so
+``finalize`` can release session-affinity pins (WP-A T-A4) and engine KV
+actions can be driven from the same transitions.
 
 Semantics (design 20261012-01 §2.3):
 
@@ -57,7 +57,14 @@ _RESUME_STATE = "resume"
 _RUNNING_STATE = "running"
 _FINAL_STATE = "finalize"
 _CANONICAL_STATES = frozenset({_PAUSE_STATE, _RESUME_STATE, _RUNNING_STATE, _FINAL_STATE})
-_LEGACY_STATE_ALIASES = {"tool": _PAUSE_STATE, "suspend": _PAUSE_STATE}
+_LEGACY_STATE_ALIASES = {
+    "tool": _PAUSE_STATE,
+    "suspend": _PAUSE_STATE,
+    "start": _RUNNING_STATE,
+    "append": _RUNNING_STATE,
+    "stop": _FINAL_STATE,
+    "compact": _RUNNING_STATE,
+}
 
 
 def _normalize_epoch(value: int | None) -> int:
@@ -75,7 +82,7 @@ def normalize_agent_state(state: str) -> str:
 
 @dataclass
 class AgentSessionTransition:
-    """Outcome of applying one out-of-band status event."""
+    """Outcome of applying one lifecycle status event."""
 
     applied: bool
     reason: str
@@ -113,7 +120,7 @@ class AgentSessionRecord:
     transition_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
-        """Return the JSON-friendly view served by ``GET /agent-status``."""
+        """Return the JSON-friendly view of one session lifecycle record."""
         return {
             "state": self.state,
             "reason": self.reason,
@@ -179,7 +186,7 @@ class AgentSessionStateMachine:
         state_since_ms: int | None = None,
         epoch: int | None = None,
     ) -> AgentSessionTransition:
-        """Apply one out-of-band event; never raises.
+        """Apply one lifecycle status event; never raises.
 
         Returns the transition with ``applied``/``reason``: ``applied`` on a
         new/updated record or an idempotent duplicate ``finalize``;
@@ -267,7 +274,7 @@ class AgentSessionStateMachine:
                 record.state_since_ms = state_since_ms
                 record.epoch = max(record.epoch, event_epoch)
                 if state == _FINAL_STATE:
-                    record.finalized_epoch = event_epoch
+                    record.finalized_epoch = record.epoch
                 record.updated_at_ms = now_ms
                 record.transition_count += 1
             self._records.move_to_end(session_id)

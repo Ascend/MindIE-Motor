@@ -30,7 +30,7 @@ logger = get_logger(__name__)
 DEFAULT_KVC_METRICS_SHM_NAME = "motor_kvc_metrics"
 
 _MAGIC = 0x4B56434D  # "KVCM"
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _HEADER_FMT = "<I H H q I 12x"
 _HEADER_SIZE = struct.calcsize(_HEADER_FMT)
 COUNTER_KEYS = (
@@ -40,7 +40,6 @@ COUNTER_KEYS = (
     "edit_success",
     "edit_fail",
     "send_fail",
-    "gate_skip",
     "queue_full",
     "epoch_revive",
 )
@@ -49,13 +48,12 @@ _ENTRY_SIZE = struct.calcsize(_ENTRY_FMT)
 TOTAL_SIZE = _HEADER_SIZE + _ENTRY_SIZE
 
 _METRIC_NAMES = {
-    "evict_total": ("motor:kvc_evict_total", "KVC evict actions dispatched"),
-    "offload_total": ("motor:kvc_offload_total", "KVC offload actions dispatched"),
-    "prefetch_total": ("motor:kvc_prefetch_total", "KVC prefetch actions dispatched"),
+    "evict_total": ("motor:kvc_evict_total", "KVC evict intents dispatched or accepted in-band"),
+    "offload_total": ("motor:kvc_offload_total", "KVC offload intents accepted in-band"),
+    "prefetch_total": ("motor:kvc_prefetch_total", "KVC prefetch intents dispatched or accepted in-band"),
     "edit_success": ("motor:kvc_edit_success_total", "KVC engine edits that returned op_status=true"),
     "edit_fail": ("motor:kvc_edit_fail_total", "KVC engine edits that returned op_status=false"),
     "send_fail": ("motor:kvc_send_fail_total", "KVC management requests that failed to send"),
-    "gate_skip": ("motor:kvc_gate_skip_total", "KVC actions skipped by the capacity gate"),
     "queue_full": ("motor:kvc_queue_full_total", "KVC actions dropped because the queue was full"),
     "epoch_revive": ("motor:kvc_epoch_revive_total", "Sessions revived by a newer epoch"),
 }

@@ -486,19 +486,15 @@ def test_strict_priority_absent_keeps_baseline():
 
 
 def _scope_with_strict_token(token: str) -> dict:
-    import base64
-    import json
-
-    hint = base64.urlsafe_b64encode(json.dumps({"strict_priority": {"level": 3}}).encode()).decode().rstrip("=")
     return {
         "type": "http",
         "path": "/v1/completions",
         "method": "POST",
-        "headers": [
-            (b"x-agent-hint", hint.encode()),
-            (b"x-strict-priority-token", token.encode()),
-        ],
+        "headers": [(b"x-strict-priority-token", token.encode())],
     }
+
+
+BODY_STRICT_HINT = {"strict_priority": {"level": 3}}
 
 
 def test_strict_trust_config_hot_reload_takes_effect_immediately():
@@ -514,20 +510,20 @@ def test_strict_trust_config_hot_reload_takes_effect_immediately():
     )
     middleware = FastapiMiddleware(app=None, config_holder=holder)
 
-    info = middleware._extract_request_data(_scope_with_strict_token("old-token"))
+    info = middleware._extract_request_data(_scope_with_strict_token("old-token"), BODY_STRICT_HINT)
     assert info["strict_priority"] is not None, "precondition: old token trusted while enabled"
 
     # Hot-reload: gate disabled — the old snapshot must stop trusting.
     holder.strict_priority_enabled = False
-    info = middleware._extract_request_data(_scope_with_strict_token("old-token"))
+    info = middleware._extract_request_data(_scope_with_strict_token("old-token"), BODY_STRICT_HINT)
     assert info["strict_priority"] is None
 
     # Hot-reload: tokens rotated — the old token must no longer pass.
     holder.strict_priority_enabled = True
     holder.strict_priority_tokens = ["new-token"]
-    info = middleware._extract_request_data(_scope_with_strict_token("old-token"))
+    info = middleware._extract_request_data(_scope_with_strict_token("old-token"), BODY_STRICT_HINT)
     assert info["strict_priority"] is None
-    info = middleware._extract_request_data(_scope_with_strict_token("new-token"))
+    info = middleware._extract_request_data(_scope_with_strict_token("new-token"), BODY_STRICT_HINT)
     assert info["strict_priority"] is not None
 
 
@@ -541,10 +537,96 @@ def test_filter_sensitive_headers_covers_strict_token():
         "X-Strict-Priority-Token": "secret-token-value",
         "x-strict-priority-token": "secret-token-value",
         "Authorization": "Bearer x",
-        "X-Agent-Hint": "aGVsbG8",
     }
     filtered = filter_sensitive_headers(headers)
     values = [str(v) for v in filtered.values()]
     assert "secret-token-value" not in " ".join(values)
     assert "Bearer x" not in " ".join(values)
-    assert filtered.get("X-Agent-Hint") == "aGVsbG8"
+
+
+def test_middleware_reads_priority_from_body_and_replays_it_downstream():
+    """Body priority drives the limiter and the consumed body is replayed intact."""
+    from fastapi import FastAPI, Request
+    from fastapi.testclient import TestClient
+
+    from motor.coordinator.middleware.fastapi_middleware import SimpleRateLimitMiddleware as FastapiMiddleware
+
+    app = FastAPI()
+
+    @app.post("/v1/completions")
+    async def completions(request: Request):
+        body = await request.body()
+        return {"body": body.decode("utf-8")}
+
+    limiter = SimpleRateLimiter(max_requests=10, window_size=60, priority_reserve_ratio=0.5)
+    captured = {}
+    original_is_allowed = limiter.is_allowed
+
+    def capture(request_data=None):
+        captured.update(request_data or {})
+        return original_is_allowed(request_data)
+
+    limiter.is_allowed = capture
+    middleware = FastapiMiddleware(app=app, rate_limiter=limiter, skip_paths=[])
+    payload = '{"messages":[],"agent_hint":{"priority_control":{"priority":1}}}'
+
+    response = TestClient(middleware).post(
+        "/v1/completions",
+        content=payload,
+        headers={"Content-Type": "application/json", "X-Agent-Hint": "ignored"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["body"] == payload
+    assert captured["priority"] == 1
+    assert captured["strict_priority"] is None
+
+
+def test_middleware_reads_strict_claim_from_body_under_token_trust():
+    """The strict claim is body-side; only its credential is a header."""
+    from fastapi import FastAPI, Request
+    from fastapi.testclient import TestClient
+
+    from motor.coordinator.middleware.fastapi_middleware import SimpleRateLimitMiddleware as FastapiMiddleware
+
+    app = FastAPI()
+
+    @app.post("/v1/completions")
+    async def completions(request: Request):
+        return {"ok": (await request.json()).get("agent_hint", {}).get("strict_priority", {}).get("level")}
+
+    holder = RateLimitConfigHolder(
+        strict_priority_enabled=True,
+        strict_priority_tokens=["tok"],
+    )
+    limiter = SimpleRateLimiter(max_requests=10, window_size=60)
+    captured = {}
+    original_is_allowed = limiter.is_allowed
+
+    def capture(request_data=None):
+        captured.update(request_data or {})
+        return original_is_allowed(request_data)
+
+    limiter.is_allowed = capture
+    middleware = FastapiMiddleware(app=app, rate_limiter=limiter, config_holder=holder, skip_paths=[])
+    payload = '{"agent_hint":{"strict_priority":{"level":3}}}'
+    client = TestClient(middleware)
+
+    response = client.post(
+        "/v1/completions",
+        content=payload,
+        headers={"Content-Type": "application/json", "X-Strict-Priority-Token": "tok"},
+    )
+    assert response.status_code == 200
+    assert response.json()["ok"] == 3
+    assert captured["strict_priority"] == 3
+
+    captured.clear()
+    response = client.post(
+        "/v1/completions",
+        content=payload,
+        headers={"Content-Type": "application/json", "X-Strict-Priority-Token": "wrong"},
+    )
+    assert response.status_code == 200
+    assert response.json()["ok"] == 3
+    assert captured["strict_priority"] is None

@@ -551,6 +551,35 @@ def test_from_json_migrates_deprecated_recompute_config(_temp_json_file, caplog)
     assert "recompute_max_retry is no longer supported" in caplog.text
 
 
+def test_from_json_warns_and_ignores_removed_agent_hint_config(_temp_json_file, caplog):
+    """Removed lifecycle and status knobs stay rejected by schema but warn explicitly."""
+    test_config = {
+        "agent_status_config": {"require_infer_auth": True},
+        "kvc_lifecycle_config": {
+            "pin_ttl_s": 60,
+            "idle_offload_s": 30,
+            "idle_evict_s": 45,
+            "offload_kv_usage_high_water": 0.8,
+        },
+    }
+    with open(_temp_json_file, "w", encoding="utf-8") as f:
+        json.dump(test_config, f)
+
+    with caplog.at_level("WARNING"):
+        config = CoordinatorConfig.from_json(_temp_json_file)
+
+    assert not hasattr(config.agent_status_config, "require_infer_auth")
+    assert not hasattr(config.kvc_lifecycle_config, "pin_ttl_s")
+    assert not hasattr(config.kvc_lifecycle_config, "idle_offload_s")
+    assert not hasattr(config.kvc_lifecycle_config, "idle_evict_s")
+    assert not hasattr(config.kvc_lifecycle_config, "offload_kv_usage_high_water")
+    assert "agent_status_config.require_infer_auth is deprecated and ignored" in caplog.text
+    assert "kvc_lifecycle_config.pin_ttl_s is deprecated and ignored" in caplog.text
+    assert "kvc_lifecycle_config.idle_offload_s is deprecated and ignored" in caplog.text
+    assert "kvc_lifecycle_config.idle_evict_s is deprecated and ignored" in caplog.text
+    assert "kvc_lifecycle_config.offload_kv_usage_high_water is deprecated and ignored" in caplog.text
+
+
 def test_new_reschedule_config_takes_precedence_over_deprecated_alias(_temp_json_file):
     test_config = {
         "exception_config": {
@@ -2056,14 +2085,12 @@ def test_from_json_decode_kv_cache_affinity_is_ignored_for_decode(_temp_json_fil
 
 
 def test_agent_status_config_defaults_off() -> None:
-    """Phase 4 channel is disabled by default: zero baseline behavior change."""
+    """In-band lifecycle tracking is disabled by default: zero baseline behavior change."""
     config = CoordinatorConfig()
     assert config.agent_status_config.enabled is False
     assert config.agent_status_config.session_ttl_s == 3600
     assert config.agent_status_config.max_sessions == 65536
     assert config.agent_status_config.central_lifecycle is False
-    assert "/agent-status" in config.api_key_config.skip_paths
-    assert "/agent-status" in config.rate_limit_config.skip_paths
 
 
 def test_agent_status_config_rejects_non_positive_limits() -> None:
@@ -2078,29 +2105,15 @@ def test_agent_status_config_rejects_non_positive_limits() -> None:
         config.validate_config()
 
 
-def test_agent_status_require_infer_auth_removes_skip_paths():
-    """Review 194528088: hardened posture — when require_infer_auth is set,
-    /agent-status must inherit the inference API-key and rate-limit gates.
-    """
-    config = CoordinatorConfig()
-    assert "/agent-status" in config.api_key_config.skip_paths
-    assert "/agent-status" in config.rate_limit_config.skip_paths
-
-    config.agent_status_config.require_infer_auth = True
-    config.validate_config()
-    assert "/agent-status" not in config.api_key_config.skip_paths
-    assert "/agent-status" not in config.rate_limit_config.skip_paths
-
-
 def test_kvc_lifecycle_config_defaults_off() -> None:
     """KVC-L0 is opt-in: default config must not change baseline behavior."""
     config = CoordinatorConfig()
     assert config.kvc_lifecycle_config.enabled is False
     assert config.kvc_lifecycle_config.manage_timeout_s == 5.0
     assert config.kvc_lifecycle_config.queue_size == 1024
-    assert config.kvc_lifecycle_config.idle_offload_s == 0
-    assert config.kvc_lifecycle_config.idle_evict_s == 0
-    assert config.kvc_lifecycle_config.offload_kv_usage_high_water == 0.0
+    assert not hasattr(config.kvc_lifecycle_config, "idle_offload_s")
+    assert not hasattr(config.kvc_lifecycle_config, "idle_evict_s")
+    assert not hasattr(config.kvc_lifecycle_config, "offload_kv_usage_high_water")
     assert config.kvc_lifecycle_config.prefetch_enabled is True
     assert config.kvc_lifecycle_config.metrics_shm_name == "motor_kvc_metrics"
 
@@ -2112,19 +2125,8 @@ def test_kvc_lifecycle_config_rejects_invalid_values() -> None:
         config.validate_config()
 
     config = CoordinatorConfig()
-    config.kvc_lifecycle_config.idle_offload_s = -1
-    with pytest.raises(ValueError, match="kvc_lifecycle_config.idle_offload_s cannot be negative"):
-        config.validate_config()
-
-    config = CoordinatorConfig()
-    config.kvc_lifecycle_config.idle_offload_s = 60
-    config.kvc_lifecycle_config.idle_evict_s = 30
-    with pytest.raises(ValueError, match="kvc_lifecycle_config.idle_evict_s must be >= idle_offload_s"):
-        config.validate_config()
-
-    config = CoordinatorConfig()
-    config.kvc_lifecycle_config.offload_kv_usage_high_water = 1.5
-    with pytest.raises(ValueError, match="offload_kv_usage_high_water must be in"):
+    config.kvc_lifecycle_config.queue_size = 0
+    with pytest.raises(ValueError, match="kvc_lifecycle_config.queue_size must be positive"):
         config.validate_config()
 
 

@@ -1884,6 +1884,21 @@ class TestCoordinatorServerAdvanced:
             f"and reach the mocked handle_request (200), got {response.status_code}: {response.text}"
         )
 
+    def test_validate_openai_request_empty_messages_body_session_state_allowed(self):
+        """The normalized body fallback must also qualify an empty lifecycle request."""
+        data = {
+            "model": "gpt-3.5-turbo",
+            "messages": [],
+            "agent_hint": {"session": {"state": "resume"}},
+        }
+        inference_client = TestClient(self.coordinator_server.inference_app)
+        response = inference_client.post(
+            "/v1/chat/completions",
+            json=data,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.valid_api_key}"},
+        )
+        assert response.status_code == 200, response.text
+
     def test_validate_openai_request_empty_messages_session_control_start_rejected(self):
         """'start' carries no context semantics, so empty messages must still be rejected."""
         data = {
@@ -2609,6 +2624,17 @@ class TestValidateAnthropicRequest:
             )
         assert exc_info.value.status_code == 400
 
+    def test_empty_messages_allowed_for_manage_request(self):
+        """Empty Anthropic messages are valid for an actionable lifecycle request."""
+        _validate_anthropic_request(
+            {
+                "model": "claude-3",
+                "messages": [],
+                "max_tokens": 100,
+                "agent_hint": {"session": {"state": "stop"}},
+            },
+        )
+
     def test_messages_not_a_list(self):
         """Messages as non-list should raise HTTP 400."""
         with pytest.raises(HTTPException) as exc_info:
@@ -2648,6 +2674,20 @@ class TestValidateAnthropicRequest:
         with pytest.raises(HTTPException) as exc_info:
             _validate_anthropic_request(
                 {"model": "claude-3", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": "abc"},
+            )
+        assert exc_info.value.status_code == 400
+
+    def test_count_tokens_empty_messages_rejected(self):
+        """Count tokens never accepts an empty messages body, even with a lifecycle hint."""
+        with pytest.raises(HTTPException) as exc_info:
+            _validate_anthropic_request(
+                {
+                    "model": "claude-3",
+                    "messages": [],
+                    "agent_hint": {"session": {"state": "stop"}},
+                },
+                require_max_tokens=False,
+                allow_empty_for_manage=False,
             )
         assert exc_info.value.status_code == 400
 

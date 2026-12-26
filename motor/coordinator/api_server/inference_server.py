@@ -16,7 +16,6 @@ when inference_workers_config.worker_metaserver_base_port > 0.
 """
 
 import asyncio
-import json
 import os
 from contextlib import asynccontextmanager
 from typing import Any
@@ -39,10 +38,7 @@ from motor.coordinator.api_server.count_tokens import (
     COUNT_TOKENS_PATH,
     CountTokensProxy,
 )
-from motor.coordinator.domain.agent_hint import (
-    AgentStatusHint,
-    agent_hint_implies_manage_request,
-)
+from motor.coordinator.domain.agent_hint import agent_hint_implies_manage_request
 from motor.coordinator.domain.agent_session_status import (
     AgentSessionStateMachine,
 )
@@ -88,6 +84,20 @@ logger = get_logger(__name__)
 
 _OPENAI_INT_ADAPTER = TypeAdapter(int)
 _OPENAI_BOOL_ADAPTER = TypeAdapter(bool)
+_STATE_REQUIRED_INBAND_EDIT = {
+    "pause": "offload",
+    "stop": "evict",
+    "compact": "evict",
+    "resume": "prefetch",
+}
+_CENTRAL_AGENT_STATUS_FORWARD_QUEUE_SIZE = 1024
+_CENTRAL_AGENT_STATUS_FORWARD_DRAIN_TIMEOUT_S = 5.0
+
+
+def _dispatch_fallback_required(state: str, inband_edits: tuple[str, ...]) -> bool:
+    """Return whether the lifecycle action still needs the fallback queue."""
+    required_edit = _STATE_REQUIRED_INBAND_EDIT.get(state)
+    return required_edit is None or required_edit not in inband_edits
 
 
 def get_request_manager(request: Request) -> RequestManager:
@@ -121,7 +131,12 @@ def _validate_positive_int_field(body_json: dict[str, Any], field_name: str) -> 
         body_json.pop(field_name, None)
 
 
-def _validate_anthropic_request(body_json: dict[str, Any], *, require_max_tokens: bool = True) -> None:
+def _validate_anthropic_request(
+    body_json: dict[str, Any],
+    *,
+    require_max_tokens: bool = True,
+    allow_empty_for_manage: bool = True,
+) -> None:
     """Validate Anthropic-style request body. Raises HTTPException on invalid."""
     if not body_json.get("model"):
         raise HTTPException(
@@ -129,7 +144,8 @@ def _validate_anthropic_request(body_json: dict[str, Any], *, require_max_tokens
             detail="Missing required field: model",
         )
     messages = body_json.get("messages")
-    if not messages or not isinstance(messages, list) or len(messages) == 0:
+    manage_request = agent_hint_implies_manage_request(body_json.get("agent_hint"))
+    if not isinstance(messages, list) or (len(messages) == 0 and not (manage_request and allow_empty_for_manage)):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Missing required field: messages (must be a non-empty array)",
@@ -238,7 +254,12 @@ def _validate_responses_input_items(input_items: list[Any]) -> None:
             )
 
 
-def _validate_openai_request(body_json: dict[str, Any], request_type: RequestType) -> None:
+def _validate_openai_request(
+    body_json: dict[str, Any],
+    request_type: RequestType,
+    *,
+    allow_empty_messages_for_manage: bool = True,
+) -> None:
     """Validate OpenAI-style request body. Raises HTTPException on invalid."""
     if OpenAIField.MODEL not in body_json:
         raise HTTPException(
@@ -304,8 +325,12 @@ def _validate_openai_request(body_json: dict[str, Any], request_type: RequestTyp
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Invalid {OpenAIField.MESSAGES} field: must be an array",
             )
-        # Allow empty messages for manage requests (context_management or session_control)
-        if len(body_json[OpenAIField.MESSAGES]) == 0 and agent_hint_implies_manage_request(body_json.get("agent_hint")):
+        # Empty messages are filled only for APIs that accept a synthetic messages array.
+        if (
+            len(body_json[OpenAIField.MESSAGES]) == 0
+            and allow_empty_messages_for_manage
+            and agent_hint_implies_manage_request(body_json.get("agent_hint"))
+        ):
             pass
         else:
             _validate_message_array(body_json[OpenAIField.MESSAGES], OpenAIField.MESSAGES)
@@ -325,8 +350,9 @@ def _validate_responses_request(body_json: dict[str, Any]) -> None:
             detail="Missing required field: input",
         )
     input_value = body_json["input"]
+    manage_request = agent_hint_implies_manage_request(body_json.get("agent_hint"))
     if isinstance(input_value, str):
-        if not input_value:
+        if not input_value and not manage_request:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid input field: must not be empty",
@@ -337,6 +363,8 @@ def _validate_responses_request(body_json: dict[str, Any]) -> None:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid input field: must be a string or array",
         )
+    if not input_value and manage_request:
+        return
     _validate_responses_input_items(input_value)
 
 
@@ -368,19 +396,24 @@ class InferenceServer(BaseCoordinatorServer):
         self._rate_limit_config: RateLimitConfigHolder | None = None
         self._agent_status_listener_wired = False
         status_cfg = self.coordinator_config.agent_status_config
+        kvc_cfg = self.coordinator_config.kvc_lifecycle_config
         self._agent_status_machine = (
             AgentSessionStateMachine(
                 session_ttl_s=status_cfg.session_ttl_s,
                 max_sessions=status_cfg.max_sessions,
             )
-            if status_cfg.enabled
+            if (status_cfg.enabled or kvc_cfg.enabled)
             else None
         )
-        kvc_cfg = self.coordinator_config.kvc_lifecycle_config
-        # Central mode: Obs owns the state machine + KVC timers; this worker only
-        # forwards events. A per-worker timer cannot be cancelled by a running
-        # event that SO_REUSEPORT delivered to another worker (handoff §11).
-        self._central_agent_status = bool(status_cfg.enabled and status_cfg.central_lifecycle)
+        # Central mode: Obs owns the state machine + KVC ledger; this worker only
+        # forwards events. Per-worker state cannot be cancelled across workers
+        # when SO_REUSEPORT delivers the next state to another worker.
+        self._central_agent_status = bool((status_cfg.enabled or kvc_cfg.enabled) and status_cfg.central_lifecycle)
+        self._central_agent_status_forward_queue: asyncio.Queue | None = None
+        self._central_agent_status_forward_worker: asyncio.Task[None] | None = None
+        self._central_agent_status_forward_loop: asyncio.AbstractEventLoop | None = None
+        self._central_agent_status_forward_closing = False
+        self._central_agent_status_forward_queue_size = max(1, int(kvc_cfg.queue_size))
         api_cfg = self.coordinator_config.api_config
         central_host = str(api_cfg.coordinator_api_host)
         if central_host in ("0.0.0.0", "::", ""):
@@ -393,12 +426,10 @@ class InferenceServer(BaseCoordinatorServer):
             AgentHintLifecycleManager(
                 enabled=True,
                 max_sessions=status_cfg.max_sessions,
-                idle_offload_s=kvc_cfg.idle_offload_s,
-                idle_evict_s=kvc_cfg.idle_evict_s,
                 queue_size=kvc_cfg.queue_size,
                 prefetch_enabled=kvc_cfg.prefetch_enabled,
             )
-            if status_cfg.enabled and kvc_cfg.enabled and not self._central_agent_status
+            if kvc_cfg.enabled and not self._central_agent_status
             else None
         )
         self._kvc_metrics_writer = None
@@ -450,11 +481,13 @@ class InferenceServer(BaseCoordinatorServer):
     @asynccontextmanager
     async def _lifespan(self, app: FastAPI):
         logger.info("Inference server is starting...")
+        self._central_agent_status_forward_closing = False
         from motor.coordinator.api_client.controller_api_client import (
             ControllerApiClient,
         )
 
         app.state.request_manager = self._request_manager
+        app.state.agent_hint_lifecycle_hook = self._on_agent_hint_state
         # Precision check: inject logprobs + token-id sampling only when precision_check_enabled
         from motor.coordinator.fault_tolerance.precision import (
             build_precision_reporter,
@@ -572,6 +605,10 @@ class InferenceServer(BaseCoordinatorServer):
                     await manager.aclose()
                 except Exception as e:
                     logger.warning("KVC lifecycle shutdown failed: %s", e)
+            try:
+                await self._close_central_agent_status_forwarder()
+            except Exception as e:
+                logger.warning("central agent status forward shutdown failed: %s", e)
             writer = getattr(self, "_kvc_metrics_writer", None)
             if writer is not None:
                 try:
@@ -721,36 +758,6 @@ class InferenceServer(BaseCoordinatorServer):
 
         return _callback
 
-    def _register_agent_status_routes(self) -> None:
-        """Register the out-of-band agent_status routes (Phase 4, start-time).
-
-        Wire contract (DSH emit seam, agent-hints plugin ``statusAuto``):
-        ``POST <origin>/agent-status`` with ``{"session": {"session_id"},
-        "agent_status": {...}}``; DSH sends no auth header and treats any
-        non-2xx as retry-then-drop, so: no API-key check by default (and
-        ``/agent-status`` is in the api-key + rate-limit default skip sets;
-        ``agent_status_config.require_infer_auth`` inherits both gates for
-        hardened deployments), structural errors answer 400 (client-visible),
-        field-level malformations answer 200 with ``applied=false`` + WARN
-        (never fails the sender).
-
-        The scheduler client's PUB fan-out listener is wired to the local
-        state machine here: POST finalize + PUB finalize must land on every
-        worker, or a session could re-enter ``running`` on a worker that never
-        saw the POST (review 194528015).
-        """
-        logger.info("agent_status out-of-band channel enabled (Phase 4)")
-
-        @self._inference_app.post("/agent-status")
-        @self.timeout_handler()
-        async def agent_status_report(request: Request):
-            return await self._handle_agent_status_report(request)
-
-        @self._inference_app.get("/agent-status")
-        @self.timeout_handler()
-        async def agent_status_query(request: Request):
-            return await self._handle_agent_status_query(request)
-
     def _wire_agent_status_listener(self) -> None:
         """Attach the local state machine to the scheduler PUB fan-out (best-effort)."""
         if self._agent_status_machine is None or getattr(self, "_agent_status_listener_wired", False):
@@ -771,181 +778,15 @@ class InferenceServer(BaseCoordinatorServer):
         client.agent_status_state_listener = _apply_state_event
         self._agent_status_listener_wired = True
 
-    async def _forward_central_agent_status(self, request: Request, method: str) -> dict[str, Any]:
-        """Relay one status event to the single Obs-owned lifecycle owner.
-
-        The inference port is SO_REUSEPORT across workers, so handling the event
-        locally would reintroduce split state. A transport failure is a 503 so
-        the sender's retry/drop contract sees an explicit outage.
-        """
-        host, port = self._central_agent_status_endpoint
-        try:
-            client = await HTTPClientPool().get_client(
-                host,
-                port,
-                tls_config=self.coordinator_config.mgmt_tls_config,
-            )
-            if method == "POST":
-                raw = await request.body()
-                response = await client.post(
-                    "/internal/agent-status",
-                    content=raw,
-                    headers={"Content-Type": "application/json"},
-                    timeout=10.0,
-                )
-            else:
-                response = await client.get(
-                    "/internal/agent-status",
-                    params=dict(request.query_params),
-                    timeout=10.0,
-                )
-            if response.status_code >= 400:
-                raise HTTPException(status_code=response.status_code, detail=response.text[:512])
-            return response.json()
-        except HTTPException:
-            raise
-        except Exception as e:  # noqa: BLE001 — surface an explicit owner outage
-            logger.warning("central agent status forward failed: %s", e)
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="central agent status owner unavailable",
-            ) from e
-
-    async def _handle_agent_status_report(self, request: Request) -> dict[str, Any]:
-        """Apply one out-of-band status event; never 5xx (spec Phase 4 §2.2)."""
-        if self._agent_status_machine is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="agent status channel is not enabled",
-            )
-        # Lazy wiring: the scheduler client connects asynchronously at startup;
-        # once wired, PUB fan-out drives the local state machine too (review 194528015).
-        self._wire_agent_status_listener()
-        if getattr(self, "_central_agent_status", False):
-            return await self._forward_central_agent_status(request, "POST")
-        try:
-            raw = await request.body()
-            if not raw:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Request body cannot be empty",
-                )
-            body = json.loads(raw.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as e:
-            # A non-UTF-8 body raises UnicodeDecodeError before json.loads ever
-            # runs; it is a client-visible structural error (400), not a 500
-            # (PR #1196 review).
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid JSON format: {str(e)}",
-            ) from e
-        if not isinstance(body, dict):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Request body must be a JSON object",
-            )
-        session = body.get("session")
-        status_data = body.get("agent_status")
-        if not isinstance(session, dict) or not isinstance(status_data, dict):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Both 'session' and 'agent_status' must be JSON objects",
-            )
-        session_id = session.get("session_id")
-        if not isinstance(session_id, str) or not session_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="session.session_id is required",
-            )
-        raw_epoch = session.get("epoch")
-        if raw_epoch is None:
-            # Keep "not supplied" distinct from 0 so the state machine does not
-            # treat an epoch-less old-client event as stale (review 200151323).
-            epoch: int | None = None
-        else:
-            try:
-                epoch = max(0, int(raw_epoch))
-            except (TypeError, ValueError):
-                epoch = 0
-        try:
-            agent_status = AgentStatusHint.model_validate(status_data)
-        except ValidationError as e:
-            logger.warning(
-                "agent_status event rejected (field-level invalid, WARN not 4xx): session_id=%s error=%s",
-                session_id,
-                e,
-            )
-            return {
-                "status": "ok",
-                "applied": False,
-                "reason": "invalid_agent_status",
-            }
-        state = agent_status.state
-        transition = self._agent_status_machine.apply(
-            session_id,
-            state,
-            reason=agent_status.reason,
-            tools=[tool.model_dump(exclude_none=True) for tool in agent_status.tools],
-            state_since_ms=agent_status.state_since_ms,
-            epoch=epoch,
-        )
-        logger.info(
-            "agent_status event session_id=%s state=%s canonical=%s epoch=%s applied=%s reason=%s previous=%s",
-            session_id,
-            state,
-            transition.state,
-            epoch,
-            transition.applied,
-            transition.reason,
-            transition.previous_state,
-        )
-        if transition.applied and getattr(self, "_kvc_lifecycle", None) is not None:
-            await self._apply_kvc_lifecycle(
-                session_id,
-                transition.state,
-                epoch if epoch is not None else 0,
-                previous_state=transition.previous_state,
-            )
-        if transition.applied and transition.state == "finalize":
-            await self._release_session_pins(session_id, epoch)
-        return {
-            "status": "ok",
-            "applied": transition.applied,
-            "reason": transition.reason,
-            "state": transition.state,
-            "previous_state": transition.previous_state,
-        }
-
-    async def _handle_agent_status_query(self, request: Request) -> dict[str, Any]:
-        """Serve the current lifecycle record for one session (observability)."""
-        if self._agent_status_machine is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="agent status channel is not enabled",
-            )
-        if getattr(self, "_central_agent_status", False):
-            return await self._forward_central_agent_status(request, "GET")
-        session_id = request.query_params.get("session_id")
-        if not session_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="session_id query parameter is required",
-            )
-        record = self._agent_status_machine.get(session_id)
-        if record is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No agent status record for session_id={session_id}",
-            )
-        return record.to_dict()
-
     async def _apply_kvc_lifecycle(
         self,
         session_id: str,
         state: str,
-        epoch: int = 0,
+        epoch: int | None = None,
         *,
         previous_state: str | None = None,
+        dispatch_action: bool = True,
+        inband_edits: tuple[str, ...] | None = None,
     ) -> None:
         """Drive the KVC lifecycle controller for one applied status event.
 
@@ -966,12 +807,13 @@ class InferenceServer(BaseCoordinatorServer):
             )
             return
         manager.set_sender(client.send_session_manage_request)
-        manager.set_pressure_provider(client.capacity_pressure)
         await manager.on_status(
             session_id,
             state,
             epoch=epoch,
             previous_state=previous_state,
+            dispatch_action=dispatch_action,
+            inband_edits=inband_edits,
         )
 
     async def _release_session_pins(self, session_id: str, epoch: int | None = None) -> None:
@@ -986,17 +828,230 @@ class InferenceServer(BaseCoordinatorServer):
         client = self._scheduler_connection.get_client()
         if client is None:
             logger.warning(
-                "agent_status finalize: scheduler client unavailable, pins kept: session_id=%s",
+                "session finalize: scheduler client unavailable, pins kept: session_id=%s",
                 session_id,
             )
             return
         dropped = client.drop_session_pins(session_id)
         logger.info(
-            "agent_status finalize released session pins: session_id=%s dropped=%d",
+            "session finalize released session pins: session_id=%s dropped=%d",
             session_id,
             dropped,
         )
         await client.report_agent_status(session_id, "finalize", epoch)
+
+    async def _forward_central_agent_status(
+        self,
+        session_id: str,
+        state: str,
+        epoch: int | None,
+        dispatch_action: bool,
+        inband_edits: tuple[str, ...],
+    ) -> None:
+        """Forward one in-band lifecycle event to the Obs single owner."""
+        # Internal transport still speaks the legacy canonical state vocabulary;
+        # the in-band protocol vocabulary is normalized here.
+        canonical_state = {
+            "start": "running",
+            "append": "running",
+            "compact": "running",
+            "stop": "finalize",
+        }.get(state, state)
+        payload = {
+            "session": {"session_id": session_id, "epoch": epoch},
+            "agent_status": {"state": canonical_state},
+            "dispatch_action": dispatch_action,
+            "inband_edits": list(inband_edits),
+        }
+        host, port = self._central_agent_status_endpoint
+        try:
+            client = await HTTPClientPool().get_client(
+                host,
+                port,
+                tls_config=self.coordinator_config.mgmt_tls_config,
+            )
+            response = await client.post(
+                "/internal/agent-status",
+                json=payload,
+                timeout=2.0,
+            )
+            if response.status_code >= 400:
+                logger.warning(
+                    "central agent status in-band forward failed: session_id=%s state=%s status=%s",
+                    session_id,
+                    state,
+                    response.status_code,
+                )
+        except Exception as e:  # noqa: BLE001 — lifecycle must not fail inference
+            logger.warning(
+                "central agent status in-band forward error: session_id=%s state=%s error=%s",
+                session_id,
+                state,
+                e,
+                exc_info=True,
+            )
+
+    def _ensure_central_agent_status_forwarder(self) -> asyncio.Queue:
+        """Create the bounded queue and single worker lazily for the active loop."""
+        loop = asyncio.get_running_loop()
+        queue = getattr(self, "_central_agent_status_forward_queue", None)
+        worker = getattr(self, "_central_agent_status_forward_worker", None)
+        worker_loop = getattr(self, "_central_agent_status_forward_loop", None)
+        if queue is not None and worker is not None and not worker.done() and worker_loop is loop:
+            return queue
+        queue_size = max(
+            1,
+            int(getattr(self, "_central_agent_status_forward_queue_size", _CENTRAL_AGENT_STATUS_FORWARD_QUEUE_SIZE)),
+        )
+        queue = asyncio.Queue(maxsize=queue_size)
+        self._central_agent_status_forward_queue = queue
+        self._central_agent_status_forward_loop = loop
+        self._central_agent_status_forward_worker = loop.create_task(
+            self._drain_central_agent_status_forwards(queue),
+            name="central-agent-status-forward",
+        )
+        return queue
+
+    async def _drain_central_agent_status_forwards(self, queue: asyncio.Queue) -> None:
+        """Forward queued lifecycle events in order from one worker."""
+        while True:
+            session_id, state, epoch, dispatch_action, inband_edits = await queue.get()
+            try:
+                await self._forward_central_agent_status(
+                    session_id,
+                    state,
+                    epoch,
+                    dispatch_action,
+                    inband_edits,
+                )
+            finally:
+                queue.task_done()
+
+    def _schedule_central_agent_status_forward(
+        self,
+        session_id: str,
+        state: str,
+        epoch: int | None,
+        dispatch_action: bool,
+        inband_edits: tuple[str, ...],
+    ) -> None:
+        """Enqueue best-effort central forwarding; one worker preserves event order."""
+        if getattr(self, "_central_agent_status_forward_closing", False):
+            logger.warning(
+                "central agent status in-band forward skipped during shutdown: session_id=%s state=%s",
+                session_id,
+                state,
+            )
+            return
+        queue = self._ensure_central_agent_status_forwarder()
+        try:
+            queue.put_nowait((session_id, state, epoch, dispatch_action, inband_edits))
+        except asyncio.QueueFull:
+            logger.warning(
+                "central agent status in-band forward queue full; dropping event: session_id=%s state=%s",
+                session_id,
+                state,
+            )
+
+    async def _close_central_agent_status_forwarder(self) -> None:
+        """Stop accepting events, drain queued forwards, then cancel the worker."""
+        self._central_agent_status_forward_closing = True
+        queue = getattr(self, "_central_agent_status_forward_queue", None)
+        worker = getattr(self, "_central_agent_status_forward_worker", None)
+        if worker is not None and not worker.done():
+            if queue is not None:
+                try:
+                    await asyncio.wait_for(
+                        queue.join(),
+                        timeout=_CENTRAL_AGENT_STATUS_FORWARD_DRAIN_TIMEOUT_S,
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "central agent status in-band forward drain timed out; cancelling worker: pending=%d",
+                        queue.qsize(),
+                    )
+            if not worker.done():
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+        self._central_agent_status_forward_queue = None
+        self._central_agent_status_forward_worker = None
+        self._central_agent_status_forward_loop = None
+
+    async def _on_agent_hint_state(self, agent_hint_info: Any) -> None:
+        """Drive lifecycle state from the canonical in-band ``session.state``.
+
+        The normalized protocol carries ``agent_hint.session.state`` in the request body.
+        Resume/pause/stop/compact also produce a session-targeted
+        ``context_management`` edit in the same request, so the engine action
+        is in-band. This hook only updates the state machine / KVC ledger and
+        releases pins on finalize; it skips the lifecycle manager's own action
+        when the request already carries the management edit.
+        """
+        session_hint = getattr(agent_hint_info, "session_hint", None)
+        state = getattr(session_hint, "state", None)
+        if not isinstance(state, str) or not state:
+            return
+        session_id = getattr(agent_hint_info, "session_id", None)
+        if not isinstance(session_id, str) or not session_id:
+            return
+        epoch = getattr(session_hint, "epoch", None)
+        if isinstance(epoch, int) and not isinstance(epoch, bool):
+            epoch = max(0, epoch)
+        else:
+            epoch = None
+        context_management = getattr(agent_hint_info, "context_management", None)
+        manage_request = bool(getattr(context_management, "manage_request", False))
+        inband_edits: tuple[str, ...] = ()
+        if manage_request:
+            edit_types: list[str] = []
+            for edit in getattr(context_management, "edits", None) or []:
+                edit_type = getattr(edit, "type", None)
+                if getattr(edit, "target", None) == "session" and edit_type in {"offload", "prefetch", "evict"}:
+                    edit_types.append(edit_type)
+            inband_edits = tuple(edit_types)
+
+        dispatch_action = _dispatch_fallback_required(state, inband_edits)
+        if getattr(self, "_central_agent_status", False):
+            self._schedule_central_agent_status_forward(
+                session_id,
+                state,
+                epoch,
+                dispatch_action,
+                inband_edits,
+            )
+            return
+        self._wire_agent_status_listener()
+        if self._agent_status_machine is None:
+            # Affinity can be enabled without the in-band state machine/KVC lifecycle.
+            # A terminal stop still releases the session pin in that mode.
+            if state == "stop":
+                await self._release_session_pins(session_id, epoch)
+            return
+
+        transition = self._agent_status_machine.apply(
+            session_id,
+            state,
+            epoch=epoch,
+        )
+        if not transition.applied:
+            logger.warning(
+                "in-band agent state ignored: session_id=%s state=%s reason=%s",
+                session_id,
+                state,
+                transition.reason,
+            )
+            return
+        if getattr(self, "_kvc_lifecycle", None) is not None:
+            await self._apply_kvc_lifecycle(
+                session_id,
+                transition.state,
+                epoch,
+                previous_state=transition.previous_state,
+                dispatch_action=dispatch_action,
+                inband_edits=inband_edits,
+            )
+        if transition.state == "finalize":
+            await self._release_session_pins(session_id, epoch)
 
     def _apply_config_changes(self, new_config: CoordinatorConfig) -> None:
         """Apply Infer-specific config changes."""
@@ -1107,9 +1162,6 @@ class InferenceServer(BaseCoordinatorServer):
                 logger.warning("Count Tokens request exceeded its %s second deadline", timeout)
                 raise HTTPException(status.HTTP_504_GATEWAY_TIMEOUT, "Token count request timed out") from exc
 
-        if self.coordinator_config.agent_status_config.enabled:
-            self._register_agent_status_routes()
-
         @self._inference_app.get("/v1/models")
         async def list_models():
             models = await self._build_models_metadata()
@@ -1150,7 +1202,7 @@ class InferenceServer(BaseCoordinatorServer):
                 status.HTTP_400_BAD_REQUEST,
                 "A JSON object with a model name is required",
             )
-        _validate_anthropic_request(data, require_max_tokens=False)
+        _validate_anthropic_request(data, require_max_tokens=False, allow_empty_for_manage=False)
         state = request.app.state
         if is_obfuscation_enabled(
             getattr(state, "token_obfuscation_service", None),
@@ -1205,7 +1257,11 @@ class InferenceServer(BaseCoordinatorServer):
     ):
         try:
             body_json = _decode_inference_body(await request.body())
-            _validate_openai_request(body_json, request_type)
+            _validate_openai_request(
+                body_json,
+                request_type,
+                allow_empty_messages_for_manage=request.url.path.rstrip("/").endswith("/chat/completions"),
+            )
             if not await self._is_available():
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

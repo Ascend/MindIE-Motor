@@ -10,8 +10,9 @@
 
 """Unit tests for agent hint parsing and normalization."""
 
+import base64
+import json
 import logging
-
 import pytest
 from pydantic import ValidationError
 
@@ -34,12 +35,11 @@ from motor.coordinator.domain.session_identity import (
     SOURCE_OPENCODE,
     SOURCE_RESPONSES_CLIENT_METADATA,
     SOURCE_RESPONSES_CONVERSATION,
-    SOURCE_X_AGENT_HINT,
 )
 
 
 def test_parse_agent_hint_resolves_header_ids_and_preserves_extensions():
-    """Body IDs take precedence while unknown fields remain available to callers."""
+    """Body flat IDs take precedence over x-session-id fallback headers; extensions stay available."""
     hint = parse_agent_hint(
         {"agent_hint": {"session_id": "body-session", "extension": {"enabled": True}}},
         headers={"x-session-id": "header-session", "x-parent-session-id": "header-parent"},
@@ -49,6 +49,28 @@ def test_parse_agent_hint_resolves_header_ids_and_preserves_extensions():
     assert hint.parent_session_id == "header-parent"
     assert hint.session_source == SOURCE_AGENT_HINT
     assert hint.raw_extra == {"extension": {"enabled": True}}
+
+
+def test_parse_agent_hint_preserves_nested_extension_fields():
+    """Unknown fields inside known blocks stay addressable by dotted path."""
+    hint = parse_agent_hint(
+        {
+            "messages": [],
+            "agent_hint": {
+                "session": {"session_id": "s-ext", "vendor_flag": True},
+                "context_management": {
+                    "manage_request": True,
+                    "edits": [{"type": "offload", "target": "session", "vendor_edit": 7}],
+                    "vendor_policy": "keep",
+                },
+            },
+        },
+    )
+
+    assert hint.session_id == "s-ext"
+    assert hint.raw_extra["session.vendor_flag"] is True
+    assert hint.raw_extra["context_management.vendor_policy"] == "keep"
+    assert hint.raw_extra["context_management.edits[0].vendor_edit"] == 7
 
 
 def test_parse_agent_hint_complements_single_session_id():
@@ -127,6 +149,45 @@ def test_ensure_minimum_messages_injects_session_edit_messages():
     assert [message["role"] for message in request_json["messages"]] == ["system", "user"]
 
 
+@pytest.mark.parametrize(
+    "api, initial, expected",
+    [
+        ("/v1/responses", {}, [{"role": "user", "content": "context management messages"}]),
+        ("/v1/responses", {"input": ""}, "context management messages"),
+        ("/v1/responses", {"input": []}, [{"role": "user", "content": "context management messages"}]),
+        ("/v1/messages", {}, [{"role": "user", "content": "context management messages"}]),
+        ("/v1/messages", {"messages": []}, [{"role": "user", "content": "context management messages"}]),
+    ],
+)
+def test_ensure_minimum_messages_uses_api_specific_payload(api, initial, expected):
+    """Responses and Anthropic bodies receive only their own minimal message shape."""
+    request_json = {
+        **initial,
+        "agent_hint": {"context_management": {"manage_request": True, "edits": [{"type": "evict"}]}},
+    }
+    req_data = dict(request_json)
+
+    ensure_minimum_messages_for_session_edits(request_json, req_data, api=api)
+
+    field = "input" if api.endswith("/responses") else "messages"
+    assert request_json[field] == expected
+    assert req_data[field] == expected
+
+
+def test_ensure_minimum_messages_never_injects_into_completions():
+    """Legacy completions must not gain a chat messages field."""
+    request_json = {
+        "prompt": "hello",
+        "agent_hint": {"context_management": {"manage_request": True, "edits": [{"type": "evict"}]}},
+    }
+    req_data = dict(request_json)
+
+    ensure_minimum_messages_for_session_edits(request_json, req_data, api="/v1/completions")
+
+    assert "messages" not in request_json
+    assert "messages" not in req_data
+
+
 def test_ensure_minimum_messages_does_not_change_non_management_request():
     """Ordinary requests and non-session edits keep their original message payload."""
     messages = [{"role": "user", "content": "hello"}]
@@ -180,8 +241,72 @@ def test_apply_session_control_autofill_start_injects_nothing():
     assert request_json["agent_hint"]["session_control"] == {"type": "start"}
 
 
+def test_apply_session_control_autofill_body_session_state_fallback():
+    """Nested body session.state drives autofill when no explicit control exists."""
+    request_json = {"agent_hint": {"session": {"state": "resume"}}}
+
+    apply_session_control_autofill(request_json)
+
+    assert request_json["agent_hint"]["context_management"] == {
+        "manage_request": True,
+        "edits": [{"type": "prefetch", "target": "session"}],
+    }
+
+
+@pytest.mark.parametrize(
+    "session_control",
+    [
+        {"type": "start"},
+        {"type": "pause"},
+        {"type": "restart"},
+        {"type": None},
+        "garbage",
+    ],
+)
+def test_apply_session_control_autofill_canonical_state_wins_over_legacy(session_control):
+    request_json = {
+        "agent_hint": {
+            "session": {"state": "stop"},
+            "session_control": session_control,
+        }
+    }
+
+    apply_session_control_autofill(request_json)
+
+    assert "session_control" not in request_json["agent_hint"]
+    assert request_json["agent_hint"]["context_management"] == {
+        "manage_request": True,
+        "edits": [{"type": "evict", "target": "session"}],
+    }
+
+
+def test_apply_session_control_autofill_canonical_start_drops_legacy_stop():
+    request_json = {
+        "agent_hint": {
+            "session": {"state": "start"},
+            "session_control": {"type": "stop"},
+        }
+    }
+
+    apply_session_control_autofill(request_json)
+
+    assert "session_control" not in request_json["agent_hint"]
+    assert "context_management" not in request_json["agent_hint"]
+
+
+@pytest.mark.parametrize("state", [{"vendor": "x"}, ["resume"]])
+def test_apply_session_control_autofill_ignores_non_string_body_state(state):
+    """Malformed session.state must be treated as absent, not crash membership checks."""
+    request_json = {"agent_hint": {"session": {"state": state}}}
+
+    apply_session_control_autofill(request_json)
+
+    assert "session_control" not in request_json["agent_hint"]
+    assert "context_management" not in request_json["agent_hint"]
+
+
 def test_apply_session_control_autofill_conflict_keeps_context_management():
-    """Mutual exclusion: an explicit context_management wins and session_control is dropped."""
+    """Legacy semantics: explicit session-targeted context_management wins."""
     request_json = {
         "agent_hint": {
             "session_control": {"type": "stop"},
@@ -192,7 +317,10 @@ def test_apply_session_control_autofill_conflict_keeps_context_management():
     apply_session_control_autofill(request_json)
 
     assert "session_control" not in request_json["agent_hint"]
-    assert request_json["agent_hint"]["context_management"]["edits"] == [{"type": "offload"}]
+    assert request_json["agent_hint"]["context_management"] == {
+        "manage_request": True,
+        "edits": [{"type": "offload"}],
+    }
 
 
 @pytest.mark.parametrize(
@@ -202,7 +330,10 @@ def test_apply_session_control_autofill_conflict_keeps_context_management():
         None,
         {"manage_request": True},  # no usable edits -> _parse_context_management returns None
         {"manage_request": False},  # no edits -> _parse_context_management returns None
-        {"edits": [{"type": "offload"}]},  # default target = "session" but manage_request False
+        {
+            "manage_request": False,
+            "edits": [{"type": "evict", "target": "session"}],
+        },  # explicitly inactive context_management must not block session_control
         "garbage",
         42,
     ],
@@ -232,6 +363,72 @@ def test_apply_session_control_autofill_invalid_cm_preserves_session_control(cm_
     # the original session_control hint is preserved (consistent with the
     # ACTIONABLE branch for a session_control-only request)
     assert request_json["agent_hint"]["session_control"] == {"type": "stop"}
+
+
+@pytest.mark.parametrize("manage_request", [True, False])
+def test_apply_session_control_autofill_preserves_non_session_context_edits(manage_request):
+    """Lifecycle autofill must extend, not overwrite, explicit non-session edits."""
+    original_edit = {"type": "evict", "target": "messages", "vendor": 7}
+    request_json = {
+        "agent_hint": {
+            "session_control": {"type": "pause"},
+            "context_management": {
+                "manage_request": manage_request,
+                "edits": [original_edit],
+                "vendor_policy": "keep",
+            },
+        }
+    }
+
+    apply_session_control_autofill(request_json)
+
+    assert request_json["agent_hint"]["context_management"] == {
+        "manage_request": True,
+        "edits": [original_edit, {"type": "offload", "target": "session"}],
+        "vendor_policy": "keep",
+    }
+
+
+def test_apply_session_control_autofill_preserves_fields_without_edits_list():
+    """Malformed edits must not discard unrelated explicit context_management fields."""
+    request_json = {
+        "agent_hint": {
+            "session_control": {"type": "pause"},
+            "context_management": {
+                "manage_request": False,
+                "edits": "invalid",
+                "vendor_policy": "keep",
+            },
+        }
+    }
+
+    apply_session_control_autofill(request_json)
+
+    assert request_json["agent_hint"]["context_management"] == {
+        "manage_request": True,
+        "edits": [{"type": "offload", "target": "session"}],
+        "vendor_policy": "keep",
+    }
+
+
+def test_apply_session_control_autofill_dedupes_existing_session_edit():
+    """Repeating an inactive session edit must not duplicate it after enablement."""
+    request_json = {
+        "agent_hint": {
+            "session_control": {"type": "stop"},
+            "context_management": {
+                "manage_request": False,
+                "edits": [{"type": "evict", "target": "session", "vendor": 7}],
+            },
+        }
+    }
+
+    apply_session_control_autofill(request_json)
+
+    assert request_json["agent_hint"]["context_management"] == {
+        "manage_request": True,
+        "edits": [{"type": "evict", "target": "session", "vendor": 7}],
+    }
 
 
 def test_apply_session_control_autofill_drops_invalid_type():
@@ -318,6 +515,13 @@ def test_apply_session_control_autofill_ignores_missing_or_malformed():
         # raw context_management without a session-targeted edit does NOT block session_control
         # (the cm would be dropped downstream anyway); session_control must still imply a manage-request.
         ({"session_control": {"type": "stop"}, "context_management": {"manage_request": True}}, True),
+        (
+            {
+                "session_control": {"type": "stop"},
+                "context_management": {"manage_request": False, "edits": [{"type": "evict", "target": "session"}]},
+            },
+            True,
+        ),
         ({"session_control": {"type": "stop"}, "context_management": {}}, True),
         ({"session_control": {"type": "stop"}, "context_management": None}, True),
         ({"session_control": {"type": "stop"}, "context_management": "garbage"}, True),
@@ -359,12 +563,30 @@ def test_session_control_implies_manage_request(agent_hint, expected):
             True,
         ),
         ({"session_control": "pause"}, False),
+        # normalized nested lifecycle state is also actionable
+        ({"session": {"state": "pause"}}, True),
+        ({"session": {"state": "start"}}, False),
+        ({"session": {"state": ["stop"]}}, False),
         ({}, False),
     ],
 )
 def test_agent_hint_implies_manage_request(agent_hint, expected):
     """The single predicate covers both the explicit cm path and the session_control path."""
     assert agent_hint_implies_manage_request(agent_hint) is expected
+
+
+def test_negative_latency_sensitivity_is_warned_once(caplog):
+    """The legacy slot must not be parsed and warned about a second time."""
+    with caplog.at_level(logging.WARNING):
+        hint = parse_agent_hint({"agent_hint": {"latency_control": {"latency_sensitivity": -5}}})
+
+    assert hint.latency_control is None
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if "latency_control.latency_sensitivity=-5" in record.getMessage()
+    ]
+    assert len(warnings) == 1
 
 
 def test_parse_agent_hint_session_control_after_autofill():
@@ -507,20 +729,6 @@ def test_parse_agent_hint_body_hint_wins_over_native_harness():
     )
 
 
-def test_parse_agent_hint_x_agent_hint_wins_over_native_harness():
-    hint = parse_agent_hint(
-        {"messages": []},
-        headers={"thread-id": "codex-session"},
-        header_hint={"session": {"session_id": "hint-session", "epoch": 1}},
-    )
-
-    assert (hint.session_id, hint.parent_session_id, hint.session_source) == (
-        "hint-session",
-        "hint-session",
-        SOURCE_X_AGENT_HINT,
-    )
-
-
 def test_parse_agent_hint_responses_conversation_id():
     hint = parse_agent_hint(
         {"conversation_params": {"conversation_id": "responses-conversation"}},
@@ -571,16 +779,15 @@ def test_parse_agent_hint_ignores_invalid_native_session_id(value):
 
 
 @pytest.mark.parametrize(
-    "request_json, headers, header_hint",
+    "request_json, headers",
     [
-        ({"agent_hint": {"session_id": "s" * 257}}, None, None),
-        ({"messages": []}, None, {"session": {"session_id": "s" * 257}}),
-        ({"messages": []}, {"x-session-id": "bad\nsession"}, None),
-        ({"messages": []}, {"x-claude-code-session-id": "bad\x00session"}, None),
+        ({"agent_hint": {"session_id": "s" * 257}}, None),
+        ({"messages": []}, {"x-session-id": "bad\nsession"}),
+        ({"messages": []}, {"x-claude-code-session-id": "bad\x00session"}),
     ],
 )
-def test_parse_agent_hint_validates_body_and_header_session_sources(request_json, headers, header_hint):
-    hint = parse_agent_hint(request_json, headers=headers, header_hint=header_hint)
+def test_parse_agent_hint_validates_body_and_header_session_sources(request_json, headers):
+    hint = parse_agent_hint(request_json, headers=headers)
 
     assert (hint.session_id, hint.parent_session_id, hint.session_source) == (None, None, None)
 
@@ -630,11 +837,9 @@ def test_parse_manage_request_accepts_bool_int_and_string(value, expected):
     assert parse_manage_request(value) is expected
 
 
-# (Phase 1 spec-form tests live in the header_hint section appended below.)
-
 # ---------------------------------------------------------------------------
-# Phase 1: spec-form blocks arrive ONLY via the X-Agent-Hint header payload
-# (parse_agent_hint(header_hint=...)); the body agent_hint block stays legacy.
+# Normalized protocol: canonical blocks arrive in the request body's
+# ``agent_hint`` object; legacy flat body fields remain compatibility inputs.
 # ---------------------------------------------------------------------------
 
 FULL_SPEC_SESSION = {
@@ -647,9 +852,9 @@ FULL_SPEC_SESSION = {
 }
 
 
-def test_header_hint_full_spec_session_block():
-    """The nested spec session block lands in session_hint and drives the flat IDs."""
-    hint = parse_agent_hint({}, header_hint={"session": FULL_SPEC_SESSION})
+def test_body_spec_session_block_populates_hint():
+    """The nested body session block lands in session_hint and drives flat IDs."""
+    hint = parse_agent_hint({"agent_hint": {"session": FULL_SPEC_SESSION}})
 
     assert hint.session_id == "s-child"
     assert hint.parent_session_id == "s-parent"
@@ -663,24 +868,27 @@ def test_header_hint_full_spec_session_block():
     assert hint.session_hint.derivation.fork_point is None
 
 
-def test_header_hint_nested_ids_lose_to_body_flat_ids():
-    """Body flat ids beat the header nested session{} (same body-wins rule as the wire)."""
+def test_body_nested_ids_win_over_legacy_flat_ids():
+    """Canonical body nested session{} wins over a legacy flat body ID."""
     hint = parse_agent_hint(
-        {"agent_hint": {"session_id": "flat-session"}},
-        header_hint={"session": {**FULL_SPEC_SESSION, "session_id": "nested-session"}},
+        {
+            "agent_hint": {
+                "session_id": "flat-session",
+                "session": {**FULL_SPEC_SESSION, "session_id": "nested-session"},
+            }
+        }
     )
 
-    assert hint.session_id == "flat-session"
+    assert hint.session_id == "nested-session"
     assert hint.parent_session_id == "s-parent"
     assert hint.session_hint is not None
     assert hint.session_hint.agent_type == "researcher"
 
 
-def test_header_hint_partial_nested_session_falls_back_to_flat():
-    """A nested block without IDs (status-event shape) falls back to flat fields."""
+def test_body_partial_nested_session_falls_back_to_flat_ids():
+    """A nested block without IDs (status-event shape) falls back to flat body fields."""
     hint = parse_agent_hint(
-        {"agent_hint": {"session_id": "flat-session"}},
-        header_hint={"session": {"agent_type": "researcher", "call_index": 3}},
+        {"agent_hint": {"session_id": "flat-session", "session": {"agent_type": "researcher", "call_index": 3}}}
     )
 
     assert hint.session_id == "flat-session"
@@ -689,28 +897,33 @@ def test_header_hint_partial_nested_session_falls_back_to_flat():
     assert hint.session_hint.call_index == 3
 
 
-def test_header_hint_nested_session_header_fallback():
-    """x-session-id headers still apply when neither nested nor flat carries an ID."""
+def test_body_session_hint_still_uses_legacy_header_id_fallback():
+    """x-session-id remains a legacy session-ID fallback when the body has no ID."""
     hint = parse_agent_hint(
-        {},
+        {"agent_hint": {"session": {"agent_type": "researcher"}}},
         headers={"x-session-id": "header-session"},
-        header_hint={"session": {"agent_type": "researcher"}},
     )
 
     assert hint.session_id == "header-session"
     assert hint.parent_session_id == "header-session"
 
 
-def test_header_hint_derivation_defaults_and_fork_point():
+def test_parse_agent_hint_ignores_x_agent_hint_header():
+    """The legacy protocol header is not decoded; the normalized payload is body-only."""
+    encoded = base64.urlsafe_b64encode(
+        json.dumps({"session": {"session_id": "header-session"}, "priority": 5}).encode()
+    ).decode()
+
+    hint = parse_agent_hint({"agent_hint": {}}, headers={"x-agent-hint": encoded})
+
+    assert hint.session_id is None
+    assert hint.priority_control is None
+
+
+def test_body_derivation_defaults_and_fork_point():
     """join defaults to sync; fork_point passes through for fork relations."""
     hint = parse_agent_hint(
-        {},
-        header_hint={
-            "session": {
-                "session_id": "s",
-                "derivation": {"relation": "fork", "fork_point": 5},
-            }
-        },
+        {"agent_hint": {"session": {"session_id": "s", "derivation": {"relation": "fork", "fork_point": 5}}}}
     )
 
     assert hint.session_hint is not None
@@ -721,36 +934,19 @@ def test_header_hint_derivation_defaults_and_fork_point():
     assert derivation.fork_point == 5
 
 
-def test_header_hint_drops_invalid_derivation_but_keeps_session():
-    """An unsupported relation drops only the derivation, not the whole session hint."""
-    hint = parse_agent_hint(
-        {},
-        header_hint={
-            "session": {
-                "session_id": "s",
-                "agent_type": "researcher",
-                "derivation": {"relation": "clone"},
-            }
-        },
-    )
-
-    assert hint.session_hint is not None
-    assert hint.session_hint.agent_type == "researcher"
-    assert hint.session_hint.derivation is None
-
-
-def test_header_hint_normalizes_dirty_session_numbers():
+def test_body_normalizes_dirty_session_numbers():
     """Negative / non-numeric call_index, epoch and fork_point are unset, not rejected."""
     hint = parse_agent_hint(
-        {},
-        header_hint={
-            "session": {
-                "session_id": "s",
-                "call_index": 0,
-                "epoch": "x",
-                "derivation": {"relation": "fork", "fork_point": -1},
+        {
+            "agent_hint": {
+                "session": {
+                    "session_id": "s",
+                    "call_index": 0,
+                    "epoch": "x",
+                    "derivation": {"relation": "fork", "fork_point": -1},
+                }
             }
-        },
+        }
     )
 
     assert hint.session_hint is not None
@@ -760,18 +956,19 @@ def test_header_hint_normalizes_dirty_session_numbers():
     assert hint.session_hint.derivation.fork_point is None
 
 
-def test_header_hint_agent_status_full_and_invalid_state():
+def test_body_agent_status_full_and_invalid_state():
     """agent_status parses tools; deprecated aliases normalize; unknown drops."""
     hint = parse_agent_hint(
-        {},
-        header_hint={
-            "agent_status": {
-                "state": "tool",
-                "state_since_ms": 1790000000000,
-                "reason": "await_tool",
-                "tools": [{"name": "web_search", "call_id": "call-1", "child_session_id": "s-child"}],
+        {
+            "agent_hint": {
+                "agent_status": {
+                    "state": "tool",
+                    "state_since_ms": 1790000000000,
+                    "reason": "await_tool",
+                    "tools": [{"name": "web_search", "call_id": "call-1", "child_session_id": "s-child"}],
+                }
             }
-        },
+        }
     )
 
     assert hint.agent_status is not None
@@ -780,35 +977,36 @@ def test_header_hint_agent_status_full_and_invalid_state():
     assert hint.agent_status.tools[0].name == "web_search"
     assert hint.agent_status.tools[0].child_session_id == "s-child"
 
-    resumed = parse_agent_hint({}, header_hint={"agent_status": {"state": "resume"}})
+    resumed = parse_agent_hint({"agent_hint": {"agent_status": {"state": "resume"}}})
     assert resumed.agent_status is not None
     assert resumed.agent_status.state == "resume"
 
-    suspended = parse_agent_hint({}, header_hint={"agent_status": {"state": "suspend"}})
+    suspended = parse_agent_hint({"agent_hint": {"agent_status": {"state": "suspend"}}})
     assert suspended.agent_status is not None
     assert suspended.agent_status.state == "pause"
 
-    invalid = parse_agent_hint({}, header_hint={"agent_status": {"state": "waiting"}})
+    invalid = parse_agent_hint({"agent_hint": {"agent_status": {"state": "waiting"}}})
     assert invalid.agent_status is None
 
 
-def test_header_hint_prediction_fields_and_bounds():
+def test_body_prediction_fields_and_bounds():
     """prediction parses numeric estimates; negative values and bad prob are unset."""
     hint = parse_agent_hint(
-        {},
-        header_hint={
-            "prediction": {
-                "remaining_calls": 3,
-                "output_tokens": 420,
-                "interval_ms": 11800,
-                "latency_ms": -5,
-                "next_action": {
-                    "state": "tool",
-                    "tools": [{"name": "web_search", "expected_duration_s": 8}],
-                    "prob": 1.5,
-                },
+        {
+            "agent_hint": {
+                "prediction": {
+                    "remaining_calls": 3,
+                    "output_tokens": 420,
+                    "interval_ms": 11800,
+                    "latency_ms": -5,
+                    "next_action": {
+                        "state": "tool",
+                        "tools": [{"name": "web_search", "expected_duration_s": 8}],
+                        "prob": 1.5,
+                    },
+                }
             }
-        },
+        }
     )
 
     assert hint.prediction is not None
@@ -821,31 +1019,83 @@ def test_header_hint_prediction_fields_and_bounds():
     assert hint.prediction.next_action.prob is None
     assert hint.prediction.next_action.tools[0].expected_duration_s == 8
 
-    empty = parse_agent_hint({}, header_hint={"prediction": {"output_tokens": "NaN"}})
+    empty = parse_agent_hint({"agent_hint": {"prediction": {"output_tokens": "NaN"}}})
     assert empty.prediction is None
 
 
-def test_header_hint_strict_priority_is_stored_not_consumed():
-    """strict_priority parses into PriorityHint; no scheduling consumer exists (Phase 3 deferred)."""
-    hint = parse_agent_hint(
-        {},
-        header_hint={"strict_priority": {"level": 3, "reason": "critical_path"}},
-    )
+def test_body_strict_priority_is_stored_and_malformed_is_dropped():
+    """strict_priority parses into PriorityHint; malformed levels are unset."""
+    hint = parse_agent_hint({"agent_hint": {"strict_priority": {"level": 3, "reason": "critical_path"}}})
 
     assert hint.strict_priority is not None
     assert hint.strict_priority.level == 3
     assert hint.strict_priority.reason == "critical_path"
 
-    malformed = parse_agent_hint({}, header_hint={"strict_priority": {"level": "high"}})
+    malformed = parse_agent_hint({"agent_hint": {"strict_priority": {"level": "high"}}})
     assert malformed.strict_priority is None
 
 
-def test_body_spec_blocks_are_unknown_passthrough():
-    """Without a header payload, spec-form keys in the body land in raw_extra untouched."""
+def test_body_priority_control_wins_over_top_level_legacy_fields():
+    """Canonical priority_control wins over legacy top-level priority fields."""
     hint = parse_agent_hint(
         {
             "agent_hint": {
-                "session": FULL_SPEC_SESSION,
+                "priority_control": {
+                    "priority": {"level": 5},
+                    "strict_priority": {"level": 4, "reason": "normalized"},
+                },
+                "priority": {"level": 1, "reason": "legacy"},
+                "strict_priority": {"level": 2, "reason": "top_level"},
+            }
+        }
+    )
+
+    assert hint.priority_control is not None
+    assert hint.priority_control.priority == 5
+    assert hint.priority_control.reason == "legacy"
+    assert hint.strict_priority is not None
+    assert hint.strict_priority.level == 4
+    assert hint.strict_priority.reason == "normalized"
+
+
+def test_body_priority_control_partial_fields_fall_back_per_field():
+    """Canonical partial fields keep legacy missing fields per field."""
+    hint = parse_agent_hint(
+        {
+            "agent_hint": {
+                "priority_control": {"priority": 1, "reason": "canonical"},
+                "priority": {"level": 9, "reason": "legacy"},
+            }
+        }
+    )
+
+    assert hint.priority_control is not None
+    assert hint.priority_control.priority == 1
+    assert hint.priority_control.reason == "canonical"
+
+
+def test_body_strict_priority_partial_fields_fall_back_per_field():
+    """Canonical strict_priority fields win independently; top-level fills missing fields."""
+    hint = parse_agent_hint(
+        {
+            "agent_hint": {
+                "priority_control": {"strict_priority": {"reason": "canonical"}},
+                "strict_priority": {"level": 1, "reason": "legacy"},
+            }
+        }
+    )
+
+    assert hint.strict_priority is not None
+    assert hint.strict_priority.level == 1
+    assert hint.strict_priority.reason == "canonical"
+
+
+def test_body_spec_blocks_all_parse_from_body():
+    """Every normalized block is read from the body without a header payload."""
+    hint = parse_agent_hint(
+        {
+            "agent_hint": {
+                "session": {**FULL_SPEC_SESSION, "state": "append"},
                 "agent_status": {"state": "running"},
                 "prediction": {"output_tokens": 1},
                 "strict_priority": {"level": 1},
@@ -854,48 +1104,59 @@ def test_body_spec_blocks_are_unknown_passthrough():
         }
     )
 
-    assert hint.session_hint is None
-    assert hint.agent_status is None
-    assert hint.prediction is None
-    assert hint.strict_priority is None
-    assert hint.raw_extra == {
-        "session": FULL_SPEC_SESSION,
-        "agent_status": {"state": "running"},
-        "prediction": {"output_tokens": 1},
-        "strict_priority": {"level": 1},
-        "priority": {"level": 1},
-    }
+    assert hint.session_hint is not None
+    assert hint.session_hint.state == "append"
+    assert hint.agent_status is not None
+    assert hint.agent_status.state == "running"
+    assert hint.prediction is not None
+    assert hint.prediction.output_tokens == 1
+    assert hint.strict_priority is not None
+    assert hint.strict_priority.level == 1
+    assert {"session", "agent_status", "prediction", "strict_priority", "priority"}.isdisjoint(hint.raw_extra)
 
 
-def test_header_hint_spec_cache_control_ephemeral_with_message_range():
-    """ephemeral + range{end=1} maps to msg_offset=1 via the header path."""
+def test_body_cache_control_ephemeral_with_message_range_and_extensions():
+    """ephemeral + range{end=1} maps to msg_offset=1; extension fields remain addressable."""
     hint = parse_agent_hint(
-        {"messages": [{"role": "system"}, {"role": "user"}]},
-        header_hint={"cache_control": {"type": "ephemeral", "range": {"end": 1}}},
+        {
+            "messages": [{"role": "system"}, {"role": "user"}],
+            "agent_hint": {
+                "cache_control": {
+                    "type": "ephemeral",
+                    "range": {"end": 1, "vendor_range": "keep"},
+                    "vendor_flag": True,
+                }
+            },
+        }
     )
 
     assert hint.cache_control is not None
     assert hint.cache_control.type == "ephemeral"
     assert hint.cache_control.msg_offset == 1
     assert hint.cache_control.range_unit == "message"
+    assert "cache_control.range" not in hint.raw_extra
+    assert "cache_control.ttl_s" not in hint.raw_extra
+    assert hint.raw_extra["cache_control.vendor_flag"] is True
+    assert hint.raw_extra["cache_control.range.vendor_range"] == "keep"
 
 
-def test_header_hint_spec_cache_control_pin_is_rejected():
+def test_body_cache_control_pin_is_rejected():
     """The deprecated cache_control.type=pin is no longer supported."""
-    hint = parse_agent_hint({}, header_hint={"cache_control": {"type": "pin", "ttl_s": 600}})
+    hint = parse_agent_hint({"agent_hint": {"cache_control": {"type": "pin", "ttl_s": 600}}})
     assert hint.cache_control is None
 
 
-def test_header_hint_spec_cache_control_ttl_s_and_list_form():
+def test_body_cache_control_ttl_s_wins_over_ttl_and_list_uses_first():
     """ttl_s wins over ttl; a list uses the first entry."""
     hint = parse_agent_hint(
-        {},
-        header_hint={
-            "cache_control": [
-                {"type": "ephemeral", "ttl_s": 600},
-                {"type": "ephemeral", "ttl_s": 60},
-            ]
-        },
+        {
+            "agent_hint": {
+                "cache_control": [
+                    {"type": "ephemeral", "ttl_s": 600, "ttl": 60},
+                    {"type": "ephemeral", "ttl_s": 60},
+                ]
+            }
+        }
     )
 
     assert hint.cache_control is not None
@@ -903,16 +1164,10 @@ def test_header_hint_spec_cache_control_ttl_s_and_list_form():
     assert hint.cache_control.ttl == 600
 
 
-def test_header_hint_spec_cache_control_unknown_unit_drops_range():
-    """``message`` is the only range.unit the protocol defines; any other unit drops the range.
-
-    Regression guard: ``token`` used to be a whitelisted unit whose range was stored
-    half-translated, which let an unset msg_offset be defaulted to len(messages) and hand a
-    wrong (conversation-tail) effect point to the block-coordinate chain.
-    """
+def test_body_cache_control_unknown_unit_drops_range():
+    """message is the only range.unit; other units drop the range and keep the hint."""
     without_messages = parse_agent_hint(
-        {},
-        header_hint={"cache_control": {"type": "ephemeral", "range": {"unit": "token", "start": 0, "end": 512}}},
+        {"agent_hint": {"cache_control": {"type": "ephemeral", "range": {"unit": "token", "start": 0, "end": 512}}}}
     )
     assert without_messages.cache_control is not None
     assert without_messages.cache_control.type == "ephemeral"
@@ -922,64 +1177,46 @@ def test_header_hint_spec_cache_control_unknown_unit_drops_range():
     assert without_messages.cache_control.msg_offset is None
 
     with_messages = parse_agent_hint(
-        {"messages": [{"role": "user", "content": "hi"} for _ in range(3)]},
-        header_hint={"cache_control": {"type": "ephemeral", "range": {"unit": "token", "end": 512}}},
+        {
+            "messages": [{"role": "user", "content": "hi"} for _ in range(3)],
+            "agent_hint": {"cache_control": {"type": "ephemeral", "range": {"unit": "token", "end": 512}}},
+        }
     )
     assert with_messages.cache_control is not None
     assert with_messages.cache_control.type == "ephemeral"
     assert with_messages.cache_control.range_unit is None
-    assert with_messages.cache_control.msg_offset == 3  # no-range default = whole conversation
+    assert with_messages.cache_control.msg_offset == 3
 
 
-def test_spec_cache_control_ttl_explicit_distinguishes_asked_from_defaulted():
-    """``ttl`` defaults to 300, so only ``ttl_explicit`` separates "asked" from "defaulted"."""
-    implied = parse_agent_hint({}, header_hint={"cache_control": {"type": "ephemeral"}})
-    assert implied.cache_control is not None
-    assert implied.cache_control.ttl == 300
-    assert implied.cache_control.ttl_explicit is False
-
-    via_alias = parse_agent_hint({}, header_hint={"cache_control": {"type": "ephemeral", "ttl_s": 60}})
-    assert via_alias.cache_control is not None
-    assert via_alias.cache_control.ttl == 60
-    assert via_alias.cache_control.ttl_explicit is True
-
-    via_legacy_name = parse_agent_hint({}, header_hint={"cache_control": {"type": "ephemeral", "ttl": 600}})
-    assert via_legacy_name.cache_control is not None
-    assert via_legacy_name.cache_control.ttl == 600
-    assert via_legacy_name.cache_control.ttl_explicit is True
-
-    explicit_default_value = parse_agent_hint({}, header_hint={"cache_control": {"type": "ephemeral", "ttl_s": 300}})
-    assert explicit_default_value.cache_control is not None
-    assert explicit_default_value.cache_control.ttl_explicit is True
-
-
-def test_body_cache_control_ttl_explicit_tracks_client_intent():
-    """The legacy body channel derives the same flag from its own ``ttl`` key."""
-    absent = parse_agent_hint({"agent_hint": {"cache_control": {"type": "ephemeral"}}})
-    assert absent.cache_control is not None
-    assert absent.cache_control.ttl_explicit is False
-
-    present = parse_agent_hint({"agent_hint": {"cache_control": {"type": "ephemeral", "ttl": 120}}})
-    assert present.cache_control is not None
-    assert present.cache_control.ttl == 120
-    assert present.cache_control.ttl_explicit is True
+@pytest.mark.parametrize(
+    "cache_control, ttl, explicit",
+    [
+        ({"type": "ephemeral"}, 300, False),
+        ({"type": "ephemeral", "ttl_s": 60}, 60, True),
+        ({"type": "ephemeral", "ttl": 600}, 600, True),
+        ({"type": "ephemeral", "ttl_s": 300}, 300, True),
+    ],
+)
+def test_body_cache_control_ttl_explicit_tracks_client_intent(cache_control, ttl, explicit):
+    """ttl defaults to 300; only ttl_explicit separates asked from defaulted."""
+    hint = parse_agent_hint({"agent_hint": {"cache_control": cache_control}})
+    assert hint.cache_control is not None
+    assert hint.cache_control.ttl == ttl
+    assert hint.cache_control.ttl_explicit is explicit
 
 
 def test_ttl_explicit_is_derived_only_and_never_serialized():
     """The flag is server-side bookkeeping; it must not leak into the engine payload."""
-    hint = parse_agent_hint({}, header_hint={"cache_control": {"type": "ephemeral", "ttl_s": 60}})
+    hint = parse_agent_hint({"agent_hint": {"cache_control": {"type": "ephemeral", "ttl_s": 60}}})
 
     assert hint.cache_control is not None
     assert hint.cache_control.ttl_explicit is True
     assert "ttl_explicit" not in hint.cache_control.model_dump()
 
 
-def test_header_hint_spec_cache_control_range_with_start_dropped():
+def test_body_cache_control_range_with_start_is_dropped():
     """unit=message with start>0 is unsupported: the range is dropped, not the hint."""
-    hint = parse_agent_hint(
-        {},
-        header_hint={"cache_control": {"type": "ephemeral", "range": {"start": 2, "end": 5}}},
-    )
+    hint = parse_agent_hint({"agent_hint": {"cache_control": {"type": "ephemeral", "range": {"start": 2, "end": 5}}}})
 
     assert hint.cache_control is not None
     assert hint.cache_control.type == "ephemeral"
@@ -987,70 +1224,108 @@ def test_header_hint_spec_cache_control_range_with_start_dropped():
     assert hint.cache_control.msg_offset is None
 
 
-def test_header_hint_spec_cache_control_without_range_still_defaults_msg_offset():
-    """No behaviour change on the message path: an unset msg_offset still defaults to len(messages)."""
+def test_body_cache_control_without_range_defaults_msg_offset_to_message_count():
+    """An unset msg_offset still defaults to len(messages) when messages are present."""
     messages = [{"role": "user", "content": "hi"} for _ in range(3)]
-    hint = parse_agent_hint({"messages": messages}, header_hint={"cache_control": {"type": "ephemeral"}})
+    hint = parse_agent_hint({"messages": messages, "agent_hint": {"cache_control": {"type": "ephemeral"}}})
 
     assert hint.cache_control is not None
     assert hint.cache_control.range_unit is None
     assert hint.cache_control.msg_offset == 3
 
 
-def test_body_cache_control_stays_legacy_strict():
-    """Body cache_control rejects non-ephemeral types and ignores spec keys."""
-    pin_body = parse_agent_hint({"agent_hint": {"cache_control": {"type": "pin", "range": {"end": 1}}}})
-    assert pin_body.cache_control is None
-
-    spec_keys = parse_agent_hint({"agent_hint": {"cache_control": {"ttl": 120, "ttl_s": 600, "range": {"end": 1}}}})
-    assert spec_keys.cache_control is not None
-    assert spec_keys.cache_control.ttl == 120
-    assert spec_keys.cache_control.msg_offset is None
-    assert spec_keys.cache_control.range_unit is None
-
-
-def test_body_cache_control_wins_over_header_spec_cache_control():
-    """A legacy body cache_control is authoritative; the header spec one is dropped."""
-    hint = parse_agent_hint(
-        {
-            "messages": [{"role": "user"} for _ in range(4)],
-            "agent_hint": {"cache_control": {"ttl": 120}},
-        },
-        header_hint={"cache_control": {"type": "ephemeral", "range": {"end": 1}}},
-    )
-
-    assert hint.cache_control is not None
-    assert hint.cache_control.type == "ephemeral"
-    assert hint.cache_control.ttl == 120
-    assert hint.cache_control.msg_offset == 4
-
-
-def test_header_spec_cache_control_used_when_body_absent():
-    """A header-only client still gets cache_control through the spec path (ttl_s clamps like ttl)."""
-    hint = parse_agent_hint(
-        {},
-        header_hint={"cache_control": {"type": "ephemeral", "ttl_s": 12, "range": {"end": 2}}},
-    )
+def test_body_cache_control_ttl_s_clamps_like_ttl():
+    """A body ttl_s below the minimum clamps to 60."""
+    hint = parse_agent_hint({"agent_hint": {"cache_control": {"type": "ephemeral", "ttl_s": 12, "range": {"end": 2}}}})
 
     assert hint.cache_control is not None
     assert hint.cache_control.ttl == 60
     assert hint.cache_control.msg_offset == 2
 
 
-def test_server_only_fields_stripped_on_both_cache_control_paths():
-    """The anti-forgery strip covers the header spec path too."""
+def test_body_cache_control_canonical_range_wins_over_legacy_msg_offset():
     hint = parse_agent_hint(
-        {},
-        header_hint={"cache_control": {"type": "ephemeral", "block_offset": 99, "range": {"end": 1}}},
+        {
+            "agent_hint": {
+                "cache_control": {
+                    "type": "ephemeral",
+                    "msg_offset": 5,
+                    "range": {"unit": "message", "start": 0, "end": 2},
+                }
+            }
+        }
+    )
+
+    assert hint.cache_control is not None
+    assert hint.cache_control.msg_offset == 2
+    assert hint.cache_control.range_end == 2
+
+
+def test_body_cache_control_invalid_ttl_s_uses_default_not_legacy_ttl():
+    hint = parse_agent_hint(
+        {
+            "agent_hint": {
+                "cache_control": {
+                    "type": "ephemeral",
+                    "ttl_s": "bad",
+                    "ttl": 600,
+                    "range": {"end": 2},
+                }
+            }
+        }
+    )
+
+    assert hint.cache_control is not None
+    assert hint.cache_control.ttl == 300
+    assert hint.cache_control.msg_offset == 2
+
+
+@pytest.mark.parametrize(
+    "cache_control",
+    [
+        {"type": "ephemeral", "msg_offset": 0},
+        {"type": "ephemeral", "msg_offset": 0, "ttl_s": 600},
+        {"type": "ephemeral", "msg_offset": 5, "range": {"unit": "message", "end": 0}},
+    ],
+)
+def test_body_cache_control_invalid_effective_msg_offset_drops_block(cache_control):
+    hint = parse_agent_hint({"agent_hint": {"cache_control": cache_control}})
+
+    assert hint.cache_control is None
+
+
+@pytest.mark.parametrize(
+    "priority, expected",
+    [
+        (True, None),
+        ("5", None),
+        (2.5, None),
+        (2.0, 2),
+        (2, 2),
+    ],
+)
+def test_body_top_level_scalar_priority_uses_strict_integer_rules(priority, expected):
+    hint = parse_agent_hint({"agent_hint": {"priority": priority}})
+
+    if expected is None:
+        assert hint.priority_control is None
+    else:
+        assert hint.priority_control is not None
+        assert hint.priority_control.priority == expected
+
+
+def test_server_only_cache_fields_are_stripped_from_body():
+    """Client-supplied block_offset is stripped from the body cache block."""
+    hint = parse_agent_hint(
+        {"agent_hint": {"cache_control": {"type": "ephemeral", "block_offset": 99, "range": {"end": 1}}}}
     )
 
     assert hint.cache_control is not None
     assert hint.cache_control.block_offset is None
-    assert hint.cache_control.msg_offset == 1
 
 
 def test_apply_strict_priority_trust_strips_untrusted():
-    """WP-E2: without a valid token the strict claim is removed entirely."""
+    """Without a valid token the strict claim is removed entirely."""
     from motor.coordinator.domain.agent_hint import AgentHintInfo, PriorityHint, apply_strict_priority_trust
 
     info = AgentHintInfo(strict_priority=PriorityHint(level=3, reason="critical_path"))
@@ -1061,7 +1336,7 @@ def test_apply_strict_priority_trust_strips_untrusted():
 
 
 def test_apply_strict_priority_trust_keeps_trusted():
-    """WP-E2: enabled + matching token keeps and marks the strict claim."""
+    """Enabled + matching token keeps and marks the strict claim."""
     from motor.config.coordinator import StrictPriorityConfig
     from motor.coordinator.domain.agent_hint import AgentHintInfo, PriorityHint, apply_strict_priority_trust
 
@@ -1074,13 +1349,9 @@ def test_apply_strict_priority_trust_keeps_trusted():
 
 
 def test_malformed_prediction_tool_entry_never_raises():
-    """Review 194526933: a non-string tool name inside an optional hint must
-    degrade to WARN + drop, never escape parse_agent_hint (a 500 on the
-    inference path would violate the malformed-hint contract).
-    """
+    """A non-string tool name degrades to drop, never a parse exception."""
     hint = parse_agent_hint(
-        {},
-        header_hint={"prediction": {"next_action": {"state": "tool", "tools": [{"name": 1}, {"name": "ok"}]}}},
+        {"agent_hint": {"prediction": {"next_action": {"state": "tool", "tools": [{"name": 1}, {"name": "ok"}]}}}}
     )
     assert hint.prediction is not None
     names = [tool.name for tool in hint.prediction.next_action.tools]
@@ -1088,7 +1359,7 @@ def test_malformed_prediction_tool_entry_never_raises():
 
 
 @pytest.mark.parametrize(
-    "header_hint",
+    "agent_hint",
     [
         {"priority": {"level": 1e999}},
         {"strict_priority": {"level": 1e999}},
@@ -1102,10 +1373,7 @@ def test_malformed_prediction_tool_entry_never_raises():
         {"context_management": {"edits": [{"type": "offload", "start": 1e999}]}},
     ],
 )
-def test_non_finite_numbers_never_raise(header_hint):
-    """Review 194527501: json ``1e999`` decodes to ``inf``; ``int(inf)`` raises
-    OverflowError which is not in the tolerated exception set. Every numeric
-    entry point must reject non-finite values via WARN + unset.
-    """
-    hint = parse_agent_hint({}, header_hint=header_hint)
+def test_non_finite_numbers_never_raise(agent_hint):
+    """json 1e999 decodes to inf; every numeric entry point rejects it without raising."""
+    hint = parse_agent_hint({"agent_hint": agent_hint})
     assert hint is not None

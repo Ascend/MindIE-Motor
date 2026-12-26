@@ -17,18 +17,24 @@ and exposes the translator that converts ``CacheControl.msg_offset`` and
 coordinates consumed by the scheduler.
 """
 
+import copy
+from dataclasses import dataclass
 from enum import Enum, auto
-import math
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from motor.common.logger import get_logger
+from motor.coordinator.domain.agent_hint_limits import (
+    CACHE_TTL_DEFAULT as _CACHE_TTL_DEFAULT,
+    CACHE_TTL_MAX as _CACHE_TTL_MAX,
+    CACHE_TTL_MIN as _CACHE_TTL_MIN,
+    parse_strict_int as _as_int,
+)
 from motor.coordinator.domain.session_identity import (
     HEADER_PARENT_SESSION_ID,
     SOURCE_AGENT_HINT,
     SOURCE_PARENT_HEADER,
-    SOURCE_X_AGENT_HINT,
     extract_native_session_identity,
     has_native_session_identity_input,
     is_valid_session_id,
@@ -37,39 +43,44 @@ from motor.coordinator.domain.session_identity import (
 
 logger = get_logger(__name__)
 
-# Header fallback field names (lowercase to match Starlette's header normalization)
+
 _AGENT_HINT_KNOWN_FIELDS = frozenset(
     {
         "session_id",
         "parent_session_id",
+        "session",
         "cache_control",
         "context_management",
         "session_control",
         "latency_control",
         "priority_control",
+        "priority",
+        "agent_status",
+        "prediction",
+        "strict_priority",
     }
 )
 _CACHE_TYPE_ALLOWED = frozenset({"ephemeral"})
 _CACHE_TYPE_DEFAULT = "ephemeral"
-_CACHE_TTL_DEFAULT = 300
-_CACHE_TTL_MIN = 60
-_CACHE_TTL_MAX = 3600
 _CACHE_MSG_OFFSET_DEFAULT = None
 _CACHE_RANGE_UNITS_ALLOWED = frozenset({"message"})
 _CACHE_RANGE_UNIT_DEFAULT = "message"
 _SESSION_RELATIONS_ALLOWED = frozenset({"fork", "spawn", "handoff"})
 _SESSION_JOINS_ALLOWED = frozenset({"sync", "async"})
 _SESSION_JOIN_DEFAULT = "sync"
-# Canonical agent-status states. ``tool``/``suspend`` are kept as deprecated
+# Canonical lifecycle states. ``tool``/``suspend`` are kept as deprecated
 # wire aliases so older harnesses keep working; they normalize to ``pause``.
 _AGENT_STATUS_STATES_ALLOWED = frozenset({"pause", "resume", "running", "finalize"})
 _AGENT_STATUS_STATE_ALIASES = {"tool": "pause", "suspend": "pause"}
 # Prediction keeps the historical state vocabulary: it is a forecast field,
-# not the agent-status lifecycle contract.
+# not the session lifecycle contract.
 _AGENT_STATES_ALLOWED = frozenset({"running", "tool", "pause", "suspend", "finalize"})
 _EDIT_TYPES_ALLOWED = frozenset({"offload", "prefetch", "evict"})
 _EDIT_TARGETS_ALLOWED = frozenset({"session", "messages", "tools"})
 _EDIT_TARGET_DEFAULT = "session"
+# Normalized session lifecycle states carried by the body ``agent_hint.session`` block.
+_SESSION_STATES_ALLOWED = frozenset({"start", "pause", "resume", "stop", "compact", "append"})
+_SESSION_STATE_DEFAULT = None
 _SESSION_CONTROL_TYPES_ALLOWED = frozenset({"start", "pause", "stop", "compact", "resume"})
 _SESSION_CONTROL_EDIT_TYPES = {
     "pause": "offload",
@@ -93,14 +104,13 @@ _EDIT_SERVER_ONLY_FIELDS = frozenset(
 class CacheControl(BaseModel):
     """KV cache control.
 
-    Shared model for two sources with different strictness (see
-    ``_parse_cache_control`` / ``_parse_spec_cache_control``): both the legacy
-    body interface and the spec header (X-Agent-Hint) produce
-    ``type='ephemeral'`` with ``ttl`` / ``msg_offset``; the spec header
-    additionally carries ``ttl_s`` and ``range`` (``range_*`` fields;
-    ``unit=message`` maps onto ``msg_offset``). ``message`` is the only
-    ``range.unit`` the protocol defines, so any other unit drops the range
-    (see ``_normalize_spec_range``).
+    The body ``agent_hint.cache_control`` block accepts both the canonical form
+    (``ttl_s`` plus ``range``) and the legacy form (``ttl`` plus
+    ``msg_offset``); both produce ``type='ephemeral'``. The canonical
+    ``range_*`` fields are derived from ``range`` (``unit=message`` maps onto
+    ``msg_offset``). ``message`` is the only ``range.unit`` the protocol
+    defines, so any other unit drops the range (see
+    ``_normalize_spec_range``).
     """
 
     type: str = Field(default=_CACHE_TYPE_DEFAULT, description="Cache type; only 'ephemeral' is supported.")
@@ -189,14 +199,13 @@ class CacheControl(BaseModel):
     def _validate_msg_offset(cls, value: Any) -> int | None:
         if value is None:
             return None
-        try:
-            return int(value)
-        except (TypeError, ValueError):
+        parsed = _as_int(value)
+        if parsed is None:
             logger.warning(
                 "Invalid cache_control.msg_offset=%s; treating as unset (None).",
                 value,
             )
-            return None
+        return parsed
 
 
 class ContextEdit(BaseModel):
@@ -354,34 +363,85 @@ class SessionControl(BaseModel):
         return value
 
 
-class LatencyControl(BaseModel):
-    """Latency/SLO hint (design-only)."""
+class PriorityHint(BaseModel):
+    """Normalized priority block (``priority_control.priority`` / ``strict_priority``)."""
 
-    latency_sensitivity: int | None = Field(default=None, description="Latency sensitivity hint (ms).")
-    # More fields may be added in future versions.
+    level: int | None = Field(default=None, description="Priority level; higher value means higher priority.")
+    reason: str | None = Field(default=None, description="Reason the level was set, e.g. 'critical_path'.")
 
 
 class PriorityControl(BaseModel):
-    """Priority hint (design-only)."""
+    """Priority hint. ``priority`` remains an int for legacy consumers; the
+    normalized ``{level, reason}`` form is flattened into these two fields.
+    ``strict_priority`` is kept nested because it has its own trust gate.
+    """
 
     priority: int | None = Field(default=None, description="Priority hint; higher value means higher priority.")
     reason: str | None = Field(
         default=None, description="Why the level was set, e.g. 'user_waiting' (E3: retained for audit)."
     )
-    # More fields may be added in future versions.
+    strict_priority: PriorityHint | None = Field(default=None, description="Strict priority block, if supplied.")
 
 
-class PriorityHint(BaseModel):
-    """Spec-form priority hint (``priority`` / ``strict_priority``).
+class PredictionTool(BaseModel):
+    """Predicted tool invocation (spec ``prediction.next_action.tools[]``)."""
 
-    Stored for forward compatibility only. In particular ``strict_priority``
-    carries an unresolved trust boundary (who may inject it) and must not
-    drive any scheduling decision until that is settled (Phase 3 decision:
-    trust mechanism deferred).
+    name: str | None = Field(default=None, description="Predicted tool name.")
+    expected_duration_s: int | None = Field(default=None, description="Expected tool duration in seconds.")
+
+
+class PredictionNextAction(BaseModel):
+    """Predicted next action (spec ``prediction.next_action``)."""
+
+    state: str | None = Field(default=None, description="Predicted next state; see agent_status states.")
+    tools: list[PredictionTool] = Field(default_factory=list, description="Predicted tools with expected durations.")
+    prob: float | None = Field(default=None, description="Probability of the next action, in [0, 1].")
+
+    @field_validator("state", mode="before")
+    @classmethod
+    def _validate_state(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        value = str(value)
+        if value not in _AGENT_STATES_ALLOWED:
+            logger.warning(
+                "Invalid prediction.next_action.state=%r; expected one of %s. Dropping next_action.state.",
+                value,
+                sorted(_AGENT_STATES_ALLOWED),
+            )
+            return None
+        return value
+
+    @field_validator("prob", mode="before")
+    @classmethod
+    def _validate_prob(cls, value: Any) -> float | None:
+        if value is None:
+            return None
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            logger.warning("Invalid prediction.next_action.prob=%s; treating as unset (None).", value)
+            return None
+        if not 0.0 <= value <= 1.0:
+            logger.warning("prediction.next_action.prob=%s out of [0, 1]; treating as unset (None).", value)
+            return None
+        return value
+
+
+class LatencyControl(BaseModel):
+    """Normalized latency/SLO hint.
+
+    ``latency_sensitivity`` is retained for legacy body clients; the other
+    fields follow the normalized body protocol.
     """
 
-    level: int | None = Field(default=None, description="Priority level; higher value means higher priority.")
-    reason: str | None = Field(default=None, description="Reason the level was set, e.g. 'critical_path'.")
+    latency_sensitivity: int | None = Field(default=None, description="Latency sensitivity hint (ms).")
+    remaining_calls: int | None = Field(default=None, description="Estimated remaining calls after this one.")
+    output_tokens: int | None = Field(default=None, description="Estimated output tokens for this call.")
+    interval_ms: int | None = Field(default=None, description="Estimated gap to the next call in ms.")
+    latency_ms: int | None = Field(default=None, description="Estimated duration of this call in ms.")
+    latency_sensitive: int | None = Field(default=None, description="Latency sensitivity level.")
+    next_action: PredictionNextAction | None = Field(default=None, description="Predicted next action.")
 
 
 class DerivationHint(BaseModel):
@@ -442,11 +502,13 @@ class DerivationHint(BaseModel):
 
 
 class SessionHint(BaseModel):
-    """Spec-form nested ``session`` block.
+    """Normalized ``session`` block inside body ``agent_hint``.
 
-    session_id / parent_session_id participate in the per-field resolution
-    priority (body flat > nested > native harness headers); the remaining fields
-    are stored for the scheduler (Phase 2 consumes derivation / epoch / call_index).
+    session_id / parent_session_id come from the body view: nested session
+    fields override flat body fields, then native harness identity and legacy
+    ``x-parent-session-id`` provide the fallback. The remaining fields
+    (derivation / agent_type / call_index / epoch / state) are consumed by the
+    scheduler and lifecycle controller.
     """
 
     session_id: str | None = Field(default=None, description="Session ID; stable within one context.")
@@ -458,6 +520,25 @@ class SessionHint(BaseModel):
         default=None,
         description="Context version; incremented after context rewrite/compaction.",
     )
+    state: str | None = Field(
+        default=_SESSION_STATE_DEFAULT,
+        description="Normalized lifecycle state: start/pause/resume/stop/compact/append.",
+    )
+
+    @field_validator("state", mode="before")
+    @classmethod
+    def _validate_state(cls, value: Any) -> str | None:
+        if value is None:
+            return _SESSION_STATE_DEFAULT
+        value = str(value)
+        if value not in _SESSION_STATES_ALLOWED:
+            logger.warning(
+                "Invalid session.state=%r; expected one of %s. Treating as unset.",
+                value,
+                sorted(_SESSION_STATES_ALLOWED),
+            )
+            return _SESSION_STATE_DEFAULT
+        return value
 
     @field_validator("call_index", mode="before")
     @classmethod
@@ -497,7 +578,12 @@ class AgentStatusTool(BaseModel):
 
 
 class AgentStatusHint(BaseModel):
-    """Agent lifecycle status (spec ``agent_status``); out-of-band event support lands in Phase 4."""
+    """Legacy agent lifecycle status (``agent_status``).
+
+    Normalized requests carry lifecycle state in ``session.state``. This block
+    remains a legacy request-body fallback and is not the primary in-band
+    control channel.
+    """
 
     state: str = Field(..., description="One of 'pause' / 'resume' / 'running' / 'finalize'.")
     state_since_ms: int | None = Field(default=None, description="Unix ms timestamp when the state was entered.")
@@ -524,51 +610,6 @@ class AgentStatusHint(BaseModel):
         if normalized != value:
             logger.debug("agent_status.state=%r normalized to %r (deprecated alias).", value, normalized)
         return normalized
-
-
-class PredictionTool(BaseModel):
-    """Predicted tool invocation (spec ``prediction.next_action.tools[]``)."""
-
-    name: str | None = Field(default=None, description="Predicted tool name.")
-    expected_duration_s: int | None = Field(default=None, description="Expected tool duration in seconds.")
-
-
-class PredictionNextAction(BaseModel):
-    """Predicted next action (spec ``prediction.next_action``)."""
-
-    state: str | None = Field(default=None, description="Predicted next state; see agent_status states.")
-    tools: list[PredictionTool] = Field(default_factory=list, description="Predicted tools with expected durations.")
-    prob: float | None = Field(default=None, description="Probability of the next action, in [0, 1].")
-
-    @field_validator("state", mode="before")
-    @classmethod
-    def _validate_state(cls, value: Any) -> str | None:
-        if value is None:
-            return None
-        value = str(value)
-        if value not in _AGENT_STATES_ALLOWED:
-            logger.warning(
-                "Invalid prediction.next_action.state=%r; expected one of %s. Dropping next_action.state.",
-                value,
-                sorted(_AGENT_STATES_ALLOWED),
-            )
-            return None
-        return value
-
-    @field_validator("prob", mode="before")
-    @classmethod
-    def _validate_prob(cls, value: Any) -> float | None:
-        if value is None:
-            return None
-        try:
-            value = float(value)
-        except (TypeError, ValueError):
-            logger.warning("Invalid prediction.next_action.prob=%s; treating as unset (None).", value)
-            return None
-        if not 0.0 <= value <= 1.0:
-            logger.warning("prediction.next_action.prob=%s out of [0, 1]; treating as unset (None).", value)
-            return None
-        return value
 
 
 class PredictionHint(BaseModel):
@@ -636,26 +677,27 @@ class AgentHintInfo(BaseModel):
     )
     session_hint: SessionHint | None = Field(
         default=None,
-        description="Nested spec-form session block (derivation / agent_type / call_index / epoch); Phase 2 consumes.",
+        description="Normalized session block inside the body agent_hint.",
     )
     cache_control: CacheControl | None = Field(default=None, description="KV cache control hint.")
     context_management: ContextManagement | None = Field(
-        default=None, description="Context management hint (design-only)."
+        default=None, description="Context management hint; edits may be session-targeted manage requests."
     )
     session_control: SessionControl | None = Field(
         default=None,
         description=(
-            "Session-level lifecycle control (design-only). After "
-            "apply_session_control_autofill, session_control and the injected "
-            "context_management coexist as aliases of the same intent; "
-            "consumers must not act on both."
+            "Legacy session-level lifecycle control. After "
+            "apply_session_control_autofill, session_control is translated into "
+            "context_management; consumers act on context_management only."
         ),
     )
-    latency_control: LatencyControl | None = Field(default=None, description="Latency control hint (design-only).")
-    priority_control: PriorityControl | None = Field(default=None, description="Priority control hint (design-only).")
+    latency_control: LatencyControl | None = Field(default=None, description="Normalized latency and next-action hint.")
+    priority_control: PriorityControl | None = Field(
+        default=None, description="Normalized priority hint (nested or legacy flat form)."
+    )
     agent_status: AgentStatusHint | None = Field(
         default=None,
-        description="Agent lifecycle status from the request; parsed and stored (Phase 4 adds the event channel).",
+        description="Legacy agent lifecycle status; normalized state is session.state.",
     )
     prediction: PredictionHint | None = Field(
         default=None,
@@ -668,8 +710,7 @@ class AgentHintInfo(BaseModel):
     strict_priority: PriorityHint | None = Field(
         default=None,
         description=(
-            "Hard priority from a (future) trusted control plane; trust boundary "
-            "unresolved — parsed and stored, never consumed."
+            "Strict priority from priority_control.strict_priority; trust-gated before any scheduling decision."
         ),
     )
     raw_extra: dict | None = Field(
@@ -693,7 +734,7 @@ def _normalize_spec_range(
       defines): the range is dropped with a WARNING, so no effect point is derived
       from it and the declaration falls back to the no-range default.
 
-    An explicit legacy ``msg_offset`` always wins over the derived value.
+    Canonical ``range.end`` wins over a coexisting legacy ``msg_offset``.
     """
     if not isinstance(data, dict):
         return None, None, None, None
@@ -735,11 +776,10 @@ def _normalize_spec_range(
         derived_msg_offset = range_end
     if msg_offset is not None and derived_msg_offset is not None and msg_offset != derived_msg_offset:
         logger.info(
-            "cache_control has both msg_offset=%s and range(message) end=%s; legacy msg_offset wins.",
+            "cache_control has both msg_offset=%s and range(message) end=%s; range.end wins.",
             msg_offset,
             derived_msg_offset,
         )
-        derived_msg_offset = None
     return range_start, range_end, unit, derived_msg_offset
 
 
@@ -777,57 +817,31 @@ def _finalize_cache_control(
     return cache_control
 
 
-def _parse_cache_control(
-    data: Any,
-    messages: list | None = None,
-) -> CacheControl | None:
-    """Parse the legacy body ``cache_control`` (strictly ephemeral/ttl/msg_offset).
-
-    The Agent-Hint spec fields (``ttl_s``, ``range``) are header-only protocol
-    (X-Agent-Hint); their presence in the body is warned about and ignored so
-    the body schema stays a pure legacy interface.
-    """
-    if not isinstance(data, dict):
-        return None
-    for spec_key in ("ttl_s", "range"):
-        if spec_key in data:
-            logger.warning(
-                "cache_control.%s is a spec field and header-only (X-Agent-Hint); ignoring it in the body.",
-                spec_key,
-            )
-    ttl_explicit = "ttl" in data
-    data = {k: v for k, v in data.items() if k not in _CACHE_SERVER_ONLY_FIELDS}
-    try:
-        cache_control = CacheControl(**data)
-    except Exception as e:
-        logger.warning("Failed to parse cache_control: %s", e)
-        return None
-    cache_control.ttl_explicit = ttl_explicit
-    return _finalize_cache_control(cache_control, messages)
-
-
 def _parse_spec_cache_control(
     data: Any,
     messages: list | None = None,
 ) -> CacheControl | None:
-    """Parse the spec-form ``cache_control`` carried by X-Agent-Hint.
+    """Parse body ``cache_control`` in canonical or legacy form.
 
-    Accepts ``type=ephemeral`` only, ``ttl_s`` (preferred over ``ttl``) and
-    ``range{start,end,unit}`` (``unit=message``, the only protocol value, maps onto
-    the legacy ``msg_offset`` translation; any other unit drops the range).
+    Canonical fields are ``type=ephemeral``, ``ttl_s`` (preferred over legacy
+    ``ttl``) and ``range{start,end,unit}`` (``unit=message``, the only protocol
+    value, maps onto the legacy ``msg_offset`` translation; any other unit drops
+    the range). The same block also accepts legacy ``ttl``/``msg_offset``.
     """
     if isinstance(data, list):
         if not data:
             return None
         if len(data) > 1:
             logger.warning(
-                "X-Agent-Hint carries %d cache_control entries; using the first (multi-entry not supported yet).",
+                "agent_hint carries %d cache_control entries; using the first (multi-entry not supported yet).",
                 len(data),
             )
         data = data[0]
+    if data is None:
+        return None
     if not isinstance(data, dict):
         logger.warning(
-            "X-Agent-Hint cache_control is not a dict (got %s); ignoring.",
+            "agent_hint.cache_control is not a dict (got %s); ignoring.",
             type(data).__name__,
         )
         return None
@@ -1023,108 +1037,139 @@ def _parse_session_control(data: Any) -> SessionControl | None:
         return None
 
 
-class _SessionControlStatus(Enum):
-    """Classification of raw agent_hint.session_control for the shared decision path."""
+class _SessionIntentSource(Enum):
+    """Which hint field supplies the effective session-lifecycle intent."""
 
-    ABSENT = auto()  # agent_hint is not a dict or carries no session_control key
-    MALFORMED = auto()  # session_control is present but not a dict
-    CONFLICT = auto()  # coexists with explicit context_management; context_management wins
-    INVALID_TYPE = auto()  # type not in _SESSION_CONTROL_TYPES_ALLOWED
-    START = auto()  # type == "start": keep the hint, inject nothing
-    ACTIONABLE = auto()  # type in _SESSION_CONTROL_EDIT_TYPES: translate into a manage-request
+    ABSENT = auto()
+    EXPLICIT = auto()
+    CANONICAL = auto()
+    LEGACY = auto()
 
 
-def _resolve_session_control(
-    agent_hint_data: Any,
-) -> tuple[_SessionControlStatus, Any, str]:
-    """Classify raw agent_hint.session_control in a single place.
+@dataclass(frozen=True)
+class _SessionIntent:
+    """Shared session-lifecycle classification for validation and autofill."""
 
-    Single source of truth for both ``apply_session_control_autofill``
-    (mutating translation) and ``session_control_implies_manage_request``
-    (pure predicate), so dict checks, the context_management mutual-exclusion
-    rule, and type normalization/validation cannot drift between the two
-    call paths.
+    source: _SessionIntentSource
+    action: str | None = None
+    raw_type: Any = None
 
-    Returns ``(status, raw_type, type_value)``:
 
-    - ``raw_type`` — the original value as it appeared in the request
-      (preserved for diagnostic logging under CONFLICT / INVALID_TYPE).
-    - ``type_value`` — the normalized string used for white-list checks,
-      routing decisions, and the INFO log of valid translations. Empty
-      string when ``raw_type`` is missing/None.
+def _resolve_session_intent(agent_hint_data: Any) -> _SessionIntent:
+    """Resolve session intent with precedence explicit CM > session.state > legacy.
 
-    Mutual-exclusion rule: a raw context_management only conflicts with
-    session_control when it constitutes a *valid* session-targeted manage
-    request (i.e. ``_has_manage_request_session_edit`` holds). An invalid
-    / empty / non-dict context_management does not block session_control;
-    it will be dropped by ``_parse_context_management`` anyway, so falling
-    through to the ACTIONABLE / START branches keeps the client intent
-    intact instead of silently downgrading the request to plain inference.
+    A valid canonical ``session.state`` wins over any legacy ``session_control``
+    value, including malformed or conflicting ones. Only a genuinely invalid
+    or absent canonical state falls back to the legacy field.
     """
-    if not isinstance(agent_hint_data, dict) or "session_control" not in agent_hint_data:
-        return _SessionControlStatus.ABSENT, None, ""
+    if not isinstance(agent_hint_data, dict):
+        return _SessionIntent(_SessionIntentSource.ABSENT)
+
+    if _has_manage_request_session_edit(agent_hint_data):
+        return _SessionIntent(_SessionIntentSource.EXPLICIT, action="explicit")
+
+    session = agent_hint_data.get("session")
+    state = session.get("state") if isinstance(session, dict) else None
+    if isinstance(state, str) and state in _SESSION_STATES_ALLOWED:
+        action = state if state in _SESSION_CONTROL_EDIT_TYPES else None
+        return _SessionIntent(_SessionIntentSource.CANONICAL, action=action, raw_type=state)
+
+    if "session_control" not in agent_hint_data:
+        return _SessionIntent(_SessionIntentSource.ABSENT)
     sc_data = agent_hint_data.get("session_control")
     if not isinstance(sc_data, dict):
-        return _SessionControlStatus.MALFORMED, None, ""
-    if "context_management" in agent_hint_data and _has_manage_request_session_edit(agent_hint_data):
-        return _SessionControlStatus.CONFLICT, sc_data.get("type"), ""
+        return _SessionIntent(_SessionIntentSource.LEGACY)
     raw_type = sc_data.get("type")
     type_value = str(raw_type) if raw_type is not None else ""
     if type_value not in _SESSION_CONTROL_TYPES_ALLOWED:
-        return _SessionControlStatus.INVALID_TYPE, raw_type, ""
-    return (
-        _SessionControlStatus.START if type_value == "start" else _SessionControlStatus.ACTIONABLE,
-        raw_type,
-        type_value,
-    )
+        return _SessionIntent(_SessionIntentSource.LEGACY, raw_type=raw_type)
+    action = type_value if type_value in _SESSION_CONTROL_EDIT_TYPES else None
+    return _SessionIntent(_SessionIntentSource.LEGACY, action=action, raw_type=raw_type)
+
+
+def _append_session_edit(agent_hint: dict, action: str) -> None:
+    edit = {"type": _SESSION_CONTROL_EDIT_TYPES[action], "target": "session"}
+    existing = agent_hint.get("context_management")
+    if isinstance(existing, dict):
+        merged = dict(existing)
+        raw_edits = existing.get("edits")
+        edits = list(raw_edits) if isinstance(raw_edits, list) else []
+        if not any(
+            isinstance(item, dict)
+            and item.get("type") == edit["type"]
+            and item.get("target", _EDIT_TARGET_DEFAULT) == _EDIT_TARGET_DEFAULT
+            for item in edits
+        ):
+            edits.append(edit)
+        merged["manage_request"] = True
+        merged["edits"] = edits
+        agent_hint["context_management"] = merged
+    else:
+        agent_hint["context_management"] = {
+            "manage_request": True,
+            "edits": [edit],
+        }
 
 
 def apply_session_control_autofill(request_json: dict) -> None:
-    """Translate agent_hint.session_control into agent_hint.context_management.
+    """Translate session lifecycle intent into agent_hint.context_management.
 
-    Mutates ``request_json`` in place — the caller shares the same
-    ``agent_hint`` sub-dict with ``req_data`` via a shallow copy, so the
-    injected context_management is visible to every downstream consumer
-    (ensure_minimum_messages_for_session_edits, parse_agent_hint,
-    attach_block_offsets).
-
-    Rules (classification itself is delegated to _resolve_session_control):
-
-    - session_control and context_management are mutually exclusive; when both
-      are present, context_management wins and session_control is dropped.
-    - invalid / non-dict session_control is dropped.
-    - pause / stop / compact / resume inject a session-targeted manage-request
-      (offload / evict / evict / prefetch); 'start' only keeps the parsed hint.
+    Precedence is a valid session-targeted context_management, then a valid
+    canonical ``session.state``, then legacy ``session_control``. Canonical
+    intent never writes a synthetic legacy ``session_control`` back into the
+    request. pause / stop / compact / resume inject offload / evict / evict /
+    prefetch only when no explicit session edit already exists.
     """
     if not isinstance(request_json, dict):
         return
     agent_hint = request_json.get("agent_hint")
-    status, raw_type, type_value = _resolve_session_control(agent_hint)
-    if status is _SessionControlStatus.ABSENT:
+    if not isinstance(agent_hint, dict):
         return
 
+    intent = _resolve_session_intent(agent_hint)
     raw_session_id = agent_hint.get("session_id")
 
-    if status is _SessionControlStatus.MALFORMED:
+    if intent.source is _SessionIntentSource.ABSENT:
+        return
+
+    if intent.source is _SessionIntentSource.EXPLICIT:
+        if "session_control" in agent_hint:
+            logger.warning(
+                "agent_hint contains both session_control and context_management; "
+                "keeping context_management and dropping session_control. session_id=%s",
+                raw_session_id,
+            )
+            agent_hint.pop("session_control", None)
+        return
+
+    if intent.source is _SessionIntentSource.CANONICAL:
+        if "session_control" in agent_hint:
+            logger.warning(
+                "agent_hint contains both session.state=%r and session_control; "
+                "keeping session.state and dropping session_control. session_id=%s",
+                intent.raw_type,
+                raw_session_id,
+            )
+            agent_hint.pop("session_control", None)
+        if intent.action is not None:
+            _append_session_edit(agent_hint, intent.action)
+        return
+
+    if "session_control" not in agent_hint:
+        return
+    sc_data = agent_hint.get("session_control")
+    if not isinstance(sc_data, dict):
         logger.warning(
             "agent_hint.session_control=%r is not a dict; dropping session_control. session_id=%s",
-            agent_hint.get("session_control"),
+            sc_data,
             raw_session_id,
         )
         agent_hint.pop("session_control", None)
         return
 
-    if status is _SessionControlStatus.CONFLICT:
-        logger.warning(
-            "agent_hint contains both session_control(type=%r) and context_management; "
-            "keeping context_management and dropping session_control. session_id=%s",
-            raw_type,
-            raw_session_id,
-        )
-        agent_hint.pop("session_control", None)
-        return
-
-    if status is _SessionControlStatus.INVALID_TYPE:
+    raw_type = sc_data.get("type")
+    type_value = str(raw_type) if raw_type is not None else ""
+    if type_value not in _SESSION_CONTROL_TYPES_ALLOWED:
         logger.warning(
             "Unsupported session_control.type=%r; expected one of %s. Dropping session_control. session_id=%s",
             raw_type,
@@ -1139,24 +1184,14 @@ def apply_session_control_autofill(request_json: dict) -> None:
         type_value,
         raw_session_id,
     )
-
-    if status is _SessionControlStatus.START:
-        return
-
-    agent_hint["context_management"] = {
-        "manage_request": True,
-        "edits": [{"type": _SESSION_CONTROL_EDIT_TYPES[type_value], "target": "session"}],
-    }
+    if intent.action is not None:
+        _append_session_edit(agent_hint, intent.action)
 
 
 def session_control_implies_manage_request(agent_hint_data: Any) -> bool:
-    """Return True when a raw agent_hint session_control implies a manage-request.
-
-    Only pause / stop / compact / resume imply context management; 'start' does
-    not. When a raw context_management block is also present it takes
-    precedence (mutual exclusion), so this returns False.
-    """
-    return _resolve_session_control(agent_hint_data)[0] is _SessionControlStatus.ACTIONABLE
+    """Return True when legacy session_control is the effective actionable intent."""
+    intent = _resolve_session_intent(agent_hint_data)
+    return intent.source is _SessionIntentSource.LEGACY and intent.action is not None
 
 
 def _has_manage_request_session_edit(agent_hint_data: Any) -> bool:
@@ -1180,29 +1215,114 @@ def _has_manage_request_session_edit(agent_hint_data: Any) -> bool:
     return any(isinstance(edit, dict) and edit.get("target", "session") == "session" for edit in edits)
 
 
+def _session_state_implies_manage_request(agent_hint_data: Any) -> bool:
+    """Return True when canonical session.state is the effective actionable intent."""
+    intent = _resolve_session_intent(agent_hint_data)
+    return intent.source is _SessionIntentSource.CANONICAL and intent.action is not None
+
+
 def agent_hint_implies_manage_request(agent_hint_data: Any) -> bool:
-    """Return True when a raw agent_hint qualifies the request as a manage-request.
+    """Return True when the effective resolved session intent needs management.
 
-    True when either the explicit context_management path holds (manage_request
-    is true and at least one edit targets 'session') or the session_control
-    path holds (pause / stop / compact / resume without a conflicting
-    context_management).
+    Uses the same precedence as autofill: an explicit session-targeted
+    context_management wins over canonical session.state, which wins over the
+    legacy session_control field.
     """
-    return _has_manage_request_session_edit(agent_hint_data) or session_control_implies_manage_request(agent_hint_data)
+    return _resolve_session_intent(agent_hint_data).action is not None
 
 
-def _parse_priority_control(data: dict) -> PriorityControl | None:
-    priority_control = None
-    if isinstance(data, dict):
-        try:
-            reason = data.get("reason")
-            priority_control = PriorityControl(
-                priority=data.get("priority"),
-                reason=reason if isinstance(reason, str) else None,
-            )
-        except Exception as e:
-            logger.warning("Failed to parse priority_control: %s", e)
-    return priority_control
+def _parse_priority_control(data: Any) -> PriorityControl | None:
+    """Parse normalized or legacy priority_control; None when nothing usable.
+
+    Normalized form: ``{"priority": {"level": 3, "reason": "..."},
+    "strict_priority": {"level": 3, "reason": "..."}}``. Legacy body form:
+    ``{"priority": 3, "reason": "..."}``. Both are flattened to the existing
+    int/reason fields so scheduler consumers keep their contract.
+    """
+    if not isinstance(data, dict):
+        return None
+    priority_value = data.get("priority")
+    reason = None
+    level = None
+    if isinstance(priority_value, dict):
+        priority_hint = _parse_priority_hint(priority_value)
+        if priority_hint is not None:
+            level = priority_hint.level
+            reason = priority_hint.reason
+    elif priority_value is not None:
+        level = _finite_int(priority_value, "priority_control.priority")
+        reason_value = data.get("reason")
+        reason = reason_value if isinstance(reason_value, str) else None
+    else:
+        reason_value = data.get("reason")
+        reason = reason_value if isinstance(reason_value, str) else None
+
+    strict_priority = _parse_priority_hint(data.get("strict_priority"))
+    if level is None and reason is None and strict_priority is None:
+        return None
+    return PriorityControl(priority=level, reason=reason, strict_priority=strict_priority)
+
+
+def _parse_next_action(data: Any) -> PredictionNextAction | None:
+    """Parse a ``next_action`` block shared by prediction and latency_control."""
+    if not isinstance(data, dict):
+        return None
+    tools: list[PredictionTool] = []
+    tools_data = data.get("tools")
+    if isinstance(tools_data, list):
+        for entry in tools_data:
+            if not isinstance(entry, dict):
+                logger.warning("Ignoring non-dict next_action.tools entry: %r", entry)
+                continue
+            expected_duration_s = entry.get("expected_duration_s")
+            if expected_duration_s is not None:
+                expected_duration_s = max(
+                    0, _finite_int(expected_duration_s, "next_action.tools[].expected_duration_s") or 0
+                )
+            try:
+                tools.append(PredictionTool(name=entry.get("name"), expected_duration_s=expected_duration_s))
+            except ValidationError as exc:
+                logger.warning("Invalid next_action.tools entry %r; dropping the entry: %s", entry, exc)
+    elif tools_data is not None:
+        logger.warning("next_action.tools=%r is not a list; dropping tools.", tools_data)
+    try:
+        return PredictionNextAction(state=data.get("state"), prob=data.get("prob"), tools=tools)
+    except Exception as e:
+        logger.warning("Failed to parse next_action: %s", e)
+        return None
+
+
+def _parse_latency_control(data: Any) -> LatencyControl | None:
+    """Parse normalized latency_control with legacy ``latency_sensitivity`` fallback."""
+    if not isinstance(data, dict):
+        return None
+    fields = (
+        "remaining_calls",
+        "output_tokens",
+        "interval_ms",
+        "latency_ms",
+        "latency_sensitive",
+        "latency_sensitivity",
+    )
+    parsed: dict[str, int | None] = {}
+    for key in fields:
+        value = data.get(key)
+        if value is None:
+            parsed[key] = None
+            continue
+        number = _finite_int(value, f"latency_control.{key}")
+        if number is not None and number < 0:
+            logger.warning("latency_control.%s=%s less than 0; treating as unset.", key, number)
+            number = None
+        parsed[key] = number
+    if parsed["latency_sensitivity"] is None and parsed["latency_ms"] is not None:
+        # Normalized protocol uses latency_ms; existing scheduler consumers read
+        # latency_sensitivity, so expose the same value through the legacy slot.
+        parsed["latency_sensitivity"] = parsed["latency_ms"]
+    next_action = _parse_next_action(data.get("next_action"))
+    if all(value is None for value in parsed.values()) and next_action is None:
+        return None
+    return LatencyControl(**parsed, next_action=next_action)
 
 
 def apply_strict_priority_trust(
@@ -1234,6 +1354,8 @@ def apply_strict_priority_trust(
             agent_hint_info.strict_priority.reason,
         )
         agent_hint_info.strict_priority = None
+        if agent_hint_info.priority_control is not None:
+            agent_hint_info.priority_control.strict_priority = None
         agent_hint_info.strict_priority_trusted = False
         return False
     agent_hint_info.strict_priority_trusted = True
@@ -1241,23 +1363,19 @@ def apply_strict_priority_trust(
 
 
 def _finite_int(value: Any, field: str, default: Any = None) -> Any:
-    """Convert ``value`` to int defensively.
+    """Convert ``value`` defensively with the middleware's strict JSON integer rules.
 
-    Rejects non-finite floats (json ``1e999`` decodes to ``inf``; ``int(inf)``
-    raises ``OverflowError``, which is not a ``ValueError``) and any conversion
-    failure, warning and returning ``default`` instead — a malformed optional
-    hint must never break request parsing.
+    Booleans, numeric strings, fractional and non-finite numbers are rejected so
+    the same wire value cannot parse differently on the rate-limit and scheduler
+    paths. A malformed optional hint warns and returns ``default``.
     """
     if value is None:
         return default
-    try:
-        if isinstance(value, float) and not math.isfinite(value):
-            logger.warning("Invalid %s=%r (non-finite); treating as unset.", field, value)
-            return default
-        return int(value)
-    except (TypeError, ValueError, OverflowError):
+    parsed = _as_int(value)
+    if parsed is None:
         logger.warning("Invalid %s=%r; treating as unset.", field, value)
         return default
+    return parsed
 
 
 def _parse_priority_hint(data: Any) -> PriorityHint | None:
@@ -1271,6 +1389,31 @@ def _parse_priority_hint(data: Any) -> PriorityHint | None:
     if reason is not None and not isinstance(reason, str):
         logger.warning("Invalid priority reason=%r; treating as unset.", reason)
         reason = None
+    if level is None and reason is None:
+        return None
+    return PriorityHint(level=level, reason=reason)
+
+
+def _priority_hint_from_control(priority_value: Any, reason_value: Any = None) -> PriorityHint | None:
+    """Parse one priority_control priority source in normalized or legacy form."""
+    if isinstance(priority_value, dict):
+        parsed = _parse_priority_hint(priority_value)
+        if parsed is not None and parsed.reason is None and isinstance(reason_value, str):
+            return PriorityHint(level=parsed.level, reason=reason_value)
+        return parsed
+    level = None
+    if priority_value is not None:
+        level = _finite_int(priority_value, "priority_control.priority")
+    reason = reason_value if isinstance(reason_value, str) else None
+    if level is None and reason is None:
+        return None
+    return PriorityHint(level=level, reason=reason)
+
+
+def _merge_priority_hints(*sources: PriorityHint | None) -> PriorityHint | None:
+    """Merge priority hints per field; earlier sources win over later fallbacks."""
+    level = next((source.level for source in sources if source is not None and source.level is not None), None)
+    reason = next((source.reason for source in sources if source is not None and source.reason is not None), None)
     if level is None and reason is None:
         return None
     return PriorityHint(level=level, reason=reason)
@@ -1309,6 +1452,7 @@ def _parse_session_hint(data: Any) -> SessionHint | None:
             agent_type=_optional_str("agent_type"),
             call_index=data.get("call_index"),
             epoch=data.get("epoch"),
+            state=data.get("state"),
         )
     except Exception as e:
         logger.warning("Failed to parse session hint: %s", e)
@@ -1421,15 +1565,16 @@ def _resolve_session_ids(
     Resolve and normalize session_id / parent_session_id.
 
     Per-field priority:
-      1. The flat field in agent_hint (request body).
-      2. The nested spec ``session{}`` block (X-Agent-Hint only).
+      1. The nested ``session{}`` block in the body ``agent_hint`` (canonical).
+      2. The flat field in body ``agent_hint`` (legacy compatibility fallback).
       3. Native harness identity (Responses body, Claude Code, Codex, DSH,
          OpenCode) normalized as one complete source.
       4. Legacy x-parent-session-id fallback when no native harness session
          identity was selected.
 
-    The body-first order matches the wire merge (body wins): a body session id
-    must not be overridden by the header payload of the same request.
+    The normalized protocol is body-only; step 3 keeps the pre-normalization
+    session-id headers working for clients that have not moved them into the
+    body yet.
 
     Complement rule (single-agent clients typically send only one):
       - Only session_id valid         -> parent_session_id := session_id.
@@ -1452,8 +1597,12 @@ def _resolve_session_ids(
 
     nested_session_id = nested.session_id if nested is not None else None
     nested_parent_session_id = nested.parent_session_id if nested is not None else None
-    session_id = agent_hint_data.get("session_id")
-    parent_session_id = agent_hint_data.get("parent_session_id")
+    flat_session_id = agent_hint_data.get("session_id")
+    flat_parent_session_id = agent_hint_data.get("parent_session_id")
+    session_id = nested_session_id if _is_valid_session_id(nested_session_id) else flat_session_id
+    parent_session_id = (
+        nested_parent_session_id if _is_valid_session_id(nested_parent_session_id) else flat_parent_session_id
+    )
     # Distinguish "client didn't send" from "client sent but invalid"; only the
     # latter (or present headers) should warn — avoids log spam on plain
     # requests without agent_hint.
@@ -1468,27 +1617,14 @@ def _resolve_session_ids(
     parent_source = None
 
     if _is_valid_session_id(session_id):
-        if _is_valid_session_id(nested_session_id) and session_id == nested_session_id:
-            session_source = SOURCE_X_AGENT_HINT
-        else:
-            session_source = SOURCE_AGENT_HINT
+        session_source = SOURCE_AGENT_HINT
     else:
         session_id = None
 
     if _is_valid_session_id(parent_session_id):
-        if _is_valid_session_id(nested_parent_session_id) and parent_session_id == nested_parent_session_id:
-            parent_source = SOURCE_X_AGENT_HINT
-        else:
-            parent_source = SOURCE_AGENT_HINT
+        parent_source = SOURCE_AGENT_HINT
     else:
         parent_session_id = None
-
-    if session_id is None and _is_valid_session_id(nested_session_id):
-        session_id = nested_session_id
-        session_source = SOURCE_X_AGENT_HINT
-    if parent_session_id is None and _is_valid_session_id(nested_parent_session_id):
-        parent_session_id = nested_parent_session_id
-        parent_source = SOURCE_X_AGENT_HINT
 
     native_session_used = False
     if session_id is None and native_identity is not None:
@@ -1540,24 +1676,21 @@ def _resolve_session_ids(
 def parse_agent_hint(
     request_json: dict,
     headers: dict | None = None,
-    header_hint: dict | None = None,
     request_path: str | None = None,
 ) -> AgentHintInfo:
-    """Parse the request's agent hint into :class:`AgentHintInfo`.
+    """Parse the request body's ``agent_hint`` into :class:`AgentHintInfo`.
 
-    Two input channels exist with a strict protocol boundary:
+    ``request_json["agent_hint"]`` is the only carrier for normalized fields:
+    ``session``, ``context_management``, ``latency_control``,
+    ``priority_control`` and ``cache_control``. Canonical nested blocks win
+    over legacy flat body fields; there is no cross-header merge.
 
-    - ``header_hint`` — the decoded ``X-Agent-Hint`` payload (spec protocol,
-      produced by :func:`apply_agent_hint_header`). Spec-form blocks (nested
-      ``session``, ``agent_status``, ``prediction``, ``strict_priority``,
-      spec ``cache_control``) are read from here ONLY.
-    - ``request_json["agent_hint"]`` — the legacy body block; its schema is
-      frozen (flat session ids, ephemeral cache_control, context/session
-      control, latency/priority control).
-
-    Per-field session-id priority: body flat fields > header nested
-    ``session{}`` > native harness identity (Responses body, Claude Code,
-    Codex, DSH, OpenCode).
+    Unknown body fields are preserved in ``raw_extra`` so external extensions
+    can be carried through without changing the schema: top-level keys by name,
+    fields inside known blocks by dotted path (for example
+    ``session.vendor_flag``). Per-field session-id priority: nested
+    ``session{}`` > flat body fields > native harness identity > legacy
+    ``x-parent-session-id`` fallback.
     """
     agent_hint_data = request_json.get("agent_hint", {}) if isinstance(request_json, dict) else {}
     if not isinstance(agent_hint_data, dict):
@@ -1571,22 +1704,52 @@ def parse_agent_hint(
     messages = request_json.get("messages") if isinstance(request_json, dict) else None
     tools = request_json.get("tools") if isinstance(request_json, dict) else None
 
-    strict_priority = None
-    agent_status = None
-    prediction = None
-    spec_cache_control = None
-    nested_session = None
-    if header_hint is not None:
-        # Spec-form blocks travel ONLY in the X-Agent-Hint header (the body
-        # agent_hint block stays a pure legacy interface).
-        nested_session = _parse_session_hint(header_hint.get("session"))
-        agent_status = _parse_agent_status(header_hint.get("agent_status"))
-        prediction = _parse_prediction(header_hint.get("prediction"))
-        strict_priority = _parse_priority_hint(header_hint.get("strict_priority"))
-        spec_cache_control = _parse_spec_cache_control(
-            header_hint.get("cache_control"),
-            messages=messages,
+    def _canonical_block(key: str) -> Any:
+        body_value = agent_hint_data.get(key)
+        return body_value if isinstance(body_value, dict) else None
+
+    def _canonical_priority_control() -> dict | None:
+        """Merge canonical priority_control over its top-level legacy fallback."""
+        body_block = agent_hint_data.get("priority_control")
+        body_priority = body_block.get("priority") if isinstance(body_block, dict) else None
+        body_reason = body_block.get("reason") if isinstance(body_block, dict) else None
+        priority = _merge_priority_hints(
+            _priority_hint_from_control(body_priority, body_reason),
+            _priority_hint_from_control(agent_hint_data.get("priority")),
         )
+        strict_priority = _merge_priority_hints(
+            _parse_priority_hint(body_block.get("strict_priority") if isinstance(body_block, dict) else None),
+            _parse_priority_hint(agent_hint_data.get("strict_priority")),
+        )
+        merged: dict[str, Any] = {}
+        if priority is not None:
+            merged["priority"] = {"level": priority.level, "reason": priority.reason}
+        if strict_priority is not None:
+            merged["strict_priority"] = {"level": strict_priority.level, "reason": strict_priority.reason}
+        return merged or None
+
+    nested_session = _parse_session_hint(_canonical_block("session"))
+    agent_status = _parse_agent_status(_canonical_block("agent_status"))
+    prediction = _parse_prediction(_canonical_block("prediction"))
+
+    cache_entry = agent_hint_data.get("cache_control")
+    first_cache_entry = cache_entry[0] if isinstance(cache_entry, list) and cache_entry else cache_entry
+    cache_control = _parse_spec_cache_control(
+        cache_entry,
+        messages=messages,
+    )
+
+    context_management = _parse_context_management(
+        _canonical_block("context_management"),
+        messages=messages,
+        tools=tools,
+    )
+
+    session_control = _parse_session_control(_canonical_block("session_control"))
+
+    latency_control = _parse_latency_control(_canonical_block("latency_control"))
+
+    priority_control = _parse_priority_control(_canonical_priority_control())
 
     session_id, parent_session_id, session_source = _resolve_session_ids(
         agent_hint_data,
@@ -1596,35 +1759,60 @@ def parse_agent_hint(
         request_path=request_path,
     )
 
-    cache_control = _parse_cache_control(
-        agent_hint_data.get("cache_control"),
-        messages=messages,
-    )
-    if cache_control is None and spec_cache_control is not None:
-        cache_control = spec_cache_control
-
-    context_management = _parse_context_management(
-        agent_hint_data.get("context_management"),
-        messages=messages,
-        tools=tools,
-    )
-
-    session_control = _parse_session_control(agent_hint_data.get("session_control"))
-
-    latency_control = None
-    lc_data = agent_hint_data.get("latency_control")
-    if isinstance(lc_data, dict):
-        try:
-            latency_control = LatencyControl(latency_sensitivity=lc_data.get("latency_sensitivity"))
-        except Exception as e:
-            logger.warning("Failed to parse latency_control: %s", e)
-
-    priority_control = _parse_priority_control(agent_hint_data.get("priority_control"))
-
     raw_extra = {}
     for key, value in agent_hint_data.items():
         if key not in _AGENT_HINT_KNOWN_FIELDS:
             raw_extra[key] = value
+
+    # Preserve extension fields inside known blocks as well. They are keyed by
+    # dotted path so an extension cannot shadow a canonical field. This is
+    # intentionally best-effort: unknown values are copied verbatim and never
+    # affect parsing of the known protocol fields.
+    nested_models = {
+        SessionHint: {"derivation": DerivationHint},
+        ContextManagement: {"edits": ContextEdit},
+        LatencyControl: {"next_action": PredictionNextAction},
+        PriorityControl: {"priority": PriorityHint, "strict_priority": PriorityHint},
+        PredictionHint: {"next_action": PredictionNextAction},
+        PredictionNextAction: {"tools": PredictionTool},
+        AgentStatusHint: {"tools": AgentStatusTool},
+    }
+
+    def _collect_block_extra(block: Any, model_cls: type, prefix: str) -> None:
+        if not isinstance(block, dict):
+            return
+        known = model_cls.model_fields
+        spec_keys = {"ttl_s", "range"} if model_cls is CacheControl else set()
+        for key, value in block.items():
+            if key not in known and key not in spec_keys:
+                raw_extra[f"{prefix}.{key}"] = copy.deepcopy(value)
+        if model_cls is CacheControl and isinstance(block.get("range"), dict):
+            for key, value in block["range"].items():
+                if key not in {"start", "end", "unit"}:
+                    raw_extra[f"{prefix}.range.{key}"] = copy.deepcopy(value)
+        for field_name, child_cls in nested_models.get(model_cls, {}).items():
+            child = block.get(field_name)
+            if isinstance(child, list):
+                for index, entry in enumerate(child):
+                    _collect_block_extra(entry, child_cls, f"{prefix}.{field_name}[{index}]")
+            elif isinstance(child, dict):
+                _collect_block_extra(child, child_cls, f"{prefix}.{field_name}")
+
+    block_models = {
+        "session": SessionHint,
+        "context_management": ContextManagement,
+        "latency_control": LatencyControl,
+        "priority_control": PriorityControl,
+        "cache_control": CacheControl,
+        "session_control": SessionControl,
+        "agent_status": AgentStatusHint,
+        "prediction": PredictionHint,
+        "strict_priority": PriorityHint,
+        "priority": PriorityHint,
+    }
+    for block_key, model_cls in block_models.items():
+        block = first_cache_entry if block_key == "cache_control" else _canonical_block(block_key)
+        _collect_block_extra(block, model_cls, block_key)
 
     return AgentHintInfo(
         session_id=session_id,
@@ -1636,7 +1824,7 @@ def parse_agent_hint(
         session_control=session_control,
         latency_control=latency_control,
         priority_control=priority_control,
-        strict_priority=strict_priority,
+        strict_priority=priority_control.strict_priority if priority_control is not None else None,
         agent_status=agent_status,
         prediction=prediction,
         raw_extra=raw_extra,
@@ -1650,14 +1838,61 @@ _DEFAULT_USER_MESSAGE: dict[str, str] = {"role": "user", "content": "context man
 def ensure_minimum_messages_for_session_edits(
     request_json: dict,
     req_data: dict,
+    api: str | None = None,
 ) -> None:
     agent_hint_data = request_json.get("agent_hint", {}) if isinstance(request_json, dict) else {}
     if not _has_manage_request_session_edit(agent_hint_data):
         return
 
+    path = (api or "").split("?", 1)[0].rstrip("/")
+    if path.endswith("/completions") and not path.endswith("/chat/completions"):
+        return
+
+    if path.endswith("/responses"):
+        input_value = request_json.get("input")
+        if input_value is None:
+            new_list = [dict(_DEFAULT_USER_MESSAGE)]
+            request_json["input"] = new_list
+            req_data["input"] = new_list
+            logger.warning(
+                "Injecting default user input for manage_request=true session-targeted edit "
+                "into missing Responses input."
+            )
+        elif isinstance(input_value, str) and input_value == "":
+            value = _DEFAULT_USER_MESSAGE["content"]
+            request_json["input"] = value
+            req_data["input"] = value
+            logger.warning(
+                "Injecting default user input for manage_request=true session-targeted edit "
+                "into empty Responses string input."
+            )
+        elif isinstance(input_value, list) and len(input_value) == 0:
+            input_value.append(dict(_DEFAULT_USER_MESSAGE))
+            logger.warning(
+                "Injecting default user input for manage_request=true session-targeted edit "
+                "into empty Responses input list."
+            )
+        return
+
     messages = request_json.get("messages")
+    if path.endswith("/messages"):
+        if messages is None:
+            new_list = [dict(_DEFAULT_USER_MESSAGE)]
+            request_json["messages"] = new_list
+            req_data["messages"] = new_list
+            logger.warning(
+                "Injecting default user message into missing messages list for "
+                "manage_request=true session-targeted edit."
+            )
+        elif isinstance(messages, list) and len(messages) == 0:
+            messages.append(dict(_DEFAULT_USER_MESSAGE))
+            logger.warning(
+                "Injecting default user message into empty messages list for manage_request=true session-targeted edit."
+            )
+        return
+
     if messages is None:
-        new_list = [_DEFAULT_SYSTEM_MESSAGE, _DEFAULT_USER_MESSAGE]
+        new_list = [dict(_DEFAULT_SYSTEM_MESSAGE), dict(_DEFAULT_USER_MESSAGE)]
         request_json["messages"] = new_list
         req_data["messages"] = new_list
         logger.warning(
@@ -1667,11 +1902,10 @@ def ensure_minimum_messages_for_session_edits(
         )
         return
     if isinstance(messages, list) and len(messages) == 0:
-        messages.append(_DEFAULT_SYSTEM_MESSAGE)
-        messages.append(_DEFAULT_USER_MESSAGE)
+        messages.append(dict(_DEFAULT_SYSTEM_MESSAGE))
+        messages.append(dict(_DEFAULT_USER_MESSAGE))
         logger.warning(
             "Injecting default system and user message into empty messages list "
             "for manage_request=true session-targeted edit; "
             "prevents apply_chat_template out-of-bounds crash downstream."
         )
-        return

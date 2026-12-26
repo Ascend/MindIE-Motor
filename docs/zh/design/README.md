@@ -22,4 +22,4 @@ Coordinator 调度热路径（Rust POSIX SHM 多进程原子记账、无独立 S
 
 Docker-only 多容器场景下的原地 PD 角色配比切换（心跳冻结、`/metrics` 排空、端口复用及新旧 `instance_id` 切换策略）见 [原地 PD 角色切换](pd_role_switch.md)。
 
-Agent Hint 推理侧支持（会话亲和、优先级准入、agent_status 带外通道与 cache_control 声明生命周期）见 [Agent Hint 推理侧支持：会话亲和与调度控制链路](agent_hint.md)，验证记录见 [Agent Hint 验证记录](agent_hint_verification.md)。
+Agent Hint 推理侧支持（会话亲和、优先级准入、带内 `session.state` 生命周期与 cache_control 声明生命周期）见 [Agent Hint 推理侧支持：会话亲和与调度控制链路](agent_hint.md)，验证记录见 [Agent Hint 验证记录](agent_hint_verification.md)。

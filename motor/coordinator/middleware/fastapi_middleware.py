@@ -12,13 +12,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+import msgspec
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from motor.common.logger import get_logger
 from motor.coordinator.domain.agent_hint_wire import (
-    extract_priority_from_hint_headers,
-    extract_strict_priority_from_hint_headers,
+    extract_priority_from_agent_hint,
+    extract_strict_priority_from_agent_hint,
     strict_priority_trusted,
 )
 from motor.config.coordinator import default_rate_limit_skip_paths
@@ -26,6 +27,16 @@ from motor.config.coordinator import default_rate_limit_skip_paths
 from .rate_limiter import SimpleRateLimiter
 
 logger = get_logger(__name__)
+
+
+class _AgentHintEnvelope(msgspec.Struct):
+    """Decode only the top-level hint; msgspec skips other (possibly large) fields."""
+
+    agent_hint: Any = None
+
+
+class _BodyReadDisconnected(Exception):
+    """The client disconnected before the full request body arrived."""
 
 
 @dataclass
@@ -109,21 +120,22 @@ class SimpleRateLimitMiddleware:
             "start_time": time.time(),
         }
 
-    def _extract_request_data(self, scope: Scope) -> dict[str, Any]:
-        """Extract basic request info (path, method, timestamp, hint priority) from the ASGI scope.
+    def _extract_request_data(self, scope: Scope, agent_hint: object = None) -> dict[str, Any]:
+        """Extract basic request info and body-hint priority for the limiter.
 
-        Priority comes from the X-Agent-Hint header only (spec protocol is
-        header-only); the body is never read here — the receive channel must be
-        forwarded to the downstream app untouched. ``strict_priority`` is the
-        hard-priority level and is only exposed when the request passes the
-        WP-E2 trust rule (enabled + matching X-Strict-Priority-Token);
-        untrusted claims never reach the limiter.
+        ``agent_hint`` is the parsed value of the JSON request body's
+        ``agent_hint`` field, supplied by :meth:`__call__` after buffering and
+        replaying the request body. ``priority_control.priority`` is canonical
+        over the legacy top-level ``priority`` field. ``strict_priority`` is
+        only exposed when the request passes the WP-E2 trust rule (enabled +
+        matching X-Strict-Priority-Token); the token remains an authentication
+        credential header, while the strict claim itself travels in the body.
         """
-        headers = {}
+        token_headers = {}
         for name, value in scope.get("headers", []):
             key = name.decode("latin-1").lower()
-            if key in ("x-agent-hint", "x-strict-priority-token"):
-                headers[key] = value.decode("latin-1")
+            if key == "x-strict-priority-token":
+                token_headers[key] = value.decode("latin-1")
         strict_level = None
         # Live-read the holder so config hot-reload (disable / token rotation)
         # takes effect immediately; the constructor snapshot is only a fallback
@@ -131,17 +143,17 @@ class SimpleRateLimitMiddleware:
         strict_enabled = bool(getattr(self.config_holder, "strict_priority_enabled", self.strict_priority_enabled))
         strict_tokens = getattr(self.config_holder, "strict_priority_tokens", None) or self.strict_priority_tokens
         if strict_priority_trusted(
-            headers,
+            token_headers,
             enabled=strict_enabled,
             tokens=strict_tokens,
         ):
-            strict = extract_strict_priority_from_hint_headers(headers)
+            strict = extract_strict_priority_from_agent_hint(agent_hint)
             strict_level = strict[0] if strict else None
         return {
             "endpoint": scope.get("path", ""),
             "method": scope.get("method", ""),
             "timestamp": time.time(),
-            "priority": extract_priority_from_hint_headers(headers),
+            "priority": extract_priority_from_agent_hint(agent_hint),
             "strict_priority": strict_level,
         }
 
@@ -164,22 +176,32 @@ class SimpleRateLimitMiddleware:
                     return -1
         return -1
 
+    def _priority_extraction_needed(self) -> bool:
+        strict_enabled = bool(getattr(self.config_holder, "strict_priority_enabled", self.strict_priority_enabled))
+        reserve_ratio = getattr(self.rate_limiter, "priority_reserve_ratio", 0.0)
+        if not isinstance(reserve_ratio, (int, float)):
+            return strict_enabled
+        return strict_enabled or reserve_ratio > 0
+
     @staticmethod
-    async def _read_body_with_limit(receive: Receive, max_bytes: int) -> tuple[bytes, bool]:
-        """Read the full request body while enforcing a byte limit.
+    def _is_json_capable_request(scope: Scope) -> bool:
+        if str(scope.get("method", "")).upper() not in {"POST", "PUT", "PATCH"}:
+            return False
+        for header_name, header_value in scope.get("headers", []):
+            if header_name.lower() != b"content-type":
+                continue
+            media_type = header_value.decode("latin-1").split(";", 1)[0].strip().lower()
+            return media_type == "application/json" or media_type.endswith("+json")
+        return False
+
+    @staticmethod
+    async def _read_body_with_limit(receive: Receive, max_bytes: int | None) -> tuple[bytes, bool]:
+        """Read the full request body, optionally enforcing a byte limit.
 
         Iterates ASGI http.request messages from `receive` and accumulates body
-        bytes. Stops as soon as the accumulated size exceeds `max_bytes`.
-
-        Args:
-            receive: Original ASGI receive callable.
-            max_bytes: Maximum allowed body size in bytes (inclusive; equal is allowed).
-
-        Returns:
-            Tuple (body, over_limit). When over_limit is True, body is discarded
-            (returns b"") and the caller should reject with 413 without consuming
-            more of the body. On http.disconnect the loop terminates and the
-            partial body collected so far is returned with over_limit=False.
+        bytes. When `max_bytes` is set, stops as soon as the accumulated size
+        exceeds it. A disconnect before the final http.request message aborts
+        the read instead of replaying a partial body as complete.
         """
         chunks: list[bytes] = []
         received = 0
@@ -189,16 +211,28 @@ class SimpleRateLimitMiddleware:
             if mtype == "http.request":
                 chunk = message.get("body", b"") or b""
                 received += len(chunk)
-                if received > max_bytes:
+                if max_bytes is not None and received > max_bytes:
                     return b"", True
                 chunks.append(chunk)
                 if not message.get("more_body", False):
                     break
             elif mtype == "http.disconnect":
-                break
+                raise _BodyReadDisconnected
             else:
-                break
+                raise _BodyReadDisconnected
         return b"".join(chunks), False
+
+    @staticmethod
+    def _extract_agent_hint(body: bytes) -> object:
+        """Return the body's ``agent_hint`` value; invalid/non-JSON bodies yield None."""
+        if not body or b"agent_hint" not in body:
+            return None
+        try:
+            payload = msgspec.json.decode(body, type=_AgentHintEnvelope)
+        except (msgspec.DecodeError, UnicodeDecodeError, RecursionError, ValueError) as exc:
+            logger.debug("Request body not parsed for rate-limit priority: %s", exc)
+            return None
+        return payload.agent_hint
 
     @staticmethod
     def _make_replay_receive(original_receive: Receive, body: bytes) -> Receive:
@@ -239,63 +273,56 @@ class SimpleRateLimitMiddleware:
         receive: Receive,
         send: Send,
         path: str,
-    ) -> Receive | None:
-        """Enforce the request body size limit and return the receive to forward.
+    ) -> tuple[Receive, bytes] | None:
+        """Pre-read only when size or priority handling requires the body.
 
-        Two mutually exclusive paths based on Content-Length presence:
-        - Content-Length present (>=0): trust it (the ASGI server delivers
-          exactly CL bytes to the app), reject by header value without
-          reading the body.
-        - Content-Length absent/invalid (-1, e.g. chunked): pre-read the
-          actual body bytes and enforce the limit.
+        The body is buffered for priority extraction only when priority controls
+        are active and the request can carry JSON. A known Content-Length is
+        otherwise passed straight through. Requests without a usable
+        Content-Length are buffered when a size limit is active so actual bytes
+        can be enforced. A disconnect aborts without replaying a partial body.
 
         Runs BEFORE the rate limiter so body rejection does not consume a token.
-
-        Args:
-            scope: ASGI scope.
-            receive: Original ASGI receive callable.
-            send: ASGI send callable (used to emit 413 when rejected).
-            path: Request path (for logging).
-
-        Returns:
-            The receive callable to forward to the downstream app when the
-            request is allowed (the original `receive` for the Content-Length
-            path, or a replay receive for the pre-read path); None when the
-            request has been rejected with a 413 response already sent via
-            `send`, in which case the caller must return immediately.
+        Returns ``(receive, body)`` (body is empty for passthrough) or None after
+        emitting a 413 or observing a disconnect.
         """
         max_body_size_mb = self._config_holder.max_request_body_size
-        # <= 0 means the body size check is disabled; pass through unchanged.
-        if max_body_size_mb <= 0:
-            return receive
-
-        # max_request_body_size is configured in MB (float); convert to bytes for comparison.
-        max_body_size_bytes = int(max_body_size_mb * 1024 * 1024)
+        max_body_size_bytes = int(max_body_size_mb * 1024 * 1024) if max_body_size_mb > 0 else None
         content_length = self._get_content_length(scope)
 
-        if content_length >= 0:
-            # Path A: Content-Length present. Trust the header value; do not pre-read.
-            if content_length > max_body_size_bytes:
-                self.stats["body_size_rejected_requests"] += 1
-                logger.warning(
-                    f"Request body size too large (Content-Length): "
-                    f"{content_length} > {max_body_size_bytes}, path={path}"
-                )
-                error_response = {
-                    "error": "request_body_too_large",
-                    "message": f"Request body size ({content_length} bytes) exceeds maximum",
-                }
-                response = JSONResponse(status_code=413, content=error_response)
-                await response(scope, receive, send)
-                return None
-            # CL within limit: pass through the original receive (no pre-read, no replay).
-            return receive
+        if max_body_size_bytes is not None and content_length >= 0 and content_length > max_body_size_bytes:
+            self.stats["body_size_rejected_requests"] += 1
+            logger.warning(
+                "Request body size too large (Content-Length): %s > %s, path=%s",
+                content_length,
+                max_body_size_bytes,
+                path,
+            )
+            error_response = {
+                "error": "request_body_too_large",
+                "message": f"Request body size ({content_length} bytes) exceeds maximum",
+            }
+            response = JSONResponse(status_code=413, content=error_response)
+            await response(scope, receive, send)
+            return None
 
-        # Path B: no Content-Length (chunked / missing / invalid). Pre-read actual bytes.
-        body, over_limit = await self._read_body_with_limit(receive, max_body_size_bytes)
+        needs_actual_size_check = max_body_size_bytes is not None and content_length < 0
+        needs_priority_body = self._priority_extraction_needed() and self._is_json_capable_request(scope)
+        if not needs_actual_size_check and not needs_priority_body:
+            return receive, b""
+
+        try:
+            body, over_limit = await self._read_body_with_limit(receive, max_body_size_bytes)
+        except _BodyReadDisconnected:
+            logger.debug("Request body read aborted after client disconnect, path=%s", path)
+            return None
         if over_limit:
             self.stats["body_size_rejected_requests"] += 1
-            logger.warning(f"Request body size too large (actual bytes): exceeds {max_body_size_bytes}, path={path}")
+            logger.warning(
+                "Request body size too large (actual bytes): exceeds %s, path=%s",
+                max_body_size_bytes,
+                path,
+            )
             error_response = {
                 "error": "request_body_too_large",
                 "message": f"Request body size exceeds maximum ({max_body_size_bytes} bytes)",
@@ -303,8 +330,7 @@ class SimpleRateLimitMiddleware:
             response = JSONResponse(status_code=413, content=error_response)
             await response(scope, receive, send)
             return None
-        # Body within limit: replay it to the downstream app via a synthetic receive.
-        return self._make_replay_receive(receive, body)
+        return self._make_replay_receive(receive, body), body
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """ASGI entry point: enforce body-size and rate limits for HTTP requests."""
@@ -330,14 +356,21 @@ class SimpleRateLimitMiddleware:
         # Request body size check (runs before the rate limiter so a rejection
         # does not consume a token). Returns the receive to forward, or None
         # when a 413 has already been sent.
-        effective_receive = await self._enforce_body_size_limit(scope, receive, send, path)
-        if effective_receive is None:
+        buffered = await self._enforce_body_size_limit(scope, receive, send, path)
+        if buffered is None:
             return
+        effective_receive, body = buffered
 
         # Check rate limiting — only the limiter call is guarded so that
         # downstream exceptions (including those raised mid-stream) propagate
         # naturally instead of being caught and triggering a second response.
-        request_data = self._extract_request_data(scope)
+        agent_hint = None
+        if body and self._priority_extraction_needed() and self._is_json_capable_request(scope):
+            try:
+                agent_hint = self._extract_agent_hint(body)
+            except Exception as exc:  # noqa: BLE001 — malformed hints must not fail the request
+                logger.debug("Agent hint extraction failed for rate-limit priority: %s", exc)
+        request_data = self._extract_request_data(scope, agent_hint)
         try:
             allowed, limit_info = self.rate_limiter.is_allowed(request_data)
         except Exception as e:

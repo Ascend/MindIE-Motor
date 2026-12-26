@@ -57,13 +57,13 @@ from motor.coordinator.domain.agent_hint import (
 )
 from motor.coordinator.domain.agent_hint import apply_strict_priority_trust
 from motor.coordinator.domain.agent_hint_wire import (
-    apply_agent_hint_header,
     apply_spec_cache_control_to_engine_body,
 )
 from motor.coordinator.router.adapters.pd_protocol import trim_vllm_engine_request_id
 from motor.coordinator.router.dispatch_session import AttemptContext
 from motor.coordinator.router.token_only import parse_token_only_request_id
 from motor.coordinator.router.strategies.base import BaseRouter
+from motor.coordinator.router.stream_response import CommitAwareStreamingResponse
 from motor.coordinator.domain.routing_availability import evaluate_routing_availability
 from motor.coordinator.router.strategies.pd_hybrid import PDHybridRouter
 from motor.coordinator.router.strategies.unified_pd import UnifiedPDRouter
@@ -306,7 +306,12 @@ async def handle_request(
         tracker.mark_admitted()
         tracker.enter_queue()
 
-    req_info = await __create_request_info(raw_request, request_manager, request_json=request_json, config=config)
+    req_info = await __create_request_info(
+        raw_request,
+        request_manager,
+        request_json=request_json,
+        config=config,
+    )
     if tracker is not None:
         req_info._lifecycle_tracker = tracker
 
@@ -371,7 +376,7 @@ async def handle_request(
         set_render_client(tokenization_service.render_client if tokenization_service is not None else None)
 
     try:
-        return await router_impl.handle_request()
+        response = await router_impl.handle_request()
     except UpstreamHTTPError as e:
         if tracker is not None:
             tracker.set_terminal_hint("timeout" if e.status_code in (408, 504) else "failed")
@@ -433,6 +438,33 @@ async def handle_request(
         )
         safe_error_msg = sanitize_error_message(str(e))
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=safe_error_msg) from e
+
+    # Normalized AgentHint carries session lifecycle state in-band. Commit the
+    # accepted intent only after dispatch succeeds (and, for streaming, only
+    # after the commit barrier has crossed the visible-response boundary), so
+    # routing uses the old pin and failed requests do not pollute lifecycle state.
+    if getattr(response, "status_code", status.HTTP_500_INTERNAL_SERVER_ERROR) < 400:
+        lifecycle_hook = getattr(raw_request.app.state, "agent_hint_lifecycle_hook", None)
+        if callable(lifecycle_hook):
+
+            async def _run_lifecycle_hook() -> None:
+                try:
+                    await lifecycle_hook(req_info.agent_hint_info)
+                except Exception as e:  # noqa: BLE001 — lifecycle must not fail inference
+                    agent_hint_info = getattr(req_info, "agent_hint_info", None)
+                    logger.warning(
+                        "agent hint lifecycle hook failed: req_id=%s session_id=%s error=%s",
+                        getattr(req_info, "req_id", None),
+                        getattr(agent_hint_info, "session_id", None),
+                        e,
+                        exc_info=True,
+                    )
+
+            if isinstance(response, CommitAwareStreamingResponse):
+                response.set_on_committed(_run_lifecycle_hook)
+            else:
+                await _run_lifecycle_hook()
+    return response
 
 
 def _parse_trigger_attempt_seq(raw_request: Request) -> int:
@@ -566,15 +598,11 @@ async def __create_request_info(
     api = validate_and_sanitize_path(raw_request.url.path)
 
     client_expects_token_ids = bool(request_json.get("return_token_ids", False))
+    client_expects_chat_shape = OpenAIField.MESSAGES in request_json
 
-    # Merge the X-Agent-Hint legacy-representable fields into the body hint and
-    # keep the decoded header payload for parse_agent_hint, so spec-form blocks
-    # (session{}, agent_status, prediction, strict_priority, spec cache_control)
-    # come from the header only and are not parsed from the request body.
-    # Merge BEFORE copying req_data: otherwise a header-only hint (no body
-    # ``agent_hint`` key) lands only on ``request_json`` and never reaches the
-    # engine (E2E: header-only sessions got 0 blocks on vLLM).
-    header_hint = apply_agent_hint_header(request_json, dict(raw_request.headers))
+    # The normalized protocol is body-only. Derive session edits from body
+    # session.state, then copy the body so the engine view can receive a
+    # translated cache_control without mutating the parse view.
     apply_session_control_autofill(request_json)
     req_data = request_json.copy()
     cache_identity = None
@@ -586,17 +614,16 @@ async def __create_request_info(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid cache identity fields",
             ) from exc
-    # The engine view gets a private agent_hint dict: the spec cache_control is
-    # translated for the engine here, while request_json stays header-only for
-    # parse_agent_hint (body fields still win).
+    # The engine view gets a private agent_hint dict: the canonical body
+    # cache_control is translated for the engine here, while request_json keeps
+    # the parsed hint for parse_agent_hint.
     if isinstance(req_data.get("agent_hint"), dict):
         req_data["agent_hint"] = dict(req_data["agent_hint"])
-    apply_spec_cache_control_to_engine_body(req_data, header_hint)
-    ensure_minimum_messages_for_session_edits(request_json, req_data)
+    apply_spec_cache_control_to_engine_body(req_data)
+    ensure_minimum_messages_for_session_edits(request_json, req_data, api=api)
     agent_hint_info = parse_agent_hint(
         request_json,
         headers=dict(raw_request.headers),
-        header_hint=header_hint,
         request_path=api,
     )
     # WP-E2: entry trust gate — strip untrusted strict_priority before any
@@ -614,7 +641,7 @@ async def __create_request_info(
         req_len=req_len,
         entry_api=api,
         client_expects_token_ids=client_expects_token_ids,
-        client_expects_chat_shape=(OpenAIField.MESSAGES in request_json),
+        client_expects_chat_shape=client_expects_chat_shape,
         agent_hint_info=agent_hint_info,
     )
     if agent_hint_info.session_id is not None:

@@ -1384,26 +1384,6 @@ class AsyncSchedulerClient:
         )
         return gated
 
-    def capacity_pressure(self) -> bool:
-        """Whether KVC offload/evict should act now.
-
-        ``offload_kv_usage_high_water <= 0`` disables the gate (always act).
-        Otherwise act only when some endpoint's cached KV usage reaches the
-        threshold; an empty/missing scrape is treated as "no pressure" so a
-        transient metrics outage cannot fan out blind evictions.
-        """
-        cfg = self._kvc_lifecycle
-        threshold = float(getattr(cfg, "offload_kv_usage_high_water", 0.0) or 0.0) if cfg else 0.0
-        if threshold <= 0.0:
-            return True
-        instances = self._instances_from_cache()
-        for instance in instances.values():
-            for endpoint in instance.get_all_endpoints(include_headless=True):
-                usage = get_endpoint_kv_cache_usage(instance, endpoint)
-                if usage is not None and usage >= threshold:
-                    return True
-        return False
-
     def _request_priority(self, req_info: RequestInfo) -> int | None:
         """Hint priority level of the request (Agent Hint `priority`), or None."""
         hint_info = getattr(req_info, "agent_hint_info", None)
@@ -1900,6 +1880,7 @@ class AsyncSchedulerClient:
         affinity_expected_own = None
         affinity_target_session_id: str | None = None
         affinity_outcome = "-"
+        request_finalizes_session = False
         affinity_workload: Workload | None = None
         affinity_target_owned = False
         external_migration: MigrationDecision | None = None
@@ -1917,7 +1898,9 @@ class AsyncSchedulerClient:
             hint_info = getattr(req_info, "agent_hint_info", None)
             affinity_session_id = getattr(hint_info, "session_id", None)
             affinity_parent_session_id = getattr(hint_info, "parent_session_id", None)
-            affinity_epoch = getattr(getattr(hint_info, "session_hint", None), "epoch", None)
+            session_hint = getattr(hint_info, "session_hint", None)
+            affinity_epoch = getattr(session_hint, "epoch", None)
+            request_finalizes_session = getattr(session_hint, "state", None) in {"stop", "finalize"}
 
         affinity_enabled = self._session_affinity is not None and bool(
             affinity_session_id or affinity_parent_session_id
@@ -2049,7 +2032,11 @@ class AsyncSchedulerClient:
                         req_info.req_id,
                     )
                 elif decision.outcome in NEW_PIN_OUTCOMES:
-                    if external_ranked_only and external_ranked_choice is not None:
+                    if request_finalizes_session:
+                        # A finalize/stop request still needs a placement, but it must
+                        # not establish a fresh session pin; let the normal policy pick.
+                        placement = None
+                    elif external_ranked_only and external_ranked_choice is not None:
                         self._affinity_placement_seq += 1
                         affinity_target_owned = True
                         affinity_target_session_id = affinity_session_id
@@ -2572,7 +2559,7 @@ class AsyncSchedulerClient:
                     getattr(getattr(hint_info, "strict_priority", None), "level", None),
                     _attempt + 1 if plugin_active else None,
                 )
-                if self._session_affinity is not None and affinity_session_id:
+                if self._session_affinity is not None and affinity_session_id and not request_finalizes_session:
                     runtime = self._get_affinity_runtime()
                     if runtime is not None:
                         runtime.record_after_allocation(

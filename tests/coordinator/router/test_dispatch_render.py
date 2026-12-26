@@ -23,6 +23,8 @@ from motor.coordinator.domain.request_manager import RequestManager
 from motor.coordinator.render.models import TokenizedRequest, TokenizerSource
 from motor.coordinator.render.tokenization_service import TokenizationService
 from motor.coordinator.router import dispatch
+from motor.coordinator.router.stream_response import CommitAwareStreamingResponse, StreamCommitController
+from motor.coordinator.router.upstream_error import UpstreamHTTPError
 
 
 def _tokenized(token_ids, source=TokenizerSource.RENDER, **kwargs):
@@ -41,7 +43,16 @@ def dispatch_request(monkeypatch):
             captured["render_client"] = client
 
         async def handle_request(self):
-            return JSONResponse({"ok": True})
+            on_route = captured.get("on_route")
+            if on_route is not None:
+                on_route()
+            router_error = captured.get("router_error")
+            if router_error is not None:
+                raise router_error
+            return_response = captured.get("return_response")
+            if return_response is not None:
+                return return_response
+            return JSONResponse({"ok": True}, status_code=captured.get("response_status", HTTPStatus.OK))
 
     async def select_router(_scheduler, req_info=None, config=None):
         captured["selected"] = req_info
@@ -58,6 +69,11 @@ def dispatch_request(monkeypatch):
         image_obfuscation_service=None,
         path="/v1/completions",
         expect_status=HTTPStatus.OK,
+        hook=None,
+        router_error=None,
+        response_status=HTTPStatus.OK,
+        on_route=None,
+        return_response=None,
     ):
         config = config or CoordinatorConfig()
         sync_owner = TokenizationService(
@@ -73,6 +89,11 @@ def dispatch_request(monkeypatch):
         app.state.tokenization_service = service
         app.state.token_obfuscation_service = obfuscation_service
         app.state.image_obfuscation_service = image_obfuscation_service
+        app.state.agent_hint_lifecycle_hook = hook
+        captured["router_error"] = router_error
+        captured["response_status"] = response_status
+        captured["on_route"] = on_route
+        captured["return_response"] = return_response
         request_manager = RequestManager(config)
 
         @app.post(path)
@@ -100,6 +121,107 @@ def test_dispatch_populates_token_ids_before_router_selection(dispatch_request, 
     assert req_info.tokenized_requests == [result]
     assert "tokenized_requests" not in req_info.model_dump()
     assert captured["routed"].tokenized_requests[0].tokenizer_source == source
+
+
+def test_dispatch_commits_lifecycle_hint_only_after_router_succeeds(dispatch_request):
+    events = []
+
+    def on_route():
+        events.append("route")
+
+    async def hook(agent_hint):
+        events.append(("hook", agent_hint.session_hint.state))
+
+    dispatch_request(
+        [_tokenized([10])],
+        body={"model": "model", "prompt": "hello", "agent_hint": {"session": {"state": "stop"}}},
+        hook=hook,
+        on_route=on_route,
+    )
+
+    assert events == ["route", ("hook", "stop")]
+
+
+def test_dispatch_does_not_commit_lifecycle_hint_for_failed_router(dispatch_request):
+    hook = AsyncMock()
+
+    dispatch_request(
+        [_tokenized([10])],
+        body={"model": "model", "prompt": "hello", "agent_hint": {"session": {"state": "stop"}}},
+        hook=hook,
+        router_error=RuntimeError("routing failed"),
+        expect_status=HTTPStatus.INTERNAL_SERVER_ERROR,
+    )
+
+    hook.assert_not_awaited()
+
+
+def test_dispatch_does_not_commit_lifecycle_hint_for_error_response(dispatch_request):
+    hook = AsyncMock()
+
+    dispatch_request(
+        [_tokenized([10])],
+        body={"model": "model", "prompt": "hello", "agent_hint": {"session": {"state": "stop"}}},
+        hook=hook,
+        response_status=HTTPStatus.SERVICE_UNAVAILABLE,
+        expect_status=HTTPStatus.SERVICE_UNAVAILABLE,
+    )
+
+    hook.assert_not_awaited()
+
+
+def test_dispatch_commits_lifecycle_hint_after_streaming_response_commit(dispatch_request):
+    events = []
+    controller = StreamCommitController.requiring({"engine"})
+    controller.begin_attempt(1)
+
+    async def source():
+        controller.mark_ready("engine", 1)
+        events.append("first-chunk")
+        yield b"data: first\n\n"
+
+    async def hook(agent_hint):
+        events.append(("hook", agent_hint.session_hint.state))
+
+    response = CommitAwareStreamingResponse(source(), controller)
+    dispatch_request(
+        [_tokenized([10])],
+        body={"model": "model", "prompt": "hello", "stream": True, "agent_hint": {"session": {"state": "stop"}}},
+        hook=hook,
+        return_response=response,
+    )
+
+    assert events == ["first-chunk", ("hook", "stop")]
+    assert controller.committed is True
+    assert response._committed_callback_ran is True
+
+
+def test_dispatch_skips_lifecycle_hint_when_stream_fails_before_commit(dispatch_request):
+    hook = AsyncMock()
+    controller = StreamCommitController.requiring({"engine"})
+    controller.begin_attempt(1)
+
+    async def source():
+        raise UpstreamHTTPError(
+            status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+            body=b'{"error":{"message":"unavailable"}}',
+            headers={"content-type": "application/json"},
+            phase="stream",
+        )
+        yield b""  # pylint: disable=unreachable
+
+    response = CommitAwareStreamingResponse(source(), controller)
+    dispatch_request(
+        [_tokenized([10])],
+        body={"model": "model", "prompt": "hello", "stream": True, "agent_hint": {"session": {"state": "stop"}}},
+        hook=hook,
+        return_response=response,
+        expect_status=HTTPStatus.SERVICE_UNAVAILABLE,
+    )
+
+    hook.assert_not_awaited()
+    assert controller.committed is False
+    assert response._committed_callback_ran is False
 
 
 def test_dispatch_keeps_batch_and_uses_longest_prompt_for_scheduler(dispatch_request):

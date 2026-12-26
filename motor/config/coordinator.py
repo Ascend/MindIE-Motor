@@ -179,7 +179,6 @@ def _default_skip_paths() -> set[str]:
         "/liveness",
         "/metrics",
         "/instances/refresh",
-        "/agent-status",
         "/docs",
         "/redoc",
         "/openapi.json",
@@ -193,7 +192,6 @@ def default_rate_limit_skip_paths() -> list[str]:
         "/liveness",
         "/readiness",
         "/metrics",
-        "/agent-status",
         "/docs",
         "/redoc",
         "/openapi.json",
@@ -997,29 +995,24 @@ DEFAULT_SCHEDULER_PROCESS_CONFIG = SchedulerProcessConfig()
 
 @dataclass
 class AgentStatusConfig:
-    """Out-of-band agent_status event channel (Agent Hint spec §2.2, Phase 4).
+    """Agent session lifecycle state machine configuration.
 
-    ``enabled`` gates the ``POST/GET /agent-status`` inference-plane routes and
-    the session state machine; it is read at process start (route registration
-    is not hot-reloaded). ``session_ttl_s`` / ``max_sessions`` hot-reload via
-    the coordinator config watcher.
+    Normalized requests carry lifecycle state in-band via request-body
+    ``agent_hint.session.state``. ``enabled`` gates the per-session state machine when
+    ``kvc_lifecycle_config`` is off; no public status endpoint is exposed.
+    The flag is read at process start. ``session_ttl_s`` / ``max_sessions``
+    hot-reload via the coordinator config watcher.
     """
 
     enabled: bool = False
     session_ttl_s: int = 3600
     max_sessions: int = 65536
     # When True, one process (Obs) owns the session state machine and KVC
-    # lifecycle; inference workers forward every /agent-status event to it.
+    # lifecycle; inference workers forward every in-band state transition to it.
     # Required for correctness with SO_REUSEPORT multi-worker inference: a
-    # per-worker timer cannot be cancelled by a ``running`` event that landed
-    # on another worker. Default False keeps the historical per-worker path.
+    # per-worker state machine cannot see a transition delivered to another
+    # worker. Default False keeps the historical per-worker path.
     central_lifecycle: bool = False
-    # When True, /agent-status inherits the inference-plane API-key and rate-limit
-    # gates (removed from their skip sets). Default False keeps the wire contract
-    # with agent harnesses that send no auth header; enabling auth is the hardened
-    # posture for deployments where the inference port is reachable beyond a
-    # trusted network (finalize can mutate affinity for known sessions).
-    require_infer_auth: bool = False
 
 
 @dataclass
@@ -1027,21 +1020,15 @@ class KvcLifecycleConfig:
     """Agent-hint KV-cache lifecycle (KVC) management.
 
     Default off, so baseline behaviour is unchanged. ``enabled`` gates the
-    asynchronous lifecycle controller (pause -> idle offload/evict,
-    resume -> prefetch, finalize -> evict). ``idle_offload_s`` /
-    ``idle_evict_s`` are Motor-owned idle delays; 0 disables each stage.
+    lifecycle state machine and local residency ledger. Explicit engine edits
+    travel in the inference request; the fallback dispatcher only handles
+    resume prefetch and finalize evict when they were not carried in-band.
     """
 
     enabled: bool = False
     manage_timeout_s: float = 5.0
     queue_size: int = 1024
-    # Motor-owned idle timers; 0 disables each stage.
-    idle_offload_s: float = 0.0
-    idle_evict_s: float = 0.0
-    # Capacity gate for offload/evict: act only when the max endpoint KV usage
-    # is at/above this ratio. 0 disables the gate (always act).
-    offload_kv_usage_high_water: float = 0.0
-    # Pull an offloaded session back on the next out-of-band ``resume``.
+    # Pull an offloaded session back on the next in-band ``resume``.
     prefetch_enabled: bool = True
     # Shared-memory region used to export KVC counters to the Obs process.
     # Empty disables export; the name must match in every coordinator process.
@@ -1456,7 +1443,39 @@ class CoordinatorConfig:
                     "cache_control.type=pin is no longer supported"
                 )
 
-            kvc_lifecycle_handlers = {"pin_ttl_s": ignore_removed_pin_ttl}
+            def ignore_removed_idle_offload(_obj, _key, _value):
+                logger.warning(
+                    "kvc_lifecycle_config.idle_offload_s is deprecated and ignored; "
+                    "KVC lifecycle actions are driven only by in-band session state"
+                )
+
+            def ignore_removed_idle_evict(_obj, _key, _value):
+                logger.warning(
+                    "kvc_lifecycle_config.idle_evict_s is deprecated and ignored; "
+                    "KVC lifecycle actions are driven only by in-band session state"
+                )
+
+            def ignore_removed_offload_high_water(_obj, _key, _value):
+                logger.warning(
+                    "kvc_lifecycle_config.offload_kv_usage_high_water is deprecated and ignored; "
+                    "KVC lifecycle actions are driven only by in-band session state"
+                )
+
+            def ignore_removed_agent_status_require_infer_auth(_obj, _key, _value):
+                logger.warning(
+                    "agent_status_config.require_infer_auth is deprecated and ignored; "
+                    "the public /agent-status endpoint has been removed"
+                )
+
+            agent_status_handlers = {
+                "require_infer_auth": ignore_removed_agent_status_require_infer_auth,
+            }
+            kvc_lifecycle_handlers = {
+                "pin_ttl_s": ignore_removed_pin_ttl,
+                "idle_offload_s": ignore_removed_idle_offload,
+                "idle_evict_s": ignore_removed_idle_evict,
+                "offload_kv_usage_high_water": ignore_removed_offload_high_water,
+            }
 
             # Build AIGW model metadata from engine configs.
             # This runs whenever engine sections are present, regardless of
@@ -1480,7 +1499,7 @@ class CoordinatorConfig:
                 ("api_key_config", config.api_key_config, None),
                 ("mgmt_api_key_config", config.mgmt_api_key_config, None),
                 ("rate_limit_config", config.rate_limit_config, None),
-                ("agent_status_config", config.agent_status_config, None),
+                ("agent_status_config", config.agent_status_config, agent_status_handlers),
                 ("kvc_lifecycle_config", config.kvc_lifecycle_config, kvc_lifecycle_handlers),
                 ("strict_priority_config", config.strict_priority_config, None),
                 ("standby_config", config.standby_config, None),
@@ -1613,14 +1632,6 @@ class CoordinatorConfig:
         """Validate the validity of configuration values"""
         self.etcd_config.validate_hosts(self.etcd_tls_config.enable_tls)
         self._errors = []
-
-        # agent_status auth posture: when the out-of-band channel must inherit
-        # the inference-plane gates, drop /agent-status from both skip sets so
-        # the middleware enforces API key and rate limit on it.
-        if self.agent_status_config.require_infer_auth:
-            self.api_key_config.skip_paths.discard("/agent-status")
-            if "/agent-status" in self.rate_limit_config.skip_paths:
-                self.rate_limit_config.skip_paths.remove("/agent-status")
 
         # Validate logging configuration
         if error := validate_log_level(self.logging_config.log_level):
@@ -1951,28 +1962,16 @@ class CoordinatorConfig:
         if self.scheduler_config.affinity_load_gate_ratio < 0:
             self._errors.append("scheduler_config.affinity_load_gate_ratio cannot be negative")
 
-        # Validate agent_status out-of-band channel (Agent Hint Phase 4)
+        # Validate agent lifecycle state machine limits
         if self.agent_status_config.session_ttl_s <= 0:
             self._errors.append("agent_status_config.session_ttl_s must be positive")
         if self.agent_status_config.max_sessions <= 0:
             self._errors.append("agent_status_config.max_sessions must be positive")
-        # KVC lifecycle: thresholds are 0-disabled, everything else must be positive.
+        # KVC lifecycle limits must be positive.
         if self.kvc_lifecycle_config.manage_timeout_s <= 0:
             self._errors.append("kvc_lifecycle_config.manage_timeout_s must be positive")
         if self.kvc_lifecycle_config.queue_size <= 0:
             self._errors.append("kvc_lifecycle_config.queue_size must be positive")
-        if self.kvc_lifecycle_config.idle_offload_s < 0:
-            self._errors.append("kvc_lifecycle_config.idle_offload_s cannot be negative")
-        if self.kvc_lifecycle_config.idle_evict_s < 0:
-            self._errors.append("kvc_lifecycle_config.idle_evict_s cannot be negative")
-        if (
-            self.kvc_lifecycle_config.idle_offload_s > 0
-            and self.kvc_lifecycle_config.idle_evict_s > 0
-            and self.kvc_lifecycle_config.idle_evict_s < self.kvc_lifecycle_config.idle_offload_s
-        ):
-            self._errors.append("kvc_lifecycle_config.idle_evict_s must be >= idle_offload_s")
-        if not 0.0 <= self.kvc_lifecycle_config.offload_kv_usage_high_water <= 1.0:
-            self._errors.append("kvc_lifecycle_config.offload_kv_usage_high_water must be in [0, 1]")
         # WP-E2: a strict channel enabled without credentials is a misconfig
         # (every strict_priority would be stripped at the entry gate).
         if self.strict_priority_config.enabled and not [

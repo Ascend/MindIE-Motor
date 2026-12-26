@@ -11,7 +11,7 @@
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 
 import httpx
@@ -23,6 +23,7 @@ from starlette.requests import ClientDisconnect
 from starlette.types import Receive, Scope, Send
 
 import motor.common.utils.error as cancel_error
+from motor.common.logger import get_logger
 from motor.common.http.security_utils import sanitize_error_message
 from motor.coordinator.router.upstream_error import (
     UpstreamHTTPError,
@@ -33,6 +34,9 @@ from motor.coordinator.router.upstream_error import (
 from motor.coordinator.metrics.request_lifecycle_metrics import (
     get_tracker_from_scope,
 )
+
+
+logger = get_logger(__name__)
 
 
 @dataclass
@@ -113,6 +117,7 @@ class CommitAwareStreamingResponse(Response):
         media_type: str | None = None,
         background: BackgroundTask | None = None,
         on_first_body_sent: Callable[[], None] | None = None,
+        on_committed: Callable[[], Awaitable[None] | None] | None = None,
         timeout: float | None = None,
     ) -> None:
         super().__init__(
@@ -126,6 +131,8 @@ class CommitAwareStreamingResponse(Response):
         self._raw_iterator = content
         self.controller = controller
         self._on_first_body_sent = on_first_body_sent
+        self._on_committed = on_committed
+        self._committed_callback_ran = False
         self._timeout = timeout
         self._first_body_sent = False
         self._finished = False
@@ -134,6 +141,24 @@ class CommitAwareStreamingResponse(Response):
         # Direct iteration and ASGI serving are mutually exclusive and guarded when
         # either path starts consuming the shared raw iterator.
         self.body_iterator = self._compatibility_iterator()
+
+    def set_on_committed(self, callback: Callable[[], Awaitable[None] | None] | None) -> None:
+        """Install the commit-time callback before ASGI consumption starts."""
+        self._on_committed = callback
+
+    async def _notify_committed(self) -> None:
+        if self._committed_callback_ran:
+            return
+        self._committed_callback_ran = True
+        callback = self._on_committed
+        if callback is None:
+            return
+        try:
+            result = callback()
+            if result is not None:
+                await result
+        except Exception as e:  # noqa: BLE001 — observability hooks must not fail the response
+            logger.warning("stream committed callback failed: %s", e, exc_info=True)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         self._claim_consumer("asgi")
@@ -201,6 +226,7 @@ class CommitAwareStreamingResponse(Response):
                 }
             )
             self.controller.mark_committed()
+            await self._notify_committed()
             await pump_task
         except OSError as error:  # pylint: disable=try-except-raise
             tracker = get_tracker_from_scope(scope)

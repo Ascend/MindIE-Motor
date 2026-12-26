@@ -7,215 +7,97 @@
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
-"""Wire-format adapter for the AgentHint HTTP header.
+"""Body-side helpers for the AgentHint protocol.
 
-Agent frameworks send hints out-of-band in the ``X-Agent-Hint`` header
-(base64url-encoded UTF-8 JSON, padding optional), while the coordinator's
-``parse_agent_hint`` reads the body's legacy ``agent_hint`` block. This module
-bridges the two: it decodes the header, merges the legacy-representable fields
-into ``request_json["agent_hint"]``, and returns the decoded payload so
-``parse_agent_hint`` can consume the spec-form blocks (which must never enter
-the request body — see ``parse_agent_hint``).
-
-Merge rule: body fields always win; header values only fill gaps. Any
-decode/merge problem is logged at WARNING and swallowed — a malformed hint
-must never fail the request.
+The normalized protocol rides in ``request_json["agent_hint"]``. This module
+only contains helpers that bridge that protocol into other consumers:
+middleware priority extraction (before JSON request parsing), strict-priority
+authentication, and translation of the canonical cache-control block into the
+engine's legacy body shape. No request header carries hint payloads.
 """
 
-import base64
 import hmac
-import json
 
 from motor.common.logger import get_logger
-from motor.coordinator.domain.agent_hint import _CACHE_TTL_MAX, _CACHE_TTL_MIN
+from motor.coordinator.domain.agent_hint_limits import (
+    CACHE_TTL_DEFAULT as _CACHE_TTL_DEFAULT,
+    CACHE_TTL_MAX as _CACHE_TTL_MAX,
+    CACHE_TTL_MIN as _CACHE_TTL_MIN,
+    parse_strict_int as _as_int,
+)
 
 logger = get_logger(__name__)
 
-# Lowercase to match Starlette's header normalization; the exact-case variant
-# is a fallback for plain dict headers from non-Starlette callers.
-AGENT_HINT_WIRE_HEADER = "x-agent-hint"
-_AGENT_HINT_WIRE_HEADER_ALT = "X-Agent-Hint"
 STRICT_PRIORITY_TOKEN_HEADER = "x-strict-priority-token"  # nosec B105 -- header name, not a credential
 _STRICT_PRIORITY_TOKEN_HEADER_ALT = "X-Strict-Priority-Token"  # nosec B105 -- header name, not a credential
 
-# Upper bound before decoding; the formal AgentHint schema fits far below this.
-_MAX_HEADER_VALUE_CHARS = 16384
 
+def extract_priority_from_agent_hint(agent_hint: object) -> int | None:
+    """Extract the soft priority level from a body ``agent_hint`` object.
 
-def decode_agent_hint_header(value: str) -> dict | None:
-    """Decode a base64url X-Agent-Hint value into its JSON object.
-
-    Accepts values with or without base64 padding. Returns None (with a
-    WARNING logged) for any malformed input; never raises.
+    ``priority_control.priority`` is canonical and wins over the top-level
+    legacy ``priority`` field. Malformed payloads yield None and never raise.
     """
-    if not isinstance(value, str):
-        logger.warning("X-Agent-Hint header is not a string (got %s); ignoring", type(value).__name__)
-        return None
-    value = value.strip()
-    if not value:
-        return None
-    if len(value) > _MAX_HEADER_VALUE_CHARS:
-        logger.warning("X-Agent-Hint header too large (%s chars); ignoring", len(value))
-        return None
-    try:
-        payload = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
-        decoded = json.loads(payload.decode("utf-8"))
-    except ValueError as exc:  # binascii.Error / JSONDecodeError / UnicodeDecodeError all subclass ValueError
-        logger.warning("Failed to decode X-Agent-Hint header: %s", exc)
-        return None
-    if not isinstance(decoded, dict):
-        logger.warning("X-Agent-Hint payload is not a JSON object (got %s); ignoring", type(decoded).__name__)
-        return None
-    return decoded
-
-
-def _as_int(value: object) -> int | None:
-    """Coerce a wire value to int; bools, fractional floats and non-numbers are rejected."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    return None
-
-
-def _fill_if_absent(agent_hint: dict, key: str, value: object) -> None:
-    """Body wins: only write when the key is absent or explicitly null."""
-    if agent_hint.get(key) is None:
-        agent_hint[key] = value
-
-
-def _merge_session_fields(agent_hint: dict, decoded: dict) -> None:
-    """Map header session.session_id / session.parent_session_id into the flat body schema."""
-    session = decoded.get("session")
-    if not isinstance(session, dict):
-        return
-    session_id = session.get("session_id")
-    if isinstance(session_id, str) and session_id:
-        _fill_if_absent(agent_hint, "session_id", session_id)
-    parent_session_id = session.get("parent_session_id")
-    if isinstance(parent_session_id, str) and parent_session_id:
-        _fill_if_absent(agent_hint, "parent_session_id", parent_session_id)
-
-
-def _merge_priority(agent_hint: dict, decoded: dict) -> None:
-    """Map header priority.level into agent_hint.priority_control.priority."""
-    priority = decoded.get("priority")
-    if not isinstance(priority, dict):
-        return
-    level = _as_int(priority.get("level"))
-    if level is None:
-        return
-    priority_control = agent_hint.get("priority_control")
-    if not isinstance(priority_control, dict):
-        priority_control = {}
-        agent_hint["priority_control"] = priority_control
-    if priority_control.get("priority") is None:
-        priority_control["priority"] = level
-    reason = priority.get("reason")
-    if isinstance(reason, str) and priority_control.get("reason") is None:
-        priority_control["reason"] = reason
-
-
-def _merge_latency(agent_hint: dict, decoded: dict) -> None:
-    """Map header prediction.latency_ms into agent_hint.latency_control.latency_sensitivity."""
-    prediction = decoded.get("prediction")
-    if not isinstance(prediction, dict):
-        return
-    latency_ms = _as_int(prediction.get("latency_ms"))
-    if latency_ms is None:
-        return
-    latency_control = agent_hint.get("latency_control")
-    if not isinstance(latency_control, dict):
-        latency_control = {}
-        agent_hint["latency_control"] = latency_control
-    if latency_control.get("latency_sensitivity") is None:
-        latency_control["latency_sensitivity"] = latency_ms
-
-
-def extract_priority_from_hint_headers(headers: dict | None) -> int | None:
-    """Extract the spec `priority.level` from X-Agent-Hint headers (int, or None).
-
-    Middleware-side helper: the rate limiter reads the ASGI scope's headers only
-    (the request body is not available there), so spec-form priority arrives
-    exclusively through this path — consistent with the Phase 1 protocol
-    boundary. Malformed payloads yield None (with the decode-side WARNING),
-    never an exception.
-    """
-    if not isinstance(headers, dict):
-        return None
-    raw_value = headers.get(AGENT_HINT_WIRE_HEADER)
-    if raw_value is None:
-        raw_value = headers.get(_AGENT_HINT_WIRE_HEADER_ALT)
-    if not isinstance(raw_value, str):
-        return None
-    decoded = decode_agent_hint_header(raw_value)
-    if decoded is None:
-        return None
-    priority = decoded.get("priority")
-    if not isinstance(priority, dict):
-        return None
-    return _as_int(priority.get("level"))
-
-
-def apply_agent_hint_header(request_json: dict, headers: dict | None) -> dict | None:
-    """Decode X-Agent-Hint from headers and merge its legacy-compatible fields into the body.
-
-    Protocol boundary: the header is the ONLY transport for spec-form blocks
-    (nested ``session``, ``agent_status``, ``prediction``, ``strict_priority``,
-    spec ``cache_control``). This function therefore:
-
-    1. merges only the legacy-representable fields into
-       ``request_json["agent_hint"]`` (session ids, ``priority.level`` →
-       ``priority_control``, ``prediction.latency_ms`` → ``latency_control``),
-       so legacy consumers and the block-offset translation keep working —
-       body fields win, the header only fills gaps; and
-    2. returns the decoded header payload for ``parse_agent_hint`` (via the
-       ``header_hint`` argument) so the spec blocks reach ``AgentHintInfo``
-       without ever entering the request body.
-
-    Any decode/merge problem is logged at WARNING and swallowed — a malformed
-    hint must never fail the request (None is returned).
-    """
-    if not isinstance(request_json, dict) or not isinstance(headers, dict):
-        return None
-    raw_value = headers.get(AGENT_HINT_WIRE_HEADER)
-    if raw_value is None:
-        raw_value = headers.get(_AGENT_HINT_WIRE_HEADER_ALT)
-    if raw_value is None:
-        return None
-    decoded = decode_agent_hint_header(raw_value)
-    if decoded is None:
-        return None
-    agent_hint = request_json.get("agent_hint")
     if not isinstance(agent_hint, dict):
-        if agent_hint is not None:
-            logger.warning(
-                "request agent_hint is not a dict (got %s); replacing from X-Agent-Hint",
-                type(agent_hint).__name__,
-            )
-        agent_hint = {}
-        request_json["agent_hint"] = agent_hint
-    _merge_session_fields(agent_hint, decoded)
-    _merge_priority(agent_hint, decoded)
-    _merge_latency(agent_hint, decoded)
-    return decoded
-
-
-def _map_spec_cache_control(decoded: dict | None) -> dict | None:
-    """Translate one spec ``cache_control`` entry into the engine's body schema.
-
-    The north-bound spec uses ``type=ephemeral``, ``ttl_s`` and
-    ``range{start,end,unit}``; the engine consumes ``type=ephemeral`` plus a
-    ``ttl`` and logical ``block_offset``/``msg_offset``.
-
-    Returns None when there is nothing safe to forward, so a malformed hint
-    never changes the request.
-    """
-    if not isinstance(decoded, dict):
         return None
-    raw = decoded.get("cache_control")
+    priority_control = agent_hint.get("priority_control")
+    if isinstance(priority_control, dict):
+        candidate = priority_control.get("priority")
+        if isinstance(candidate, dict):
+            level = _as_int(candidate.get("level"))
+            if level is not None:
+                return level
+        elif candidate is not None:
+            level = _as_int(candidate)
+            if level is not None:
+                return level
+    priority = agent_hint.get("priority")
+    if isinstance(priority, dict):
+        return _as_int(priority.get("level"))
+    return _as_int(priority)
+
+
+def extract_strict_priority_from_agent_hint(agent_hint: object) -> tuple[int, str | None] | None:
+    """Extract canonical ``strict_priority.{level, reason}`` from a body hint.
+
+    ``priority_control.strict_priority`` wins over the top-level legacy field,
+    merged per field. Returns ``(level, reason)`` or None when no valid level
+    is present. A malformed hint never raises.
+    """
+    if not isinstance(agent_hint, dict):
+        return None
+    strict = agent_hint.get("strict_priority")
+    priority_control = agent_hint.get("priority_control")
+    nested = None
+    if isinstance(priority_control, dict):
+        candidate = priority_control.get("strict_priority")
+        if isinstance(candidate, dict):
+            nested = candidate
+    top = strict if isinstance(strict, dict) else None
+    nested_level = _as_int(nested.get("level")) if nested is not None else None
+    top_level = _as_int(top.get("level")) if top is not None else None
+    level = nested_level if nested_level is not None else top_level
+    if level is None:
+        return None
+    nested_reason = nested.get("reason") if nested is not None else None
+    top_reason = top.get("reason") if top is not None else None
+    if isinstance(nested_reason, str):
+        reason = nested_reason
+    elif isinstance(top_reason, str):
+        reason = top_reason
+    else:
+        reason = None
+    return level, reason
+
+
+def _map_spec_cache_control(raw: object) -> dict | None:
+    """Translate one canonical/legacy ``cache_control`` entry for the engine.
+
+    The north-bound protocol uses ``type=ephemeral``, ``ttl_s`` and
+    ``range{start,end,unit}``; the engine consumes ``type=ephemeral`` plus a
+    ``ttl`` and logical ``msg_offset``. Returns None when there is nothing safe
+    to forward, so a malformed hint never changes the request.
+    """
     if isinstance(raw, list):
         if not raw:
             return None
@@ -226,20 +108,29 @@ def _map_spec_cache_control(decoded: dict | None) -> dict | None:
     cache_type = raw.get("type")
     cache_type = cache_type if isinstance(cache_type, str) else None
     if cache_type not in (None, "", "ephemeral"):
-        logger.warning("X-Agent-Hint cache_control.type=%r is not engine-representable; ignoring", cache_type)
+        logger.warning("agent_hint.cache_control.type=%r is not engine-representable; ignoring", cache_type)
         return None
 
     mapped: dict = {"type": "ephemeral"}
-    ttl_s = _as_int(raw.get("ttl_s"))
-    if ttl_s is None:
+    if "ttl_s" in raw and raw.get("ttl_s") is not None:
+        ttl_s = _as_int(raw.get("ttl_s"))
+        if ttl_s is None:
+            logger.warning("Invalid agent_hint.cache_control.ttl_s; using default %s", _CACHE_TTL_DEFAULT)
+            ttl_s = _CACHE_TTL_DEFAULT
+    elif "ttl" in raw:
         ttl_s = _as_int(raw.get("ttl"))
+        if ttl_s is None:
+            logger.warning("Invalid agent_hint.cache_control.ttl; using default %s", _CACHE_TTL_DEFAULT)
+            ttl_s = _CACHE_TTL_DEFAULT
+    else:
+        ttl_s = None
     if ttl_s is not None:
         # Same [60, 3600] clamp as ``CacheControl``: the engine retention must not
         # outlive the Motor-side affinity pin, or KV leaks long after the pin expires.
         clamped_ttl = max(_CACHE_TTL_MIN, min(_CACHE_TTL_MAX, ttl_s))
         if clamped_ttl != ttl_s:
             logger.warning(
-                "X-Agent-Hint cache_control.ttl_s=%s out of range [%s, %s]; clamped to %s",
+                "agent_hint.cache_control.ttl_s=%s out of range [%s, %s]; clamped to %s",
                 ttl_s,
                 _CACHE_TTL_MIN,
                 _CACHE_TTL_MAX,
@@ -250,84 +141,59 @@ def _map_spec_cache_control(decoded: dict | None) -> dict | None:
     msg_offset = _as_int(raw.get("msg_offset"))
     range_data = raw.get("range")
     if isinstance(range_data, dict):
-        unit = range_data.get("unit")
+        unit_raw = range_data.get("unit")
+        unit = "message" if unit_raw is None else str(unit_raw)
         start = _as_int(range_data.get("start"))
+        if start is not None and start < 0:
+            start = None
         end = _as_int(range_data.get("end"))
-        # ``message`` is the only protocol unit; start > 0 is not supported yet
-        # (matches ``_normalize_spec_range``), so the range is simply dropped.
-        # ``msg_offset`` is 1-based: end=0 would shift the engine's whole cache by
-        # one message, so only a positive end derives an offset.
-        if unit in (None, "", "message") and start in (None, 0) and end is not None and end > 0:
+        if end is not None and end < 0:
+            end = None
+        # ``message`` is the only protocol unit and start > 0 is not supported
+        # yet, matching ``_normalize_spec_range``. Canonical range.end wins
+        # over the legacy msg_offset; an invalid effective offset (< 1) drops
+        # the whole cache_control block just as scheduler parsing does.
+        if unit == "message" and start in (None, 0) and end is not None:
+            if msg_offset is not None and msg_offset != end:
+                logger.info(
+                    "cache_control has both msg_offset=%s and range(message) end=%s; range.end wins.",
+                    msg_offset,
+                    end,
+                )
             msg_offset = end
     if msg_offset is not None:
         if msg_offset < 1:
             logger.warning(
-                "X-Agent-Hint cache_control.msg_offset=%s out of range (1-based); ignoring",
-                msg_offset,
+                "agent_hint.cache_control.msg_offset=%s out of range (1-based); dropping cache_control", msg_offset
             )
-        else:
-            mapped["msg_offset"] = msg_offset
+            return None
+        mapped["msg_offset"] = msg_offset
     return mapped
 
 
-def apply_spec_cache_control_to_engine_body(
-    engine_body: dict,
-    decoded: dict | None,
-) -> None:
-    """Merge the header spec ``cache_control`` into the body forwarded to the engine.
+def apply_spec_cache_control_to_engine_body(engine_body: dict) -> None:
+    """Translate body ``agent_hint.cache_control`` into the engine body shape.
 
-    Kept separate from :func:`apply_agent_hint_header` on purpose: the parse
-    view (``request_json``) must stay header-only for the spec block, while the
-    engine needs the legacy-representable form. ``engine_body`` is expected to
-    own a private ``agent_hint`` dict so this write cannot leak back into the
-    parse view. Body fields always win; a spec entry only fills an absent
-    ``cache_control``.
+    ``engine_body`` is expected to own a private ``agent_hint`` dict so this
+    write cannot leak back into the parse view. The canonical body is the only
+    source; no header payload is merged.
     """
     if not isinstance(engine_body, dict):
         return
-    mapped = _map_spec_cache_control(decoded)
-    if mapped is None:
-        return
     agent_hint = engine_body.get("agent_hint")
     if not isinstance(agent_hint, dict):
-        if agent_hint is not None:
-            return
-        agent_hint = {}
-        engine_body["agent_hint"] = agent_hint
-    if agent_hint.get("cache_control") is not None:
         return
-    agent_hint["cache_control"] = mapped
-
-
-def extract_strict_priority_from_hint_headers(headers: dict | None) -> tuple[int, str | None] | None:
-    """Spec `strict_priority.{level, reason}` from X-Agent-Hint (headers-only).
-
-    Middleware-side helper mirroring ``extract_priority_from_hint_headers``:
-    the body is never read on the ASGI path. Returns ``(level, reason)`` or
-    None when the header is absent/malformed — a malformed hint never raises.
-    """
-    if not isinstance(headers, dict):
-        return None
-    raw_value = headers.get(AGENT_HINT_WIRE_HEADER)
-    if raw_value is None:
-        raw_value = headers.get(_AGENT_HINT_WIRE_HEADER_ALT)
-    if not isinstance(raw_value, str):
-        return None
-    decoded = decode_agent_hint_header(raw_value)
-    if decoded is None:
-        return None
-    strict = decoded.get("strict_priority")
-    if not isinstance(strict, dict):
-        return None
-    level = _as_int(strict.get("level"))
-    if level is None:
-        return None
-    reason = strict.get("reason")
-    return level, reason if isinstance(reason, str) else None
+    if "cache_control" not in agent_hint:
+        return
+    mapped = _map_spec_cache_control(agent_hint.get("cache_control"))
+    if mapped is None:
+        agent_hint.pop("cache_control", None)
+    else:
+        agent_hint["cache_control"] = mapped
 
 
 def extract_strict_priority_token(headers: dict | None) -> str | None:
-    """`X-Strict-Priority-Token` header value (str, or None)."""
+    """Return the ``X-Strict-Priority-Token`` credential header value, or None."""
     if not isinstance(headers, dict):
         return None
     token = headers.get(STRICT_PRIORITY_TOKEN_HEADER)
@@ -363,9 +229,10 @@ def strict_priority_trusted(headers: dict | None, *, enabled: bool, tokens: list
     """Trust rule shared by the rate-limit middleware and the dispatch entry.
 
     True only when the strict channel is enabled, the token list is
-    non-empty, and the request carries a matching
-    ``X-Strict-Priority-Token``. With ``enabled`` off this is always False —
-    the default-off convention keeps the baseline untouched.
+    non-empty, and the request carries a matching ``X-Strict-Priority-Token``.
+    The strict claim itself still travels in the body ``agent_hint``; only its
+    credential is a header. With ``enabled`` off this is always False — the
+    default-off convention keeps the baseline untouched.
     """
     if not enabled or not tokens:
         return False

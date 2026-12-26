@@ -132,7 +132,7 @@ class ObservabilityServer(BaseCoordinatorServer):
                 max_sessions=status_cfg.max_sessions,
                 kvc_config=config.kvc_lifecycle_config,
             )
-            if status_cfg.enabled and status_cfg.central_lifecycle
+            if (status_cfg.enabled or config.kvc_lifecycle_config.enabled) and status_cfg.central_lifecycle
             else None
         )
         self._sched_metrics_reader = None
@@ -538,13 +538,21 @@ class ObservabilityServer(BaseCoordinatorServer):
                         detail="session.session_id is required",
                     )
                 raw_epoch = session.get("epoch")
-                if raw_epoch is None:
-                    epoch: int | None = None
+                if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool):
+                    epoch: int | None = max(0, raw_epoch)
                 else:
-                    try:
-                        epoch = max(0, int(raw_epoch))
-                    except (TypeError, ValueError):
-                        epoch = 0
+                    epoch = None
+                dispatch_action = body.get("dispatch_action", True)
+                if not isinstance(dispatch_action, bool):
+                    dispatch_action = True
+                raw_inband_edits = body.get("inband_edits")
+                inband_edits: tuple[str, ...] | None = None
+                if isinstance(raw_inband_edits, list):
+                    inband_edits = tuple(
+                        edit_type
+                        for edit_type in raw_inband_edits
+                        if isinstance(edit_type, str) and edit_type in {"offload", "prefetch", "evict"}
+                    )
                 try:
                     agent_status = AgentStatusHint.model_validate(status_data)
                 except ValidationError as e:
@@ -562,6 +570,8 @@ class ObservabilityServer(BaseCoordinatorServer):
                     tools=[tool.model_dump(exclude_none=True) for tool in agent_status.tools],
                     state_since_ms=agent_status.state_since_ms,
                     finalize_release=self._release_central_session_pins,
+                    dispatch_action=dispatch_action,
+                    inband_edits=inband_edits,
                 )
                 logger.info(
                     "central agent_status event session_id=%s state=%s epoch=%s applied=%s reason=%s previous=%s",
@@ -598,7 +608,6 @@ class ObservabilityServer(BaseCoordinatorServer):
         if client is None:
             return
         self._central_lifecycle.set_sender(client.send_session_manage_request)
-        self._central_lifecycle.set_pressure_provider(client.capacity_pressure)
 
     async def _release_central_session_pins(self, session_id: str, epoch: int | None = None) -> None:
         """Finalize cleanup on the owner: local drop plus fleet-wide PUB."""
