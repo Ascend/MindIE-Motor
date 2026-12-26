@@ -2637,6 +2637,18 @@ class AsyncSchedulerClient:
             await self._cache.apply_remove(instances)
             self._cb_blocked_instances -= {inst.id for inst in instances}
         self._last_instance_version = version
+        if event == "del":
+            active = set(_collect_active_endpoints_from_cache(self._cache))
+            deleted = [
+                (ep.ip, str(ep.business_port))
+                for instance in instances
+                for ep in instance.get_all_endpoints()
+                if (ep.ip, str(ep.business_port)) not in active
+            ]
+            pool = HTTPClientPool()
+            await pool.cancel_requests_for_endpoints(deleted, self._tls_config)
+            for ip, port in deleted:
+                await pool.close_client(ip, port, self._tls_config)
         await self._notify_instance_refreshed()
         return True
 

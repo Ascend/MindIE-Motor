@@ -925,6 +925,32 @@ class TestHeartBeatManager:
         # No endpoint ended up NORMAL, so the grace period is left untouched.
         assert heart_beat_manager.is_within_grace_period() is True
 
+    @pytest.mark.parametrize(
+        "initial,transition,expected",
+        [
+            (EndpointStatus.NORMAL, "pause_all_endpoints", EndpointStatus.PAUSED),
+            (EndpointStatus.PAUSED, "resume_all_endpoints", EndpointStatus.NORMAL),
+        ],
+    )
+    @patch('motor.node_manager.core.daemon.Daemon')
+    def test_refresh_preserves_concurrent_pause_or_resume(
+        self, mock_daemon, heart_beat_manager, initial, transition, expected
+    ):
+        from motor.node_manager.core.services.native_engine.models import RuntimeState
+
+        endpoint = Endpoint(id=1, ip="192.168.1.1", business_port="8080", status=initial)
+        heart_beat_manager._endpoints = [endpoint]
+
+        def probe(*_args):
+            getattr(heart_beat_manager, transition)()
+            return RuntimeState.READY
+
+        mock_daemon.return_value.get_engine_runtime_state.side_effect = probe
+        heart_beat_manager._refresh_native_engine_status()
+
+        assert heart_beat_manager.get_endpoints()[0].status == expected
+        assert endpoint.status == expected
+
     @patch("motor.node_manager.core.heartbeat_manager.is_restored_from_host_side_snapshot")
     @patch('motor.node_manager.core.daemon.Daemon')
     def test_refresh_discards_probe_result_when_restored_mid_probe(

@@ -247,6 +247,19 @@ def test_prestop_missing_required_metric_is_not_treated_as_drained():
         assert get_engine_metrics("http://engine/metrics", {}, "sglang") is None
 
 
+@pytest.mark.parametrize("invalid", ["bad", "-1", "0.5"])
+def test_drain_metrics_reject_invalid_sample_alongside_zero(invalid):
+    from motor.common.utils.drain_metrics import parse_drain_metrics
+    from motor.node_manager.core.daemon import _parse_prometheus_drain_metrics
+
+    text = f'vllm:num_requests_waiting 0\nvllm:num_requests_running 0\nvllm:num_requests_running{{rank="1"}} {invalid}'
+    with pytest.raises(RuntimeError, match="invalid drain metric"):
+        parse_drain_metrics(text, "vllm")
+    assert _parse_prometheus_drain_metrics(text, "vllm") is None
+    with patch("examples.deployer.prestop.prestop._http_get_text", return_value=text):
+        assert get_engine_metrics("http://engine/metrics", {}, "vllm") is None
+
+
 def test_prestop_retries_when_metrics_are_temporarily_unavailable():
     # Patch prestop's `time` name, not stdlib time.sleep/monotonic. Patching
     # attributes on the shared time module records sleeps from other threads

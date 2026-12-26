@@ -18,6 +18,7 @@ import asyncio
 import os
 import signal
 import socket
+from tempfile import TemporaryDirectory
 
 from motor.config.coordinator import (
     CoordinatorConfig,
@@ -30,6 +31,7 @@ from motor.config.coordinator import (
 )
 from motor.coordinator.daemon.subprocess_supervisor import SubprocessSupervisor
 from motor.coordinator.process.base import BaseProcessManager, SupportsSpawnContext
+from motor.coordinator.process.connection_drain import DRAIN_DIRECTORY_ENV
 from motor.coordinator.process.constants import (
     PROCESS_KEY_INFERENCE,
     PROCESS_KEY_MGMT,
@@ -68,6 +70,19 @@ class CoordinatorDaemon:
         self._stop_event = asyncio.Event()
 
     async def run(self) -> None:
+        """Run the daemon with a private, generation-scoped Worker drain directory."""
+        with TemporaryDirectory(prefix="motor-coordinator-drain-") as directory:
+            previous = os.environ.get(DRAIN_DIRECTORY_ENV)
+            os.environ[DRAIN_DIRECTORY_ENV] = directory
+            try:
+                await self._run()
+            finally:
+                if previous is None:
+                    os.environ.pop(DRAIN_DIRECTORY_ENV, None)
+                else:
+                    os.environ[DRAIN_DIRECTORY_ENV] = previous
+
+    async def _run(self) -> None:
         """Daemon main loop."""
         try:
             await self._run_until_stopped()

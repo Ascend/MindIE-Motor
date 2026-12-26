@@ -36,6 +36,7 @@ NodeManager (Application)
 │     POST /node-manager/drain   — poll local engine /metrics until waiting+running == 0 or timeout
 │     POST /node-manager/switch-role — freeze heartbeat, stop engines, switch ROLE/env & config in place with reused ports, re-register with Controller
 │     POST /node-manager/resume  — resume endpoints
+│     GET  /node-manager/drain-status — aggregate native waiting/running request metrics
 │     GET  /node-manager/status  — strict readiness (relaxed=true permits model loading)
 │     GET  /readiness            — k8s readiness probe
 │     (TLS via mgmt_tls_config)
@@ -434,9 +435,10 @@ launchers trigger cleanup of the cached group so workers are not leaked.
 
 ### Phase 3: Heartbeat and Status Reporting
 
-`HeartbeatManager` snapshots endpoint records under `_endpoint_lock`, probes each native endpoint
-through `Daemon.get_engine_runtime_state()`, then commits results only if the endpoint generation
-has not changed. HTTP probing is therefore not performed while holding the endpoint lock.
+`HeartbeatManager` copies endpoint records under `_endpoint_lock`, probes each native endpoint
+through `Daemon.get_engine_runtime_state()`, then commits status updates only if the endpoint generation
+has not changed. Pause and resume advance the generation so a probe cannot overwrite their status.
+HTTP probing is therefore not performed while holding the endpoint lock.
 
 Status mapping:
 
@@ -453,7 +455,13 @@ endpoint ID. Controller readiness requires routable endpoints to be `NORMAL`; he
 must at least be alive and reported as `WAIT2START`.
 
 `POST /node-manager/pause` marks all endpoints `PAUSED` and returns native metrics URLs for
-non-headless endpoints. `resume` changes only `PAUSED` records back to `NORMAL`.
+non-headless endpoints. `GET /node-manager/drain-status` queries every local native `/metrics` endpoint with the
+same TLS settings as its health probe and returns aggregate plus per-engine waiting/running counts. vLLM uses
+`vllm:num_requests_waiting` / `vllm:num_requests_running`; SGLang uses `sglang:num_waiting_reqs` /
+`sglang:num_running_reqs`. Missing metrics, an unreachable engine, or an empty endpoint list fails closed. `resume`
+changes only `PAUSED` records back to `NORMAL`.
+The native service, Daemon drain and preStop share `motor.common.utils.drain_metrics.parse_drain_metrics`.
+Malformed or missing counters are unavailable, and each caller retains its own polling policy.
 
 ### Phase 4: Fault Detection and Recovery
 

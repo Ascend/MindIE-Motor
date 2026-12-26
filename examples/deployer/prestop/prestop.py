@@ -34,6 +34,8 @@ import time
 
 import httpx
 
+from motor.common.utils.drain_metrics import parse_drain_metrics
+
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
@@ -274,12 +276,6 @@ def send_pause(node_manager_url, tls_config):
     return None
 
 
-ENGINE_METRIC_NAMES = {
-    "vllm": ("vllm:num_requests_waiting", "vllm:num_requests_running"),
-    "sglang": ("sglang:num_waiting_reqs", "sglang:num_running_reqs"),
-}
-
-
 def get_engine_type(config):
     """Read the active engine type from a role-specific or union section."""
     role = os.environ.get("ROLE", "").strip().lower()
@@ -311,39 +307,11 @@ def get_engine_metrics(metrics_target, tls_config, engine_type="vllm", timeout=1
     if not text:
         return None
 
-    metric_names = ENGINE_METRIC_NAMES.get(str(engine_type).strip().lower())
-    if metric_names is None:
-        logger.error("Unsupported engine type for prestop metrics: %s", engine_type)
+    try:
+        return parse_drain_metrics(text, engine_type)
+    except RuntimeError as error:
+        logger.warning("Invalid drain metrics from %s: %s", metrics_target, error)
         return None
-    waiting_name, running_name = metric_names
-    waiting = 0
-    running = 0
-    found_waiting = False
-    found_running = False
-    for line in text.split("\n"):
-        if line.startswith("#") or not line.strip():
-            continue
-        m = re.search(r'\b(\d+(?:\.\d+)?)\s*$', line)
-        if not m:
-            continue
-        val = int(float(m.group(1)))
-        metric_name = line.split("{", 1)[0].split(None, 1)[0]
-        if metric_name == waiting_name:
-            waiting += val
-            found_waiting = True
-        elif metric_name == running_name:
-            running += val
-            found_running = True
-
-    if not found_waiting or not found_running:
-        logger.warning(
-            "Required %s drain metrics are missing from %s",
-            engine_type,
-            metrics_target,
-        )
-        return None
-
-    return {"waiting": waiting, "running": running}
 
 
 def wait_for_engine_drain(engine_metrics_targets, tls_config, engine_type, max_wait, poll_interval, *, bounded=False):

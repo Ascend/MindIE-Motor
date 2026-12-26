@@ -430,6 +430,13 @@ class CoordinatorApiClient:
             )
             raise e
 
+    @classmethod
+    def query_instance_pool(cls, instance_id: int) -> str | None:
+        """Read the instance pool from the existing Coordinator instance list."""
+        with SafeHTTPSClient(**cls._generate_client_args(), timeout=3) as client:
+            instances = client.get("/instances")["instances"]
+        return next((item["pool"] for item in instances if item["id"] == instance_id), None)
+
     @staticmethod
     def get_metrics(metrics_type: str = "full", role: str | None = None) -> str | None:
         """

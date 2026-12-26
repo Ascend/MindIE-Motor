@@ -281,14 +281,27 @@ def run_inference_worker_proc(
             metaserver_server = None
 
     async def _run_servers():
-        await run_inference_and_metaserver(
-            server,
-            [worker_sock] if worker_sock else None,
-            metaserver_server,
-            config,
-            worker_index,
-            metaserver_host,
+        from motor.coordinator.process.connection_drain import drain_directory, watch_connection_drain
+
+        directory = drain_directory()
+        drain_task = (
+            asyncio.create_task(watch_connection_drain(server, directory, worker_index))
+            if directory is not None
+            else None
         )
+        try:
+            await run_inference_and_metaserver(
+                server,
+                [worker_sock] if worker_sock else None,
+                metaserver_server,
+                config,
+                worker_index,
+                metaserver_host,
+            )
+        finally:
+            if drain_task is not None:
+                drain_task.cancel()
+                await asyncio.gather(drain_task, return_exceptions=True)
 
     try:
         # Each worker bind()s its own SO_REUSEPORT socket. Sharing one listen

@@ -129,6 +129,14 @@ class TestReadiness:
         assert response.status_code == 503
         assert response.json()["detail"] == detail
 
+    def test_readiness_reports_unready_without_routable_topology(self, client_and_mgmt, monkeypatch):
+        client, mgmt = client_and_mgmt
+        _stub_readiness(mgmt, monkeypatch, ReadinessResult.OK_STANDBY, is_ready=False)
+
+        response = client.get("/readiness")
+        assert response.status_code == 200
+        assert response.json()["ready"] is False
+
     def test_readiness_remembers_state_across_calls(self, client_and_mgmt, monkeypatch):
         """503 then 200 must flip ``_readiness_was_ready`` (drives ready-transition logging)."""
         client, mgmt = client_and_mgmt

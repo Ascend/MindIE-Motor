@@ -63,6 +63,13 @@ else
     shopt -u globstar
 fi
 
+# Coordinator upgrades can create replacement Deployments outside the original manifests.
+UPGRADE_SELECTOR="motor-coordinator-replica"
+if [ -n "$SERVICE_NAME" ]; then
+    UPGRADE_SELECTOR="$UPGRADE_SELECTOR,$MOTOR_SERVICE_LABEL=$SERVICE_NAME"
+fi
+kubectl delete deployment -n "$NAMESPACE" -l "$UPGRADE_SELECTOR" --ignore-not-found
+
 # Step 2: Wait for the selected pods to be fully gone (will exit early if done sooner).
 MAX_WAIT=30
 for ((elapsed=0; elapsed<MAX_WAIT; elapsed++)); do
@@ -87,6 +94,7 @@ kubectl get pods -n "$NAMESPACE" "${POD_SELECTOR[@]}" \
     done
 
 # Step 3: Delete ConfigMap after all workloads and pods have been cleaned up.
+kubectl delete configmap -n "$NAMESPACE" -l "$UPGRADE_SELECTOR" --ignore-not-found
 if [ -n "$SERVICE_NAME" ]; then
     echo "Deleting ConfigMap motor-config-$SERVICE_NAME in namespace $NAMESPACE"
     kubectl delete cm "motor-config-$SERVICE_NAME" -n "$NAMESPACE" --ignore-not-found

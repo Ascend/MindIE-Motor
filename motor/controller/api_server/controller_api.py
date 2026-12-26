@@ -49,6 +49,8 @@ from motor.common.alarm.alarm import Alarm
 from motor.common.alarm.deserialize import deserialize_incoming_record
 from motor.common.alarm.master_to_slave_event import MASTER_TO_SLAVE_EVENT_CONFIGS, MasterToSlaveComponent
 from motor.config.controller import ControllerConfig
+from motor.controller.api_client.coordinator_api_client import CoordinatorApiClient
+from motor.controller.api_client.node_manager_api_client import NodeManagerApiClient
 from motor.controller.observability.observability import Observability
 from motor.controller.core.instance_assembler import AdoptRejected, InstanceAssembler
 from motor.controller.core.instance_manager import InstanceManager
@@ -87,6 +89,8 @@ def observability_enabled_required(func: Callable):
     return wrapper
 
 
+_RESUME_TASK_TIMEOUT_SECONDS = 1800
+_RESUME_RESULT_TTL_SECONDS = 60
 _FAULT_TOLERANCE_STATUS_PATH = "/controller/fault_tolerance/status"
 
 
@@ -124,6 +128,7 @@ class ControllerAPI:
         self.mgmt_tls_config = config.mgmt_tls_config
 
         self.modules = modules
+        self._resume_tasks: dict[int, asyncio.Task[HTTPException | None]] = {}
         self.config_lock = threading.RLock()
         self.host = host if host is not None else config.api_config.controller_api_host
         self.port = port if port is not None else config.api_config.controller_api_port
@@ -230,7 +235,14 @@ class ControllerAPI:
     @asynccontextmanager
     async def _lifespan(self, app: FastAPI):
         logger.info("API server startup started")
-        yield
+        try:
+            yield
+        finally:
+            tasks = tuple(self._resume_tasks.values())
+            self._resume_tasks.clear()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         logger.info("API server shutdown completed")
 
     # Observability API lifecycle management
@@ -328,6 +340,12 @@ class ControllerAPI:
             self._scale_in_ingress = ScaleInIngress()
             app.add_api_route("/controller/migration/exit-targets", self._plan_provider_exit, methods=post_methods)
         app.add_api_route("/controller/check_instance", self._check_instance, methods=post_methods)
+        upgrade_path = "/controller/instances/{instance_id}"
+        app.add_api_route(f"{upgrade_path}/quiesce", self._quiesce_instance, methods=post_methods)
+        app.add_api_route(f"{upgrade_path}/release", self._release_instance, methods=post_methods)
+        app.add_api_route(f"{upgrade_path}/resume", self._resume_instance, methods=post_methods, status_code=202)
+        app.add_api_route(f"{upgrade_path}/resume", self._get_resume_status, methods=get_methods)
+        app.add_api_route(f"{upgrade_path}/drain-status", self._get_instance_drain_status, methods=get_methods)
 
         app.add_api_route("/startup", self._startup, methods=get_methods)
         app.add_api_route("/readiness", self._readiness, methods=get_methods)
@@ -666,6 +684,189 @@ class ControllerAPI:
         if not isinstance(instance_id, int) or isinstance(instance_id, bool):
             return {"error": "Invalid instance_id"}
         return {"exists": InstanceManager().get_instance(instance_id) is not None}
+
+    def _event_pusher(self):
+        event_pusher = (self.modules or {}).get("EventPusher")
+        if event_pusher is None:
+            raise HTTPException(status_code=503, detail="EventPusher is unavailable")
+        return event_pusher
+
+    def _require_upgrade_master(self) -> None:
+        if self.enable_master_standby and StandbyManager.is_initialized() and not StandbyManager().is_master():
+            raise_http_exception("This controller is not master", status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+    @staticmethod
+    async def _wait_instance_status(instance_id: int, expected: InsStatus, timeout: float) -> bool:
+        deadline = asyncio.get_running_loop().time() + timeout
+        while (remaining := deadline - asyncio.get_running_loop().time()) > 0:
+            instance = InstanceManager().get_instance(instance_id)
+            if instance is not None and instance.status == expected:
+                return True
+            await asyncio.sleep(min(0.1, remaining))
+        return False
+
+    async def _quiesce_instance(self, instance_id: int, request: Request) -> dict:
+        """Pause the NodeManagers and wait for the Controller state to change."""
+        self._require_upgrade_master()
+        instance = InstanceManager().get_instance(instance_id)
+        if instance is None:
+            raise HTTPException(status_code=404, detail="Instance not found")
+        if instance.status == InsStatus.PAUSED:
+            return format_success_response(data={"instance_id": instance_id, "state": "paused"})
+
+        body = await request.json()
+        try:
+            timeout = float(body.get("timeout_sec", 30))
+        except (TypeError, ValueError, OverflowError) as error:
+            raise HTTPException(status_code=400, detail="timeout_sec must be a finite positive number") from error
+        if not 0 < timeout < float("inf"):
+            raise HTTPException(status_code=400, detail="timeout_sec must be a finite positive number")
+        node_managers = instance.get_node_managers()
+        pause_results = await asyncio.gather(
+            *(asyncio.to_thread(NodeManagerApiClient.set_paused, node_manager, True) for node_manager in node_managers)
+        )
+        if not node_managers or not all(pause_results):
+            await asyncio.gather(
+                *(
+                    asyncio.to_thread(NodeManagerApiClient.set_paused, node_manager, False)
+                    for node_manager in node_managers
+                )
+            )
+            raise HTTPException(status_code=502, detail="Failed to pause every NodeManager; resume attempted")
+
+        if not await self._wait_instance_status(instance_id, InsStatus.PAUSED, timeout):
+            await asyncio.gather(
+                *(
+                    asyncio.to_thread(NodeManagerApiClient.set_paused, node_manager, False)
+                    for node_manager in node_managers
+                )
+            )
+            raise HTTPException(status_code=504, detail="Pause was not confirmed by Controller; resume attempted")
+        return format_success_response(data={"instance_id": instance_id, "state": "paused"})
+
+    async def _release_instance(self, instance_id: int, request: Request) -> dict:
+        """Release the registration of a replaced, paused instance."""
+        self._require_upgrade_master()
+        body = await request.json()
+        job_name = body.get("job_name") if isinstance(body, dict) else None
+        if not isinstance(job_name, str) or not job_name:
+            raise HTTPException(status_code=400, detail="Invalid job_name")
+        released = await asyncio.to_thread(InstanceManager().release_paused_instance, instance_id, job_name)
+        if not released:
+            raise HTTPException(status_code=409, detail="Instance is not paused or job_name does not match")
+        return format_success_response(data={"instance_id": instance_id, "state": "released"})
+
+    async def _resume_instance(self, instance_id: int) -> dict:
+        """Start a recovery task, sharing it across concurrent requests."""
+        self._require_upgrade_master()
+        if InstanceManager().get_instance(instance_id) is None:
+            raise HTTPException(status_code=404, detail="Instance not found")
+        task = self._resume_tasks.get(instance_id)
+        if task is None or task.done():
+            task = asyncio.create_task(self._run_resume(instance_id))
+            self._resume_tasks[instance_id] = task
+            task.add_done_callback(
+                lambda done: done.get_loop().call_later(
+                    _RESUME_RESULT_TTL_SECONDS, self._expire_resume_result, instance_id, done
+                )
+            )
+        return format_success_response(data={"instance_id": instance_id, "state": "recovering"})
+
+    def _expire_resume_result(self, instance_id: int, task: asyncio.Task[HTTPException | None]) -> None:
+        if self._resume_tasks.get(instance_id) is task:
+            self._resume_tasks.pop(instance_id)
+
+    async def _get_resume_status(self, instance_id: int) -> dict:
+        self._require_upgrade_master()
+        task = self._resume_tasks.get(instance_id)
+        state = "idle"
+        if task is not None:
+            state = "recovering"
+            if task.done():
+                error = task.result()
+                if error is not None:
+                    raise HTTPException(status_code=error.status_code, detail=error.detail, headers=error.headers)
+                state = "active"
+        return format_success_response(data={"instance_id": instance_id, "state": state})
+
+    async def _run_resume(self, instance_id: int) -> HTTPException | None:
+        try:
+            await asyncio.wait_for(self._restore_instance_admission(instance_id), timeout=_RESUME_TASK_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            logger.warning("Instance %d resume timed out after %d seconds", instance_id, _RESUME_TASK_TIMEOUT_SECONDS)
+            return HTTPException(
+                status_code=504,
+                detail=f"Instance {instance_id} did not resume within {_RESUME_TASK_TIMEOUT_SECONDS} seconds",
+            )
+        except HTTPException as error:
+            return error
+        except Exception:  # pylint: disable=broad-exception-caught
+            logger.exception("Unexpected resume failure for instance %d", instance_id)
+            return HTTPException(status_code=500, detail="Unexpected instance resume failure")
+        return None
+
+    async def _restore_instance_admission(self, instance_id: int) -> None:
+        """Wait for the instance and Coordinator to confirm request admission."""
+        instance = InstanceManager().get_instance(instance_id)
+        if instance is None:
+            raise HTTPException(status_code=404, detail="Instance not found")
+        if instance.status != InsStatus.ACTIVE:
+            node_managers = instance.get_node_managers()
+            results = await asyncio.gather(
+                *(asyncio.to_thread(NodeManagerApiClient.set_paused, nm, False) for nm in node_managers)
+            )
+            if not node_managers or not all(results):
+                raise HTTPException(status_code=502, detail="Failed to resume every NodeManager")
+        while True:
+            instance = InstanceManager().get_instance(instance_id)
+            if instance is None:
+                raise HTTPException(status_code=404, detail="Instance disappeared during resume")
+            if instance.status != InsStatus.ACTIVE:
+                await asyncio.sleep(1)
+                continue
+            pool = await asyncio.to_thread(CoordinatorApiClient.query_instance_pool, instance_id)
+            if pool == "available":
+                return
+            if pool is None:
+                await asyncio.to_thread(self._event_pusher().register_missing_serving_instance, instance_id)
+            await asyncio.sleep(1)
+
+    async def _get_instance_drain_status(self, instance_id: int) -> dict:
+        self._require_upgrade_master()
+        instance = InstanceManager().get_instance(instance_id)
+        if instance is None:
+            raise HTTPException(status_code=404, detail="Instance not found")
+        node_managers = instance.get_node_managers()
+        if not node_managers:
+            raise HTTPException(status_code=502, detail="Instance has no NodeManager for drain status")
+        queries = []
+        for node_manager in node_managers:
+            endpoints = instance.endpoints.get(node_manager.pod_ip, {}).values()
+            if endpoints and all(endpoint.headless for endpoint in endpoints):
+                continue
+            queries.append(asyncio.to_thread(NodeManagerApiClient.query_drain_status, node_manager))
+        try:
+            statuses = await asyncio.gather(*queries)
+        except Exception as e:
+            logger.error("Failed to query engine drain status for instance %d: %s", instance_id, e)
+            raise HTTPException(status_code=502, detail="Failed to query NodeManager drain status") from e
+        engines = [engine for status_item in statuses for engine in status_item.get("engines", [])]
+        if not statuses or any(
+            item.get("metrics_available") is not True or not item.get("engines") for item in statuses
+        ):
+            raise HTTPException(status_code=502, detail="Engine drain metrics are unavailable")
+        waiting = sum(int(status_item.get("waiting", 0)) for status_item in statuses)
+        running = sum(int(status_item.get("running", 0)) for status_item in statuses)
+        return {
+            "instance_id": instance_id,
+            "pool": "paused" if instance.status == InsStatus.PAUSED else instance.status.value,
+            "metrics_available": True,
+            "waiting": waiting,
+            "running": running,
+            "request_count": waiting + running,
+            "drained": waiting == 0 and running == 0,
+            "endpoints": engines,
+        }
 
     async def _readiness(self) -> dict:
         """

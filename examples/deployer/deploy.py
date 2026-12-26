@@ -514,6 +514,29 @@ def parse_arguments():
         metavar="POLICY_FILE",
         help="Update scalingPolicy from the specified JSON file",
     )
+    upgrade = parser.add_mutually_exclusive_group()
+    upgrade.add_argument(
+        "--rolling-upgrade",
+        dest="rolling_upgrade",
+        action="store_const",
+        const="all",
+        help="Upgrade Controller, Coordinator, Decode, and Prefill in order",
+    )
+    for component in ("controller", "coordinator", "engine"):
+        upgrade.add_argument(
+            f"--upgrade-{component}",
+            dest="rolling_upgrade",
+            action="store_const",
+            const=component,
+            help=f"Upgrade only the {component} workloads",
+        )
+    parser.add_argument(
+        "--drain-timeout",
+        type=float,
+        default=600,
+        metavar="SECONDS",
+        help="Maximum seconds to drain requests for each role during rolling upgrade (default: 600)",
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -595,8 +618,40 @@ def start_monitoring(user_config):
         start_monitor(name_space, pod_cnt)
 
 
+def handle_rolling_upgrade(user_config, user_config_path, component, drain_timeout, *, show_progress):
+    from upgrade.orchestrator import upgrade_from_config  # pylint: disable=import-outside-toplevel
+
+    try:
+        upgrade_from_config(user_config, user_config_path, component, drain_timeout, show_progress=show_progress)
+    except KeyboardInterrupt:
+        logger.error("Rolling upgrade interrupted.")
+        sys.exit(130)
+    except Exception:  # pylint: disable=broad-exception-caught
+        logger.exception("Rolling upgrade failed; stopping further instance upgrades.")
+        sys.exit(1)
+
+
+def validate_rolling_upgrade_args(args: argparse.Namespace) -> None:
+    if not 0 < args.drain_timeout < float("inf"):
+        logger.error("--drain-timeout must be finite and greater than 0.")
+        sys.exit(2)
+    if (
+        args.update_config
+        or args.update_instance_num
+        or args.update_scaling_policy
+        or args.dry_run
+        or args.mode == "general_config"
+    ):
+        logger.error(
+            "Upgrade commands cannot be combined with configuration updates, scaling, dry-run or general_config."
+        )
+        sys.exit(2)
+
+
 def main():
     args = parse_arguments()
+    if args.rolling_upgrade:
+        validate_rolling_upgrade_args(args)
 
     if args.mode == "general_config":
         if not args.deploy_scenario or not args.hardware_type:
@@ -653,7 +708,20 @@ def main():
 
     # Records the active service identity, so it must run before anything derives a name
     # or an output path from it.
-    validate_service_identity(user_config, reuse_existing=args.update_config or args.update_instance_num)
+    validate_service_identity(
+        user_config, reuse_existing=args.update_config or args.update_instance_num or args.rolling_upgrade
+    )
+    if args.rolling_upgrade:
+        sync_decode_first_token_timeout_from_env(user_config, env_config_path)
+        handle_rolling_upgrade(
+            user_config,
+            user_config_path,
+            args.rolling_upgrade,
+            args.drain_timeout,
+            show_progress=not args.nostep,
+        )
+        return
+
     os.makedirs(output_root(), exist_ok=True)
     validate_reserved_labels(user_config)
     validate_kv_cache_store_config(user_config)

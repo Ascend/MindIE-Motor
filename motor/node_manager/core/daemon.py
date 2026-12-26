@@ -10,7 +10,6 @@
 
 import json
 import os
-import re
 import threading
 import time
 from contextlib import ExitStack, contextmanager
@@ -23,6 +22,7 @@ from motor.common.resources.instance import PDRole
 from motor.common.resources.kv_connector import get_transport_connector, is_multi_connector
 from motor.common.resources.endpoint import Endpoint
 from motor.node_manager.core.services.native_engine.models import RuntimeState
+from motor.common.utils.drain_metrics import DRAIN_METRICS, parse_drain_metrics
 from motor.common.utils.singleton import ThreadSafeSingleton
 from motor.common.logger import get_logger
 from motor.config.endpoint import DeployConfig
@@ -72,44 +72,18 @@ class RoleSwitchInvalidStateError(ValueError):
 
 
 _DRAIN_POLL_INTERVAL_SEC = 1.0
-_ENGINE_DRAIN_METRIC_NAMES = {
-    "vllm": ("vllm:num_requests_waiting", "vllm:num_requests_running"),
-    "sglang": ("sglang:num_waiting_reqs", "sglang:num_running_reqs"),
-}
 _ROLE_ENV_KEY_MAP = {
     "prefill": "motor_engine_prefill_env",
     "decode": "motor_engine_decode_env",
 }
-_METRICS_VALUE_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*$")
 
 
 def _parse_prometheus_drain_metrics(text: str, engine_type: str) -> tuple[int, int] | None:
-    """Parse Prometheus /metrics text into (waiting, running) request counts."""
-    metric_names = _ENGINE_DRAIN_METRIC_NAMES.get(engine_type.strip().lower())
-    if metric_names is None:
+    try:
+        counters = parse_drain_metrics(text, engine_type)
+    except RuntimeError:
         return None
-    waiting_name, running_name = metric_names
-    waiting = 0
-    running = 0
-    found_waiting = False
-    found_running = False
-    for line in text.splitlines():
-        if not line.strip() or line.startswith("#"):
-            continue
-        match = _METRICS_VALUE_RE.search(line)
-        if not match:
-            continue
-        val = int(float(match.group(1)))
-        metric_name = line.split("{", 1)[0].split(None, 1)[0]
-        if metric_name == waiting_name:
-            waiting += val
-            found_waiting = True
-        elif metric_name == running_name:
-            running += val
-            found_running = True
-    if not found_waiting or not found_running:
-        return None
-    return waiting, running
+    return counters["waiting"], counters["running"]
 
 
 class Daemon(ThreadSafeSingleton):
@@ -503,6 +477,13 @@ class Daemon(ThreadSafeSingleton):
             return None
         return engine.metrics_target(endpoint)  # type: ignore[attr-defined]
 
+    def get_engine_drain_status(self) -> list[dict[str, int | str]]:
+        """Return native waiting/running counters for every active local engine."""
+        engine = self._services.get(SERVICE_ENGINE)
+        if engine is None:
+            raise RuntimeError("native engine service is unavailable")
+        return engine.drain_status(self._active_ft_endpoints())  # type: ignore[attr-defined]
+
     def _active_ft_endpoints(self) -> list[Endpoint]:
         with self._retired_endpoint_lock:
             retired = set(self._retired_endpoint_ids)
@@ -672,7 +653,7 @@ class Daemon(ThreadSafeSingleton):
 
         with self.config_lock:
             engine_type = str(self._config.basic_config.engine_type or "vllm").strip().lower()
-        if engine_type not in _ENGINE_DRAIN_METRIC_NAMES:
+        if engine_type not in DRAIN_METRICS:
             logger.warning("Drain skipped for unsupported engine_type=%s", engine_type)
             return {"drained": False, "remaining_requests": None}
 

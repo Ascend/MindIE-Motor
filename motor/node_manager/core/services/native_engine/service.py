@@ -12,9 +12,11 @@ import os
 import threading
 import time
 
+from motor.common.http.http_client import SafeHTTPSClient
 from motor.common.resources.endpoint import Endpoint
 from motor.common.resources.instance import PDRole
 from motor.common.logger import get_logger
+from motor.common.utils.drain_metrics import parse_drain_metrics as _parse_drain_metrics
 from motor.common.utils.net import format_address
 from motor.common.utils.snapshot_utils import MOTOR_SNAPSHOT_METADATA_PATH
 from motor.config.node_manager import KVCacheStoreConfig, NodeManagerConfig, VLLMStartupAccelerationConfig
@@ -374,6 +376,29 @@ class NativeEngineService:
             return None
         scheme = "https" if probe.tls_config and probe.tls_config.enable_tls else "http"
         return f"{scheme}://{format_address(endpoint.ip, endpoint.business_port)}/metrics"
+
+    def drain_status(self, endpoints: list[Endpoint]) -> list[dict[str, int | str]]:
+        """Read waiting/running request counters from every local native engine."""
+        results: list[dict[str, int | str]] = []
+        for endpoint in endpoints:
+            probe = self.supervisor.probe_spec(endpoint.id)
+            if probe is None:
+                raise RuntimeError(f"engine probe is unavailable for endpoint {endpoint.id}")
+            address = format_address(endpoint.ip, endpoint.business_port)
+            with SafeHTTPSClient(address=address, tls_config=probe.tls_config, timeout=10) as client:
+                response = client.do_get("/metrics")
+            counters = _parse_drain_metrics(response.text, self.engine_type)
+            results.append(
+                {
+                    "endpoint_id": endpoint.id,
+                    "address": address,
+                    "waiting": counters["waiting"],
+                    "running": counters["running"],
+                }
+            )
+        if not results:
+            raise RuntimeError("no engine endpoints are available for drain status")
+        return results
 
     def restart(
         self,

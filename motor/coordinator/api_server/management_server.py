@@ -16,6 +16,7 @@ Does not create or start inference Workers; those are started by CoordinatorDaem
 
 import asyncio
 import json
+import os
 import secrets
 import socket
 from concurrent.futures import ThreadPoolExecutor
@@ -390,6 +391,8 @@ class ManagementServer(BaseCoordinatorServer):
             )
 
     def _register_routes(self) -> None:
+        from motor.coordinator.process.connection_drain import CONNECTION_DRAIN_PATH, drain_directory, drain_status
+
         @self.management_app.get("/startup")
         async def startup_probe():
             logger.debug("Received startup probe request")
@@ -494,6 +497,29 @@ class ManagementServer(BaseCoordinatorServer):
                 self._control_plane.circuit_breaker_manager,
             )
 
+        def connection_drain_directory(request: Request):
+            pod_ip = os.environ.get("POD_IP")
+            if not pod_ip or request.client is None or request.client.host != pod_ip:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Connection drain is Pod-local")
+            self._verify_mgmt_api_key(request)
+            directory = drain_directory()
+            if directory is None:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Worker drain control is unavailable"
+                )
+            return directory
+
+        @self.management_app.get(CONNECTION_DRAIN_PATH)
+        async def get_connection_drain(request: Request):
+            directory = connection_drain_directory(request)
+            return drain_status(directory, self.coordinator_config.inference_workers_config.num_workers)
+
+        @self.management_app.post(CONNECTION_DRAIN_PATH, status_code=status.HTTP_202_ACCEPTED)
+        async def start_connection_drain(request: Request):
+            directory = connection_drain_directory(request)
+            (directory / "requested").touch(exist_ok=True)
+            return {"requested": True}
+
         @self.management_app.post("/instances/refresh", response_model=RequestResponse)
         @self.timeout_handler()
         async def refresh_instances(request: Request) -> RequestResponse:
@@ -549,6 +575,8 @@ class ManagementServer(BaseCoordinatorServer):
                     "GET /startup": "startup probe",
                     "GET /readiness": "readiness check",
                     "GET /instances": "list registered instances with controller status and circuit-breaker overlay",
+                    f"GET {CONNECTION_DRAIN_PATH}": "query Pod-local connection drain",
+                    f"POST {CONNECTION_DRAIN_PATH}": "start Pod-local connection drain",
                     "POST /instances/refresh": "refresh instances",
                     "POST /precision/alarm_cleared": "clear precision alarm scheduler state",
                 },

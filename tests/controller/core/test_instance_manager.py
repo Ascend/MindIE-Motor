@@ -212,6 +212,20 @@ def test_singleton_initialization():
     assert manager1 is manager2
 
 
+def test_release_registration_only_for_matching_paused_instance(instance_manager):
+    instance = create_test_instance(42, "decode-upgrade", ["10.0.0.1"], role="decode")
+    instance.update_instance_status(InsStatus.ACTIVE)
+    instance_manager.add_instance(instance)
+
+    assert not instance_manager.release_paused_instance(instance.id, instance.job_name)
+    instance.update_instance_status(InsStatus.PAUSED)
+    assert not instance_manager.release_paused_instance(instance.id, "another-job")
+    assert instance_manager.has_instance_by_job_name(instance.job_name)
+    assert instance_manager.release_paused_instance(instance.id, instance.job_name)
+    assert not instance_manager.has_instance_by_job_name(instance.job_name)
+    assert instance_manager.release_paused_instance(instance.id, instance.job_name)
+
+
 def test_initialization_with_config():
     """Test initialization with custom config"""
     config = ControllerConfig()

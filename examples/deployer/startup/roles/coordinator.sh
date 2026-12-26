@@ -26,4 +26,4 @@ fi
  set_cann_env
 
 setup_log_paths --role coordinator || exit 1
-"${motor_launch[@]}" python3 -m motor.coordinator.main
+exec "${motor_launch[@]}" python3 -m motor.coordinator.main

@@ -293,6 +293,9 @@ class HttpClientContext(httpx.AsyncClient):
             if canceller:
                 await canceller(reason)
 
+    def has_inflight_requests(self) -> bool:
+        return bool(self._cancellers)
+
 
 class AsyncSafeHTTPSClient:
     """Async HTTP client factory for HTTPClientPool to create httpx.AsyncClient."""
@@ -444,12 +447,14 @@ class HTTPClientPool(ThreadSafeSingleton):
     async def cleanup_unused_clients(
         self,
         active_endpoints: set[str],  # set of pool_key
+        *,
+        preserve_inflight: bool = False,
     ) -> int:
         """Close clients not in active_endpoints (pool_key set); returns count closed."""
         to_remove: list[tuple[str, HttpClientContext]] = []
         with self._lock:
             for pool_key, client in list(self._client_pool.items()):
-                if pool_key not in active_endpoints:
+                if pool_key not in active_endpoints and (not preserve_inflight or not client.has_inflight_requests()):
                     to_remove.append((pool_key, client))
             for pool_key, _ in to_remove:
                 del self._client_pool[pool_key]

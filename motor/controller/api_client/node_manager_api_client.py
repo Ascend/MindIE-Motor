@@ -119,6 +119,24 @@ class NodeManagerApiClient:
         return NodeManagerApiClient.stop_status(node_mgr) == NodeManagerStopStatus.OK
 
     @staticmethod
+    def set_paused(node_mgr: NodeManagerInfo, paused: bool) -> bool:
+        """Pause or resume request admission on one NodeManager."""
+        path = "/node-manager/pause" if paused else "/node-manager/resume"
+        try:
+            with SafeHTTPSClient(**NodeManagerApiClient._generate_client_args(node_mgr)) as client:
+                client.post(path, data={})
+            return True
+        except Exception as error:
+            logger.error("Failed to send %s to NodeManager %s: %s", path, node_mgr.pod_ip, error)
+            return False
+
+    @staticmethod
+    def query_drain_status(node_mgr: NodeManagerInfo) -> dict[str, Any]:
+        """Read native engine drain counters from one NodeManager."""
+        with SafeHTTPSClient(**NodeManagerApiClient._generate_client_args(node_mgr), timeout=15) as client:
+            return client.get("/node-manager/drain-status")
+
+    @staticmethod
     def stop_status(node_mgr: NodeManagerInfo) -> NodeManagerStopStatus:
         """POST ``/node-manager/stop`` and distinguish unreachable from other errors."""
         addr = format_address(node_mgr.pod_ip, node_mgr.port)

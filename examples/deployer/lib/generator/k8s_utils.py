@@ -400,10 +400,11 @@ def init_service_domain_name(paths, deploy_config, user_config=None, skip_kv_sto
     set_mf_store_service(f"{mf_store_name}.{deploy_config[C.CONFIG_JOB_ID]}.svc.cluster.local")
 
 
-def run_cmd_get_output(args, timeout=60):
+def run_cmd_get_output(args, timeout=60, stdin=None):
     """Run command and return stdout. args: list of command and arguments. Raises on non-zero return code."""
     try:
-        result = subprocess.run(args, capture_output=True, text=True, check=False, timeout=timeout)
+        options = {"input": stdin} if stdin is not None else {}
+        result = subprocess.run(args, capture_output=True, text=True, check=False, timeout=timeout, **options)
     except subprocess.TimeoutExpired as exc:
         cmd = " ".join(args)
         raise RuntimeError(f"Command timed out after {timeout}s: {cmd}") from exc

@@ -223,7 +223,7 @@ spec:
             labels:
               app: mindie-motor-coordinator
           spec:
-            terminationGracePeriodSeconds: 5
+            terminationGracePeriodSeconds: 600
             automountServiceAccountToken: false
             securityContext:
               fsGroup: 1001
@@ -246,6 +246,10 @@ spec:
                   drop: ["ALL"]
                 seccompProfile:
                   type: Unconfined
+              lifecycle:
+                preStop:
+                  exec:
+                    command: ["python3", "-m", "motor.coordinator.process.connection_drain"]
               startupProbe:
                 exec:
                   command: ["bash", "-c", "$CONFIGMAP_PATH/probe.sh startup"]

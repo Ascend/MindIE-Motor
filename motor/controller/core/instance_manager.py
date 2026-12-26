@@ -468,6 +468,16 @@ class InstanceManager(ThreadSafeSingleton):
             else:
                 logger.error("Instance %d not found.", ins_id)
 
+    def release_paused_instance(self, instance_id: int, job_name: str) -> bool:
+        """Remove a drained instance after the upgrade tool confirms its old Pods are gone."""
+        instance = self.find_instance(instance_id)
+        if instance is None:
+            return True
+        if instance.job_name != job_name or instance.status != InsStatus.PAUSED:
+            return False
+        self._handle_state_transition(instance, InsConditionEvent.INSTANCE_HEARTBEAT_TIMEOUT)
+        return self.find_instance(instance_id) is None
+
     def pause_instance(self, instance_id: int) -> bool:
         """Pause an instance immediately and push PAUSE to observers."""
         with self.ins_lock:

@@ -699,7 +699,7 @@ class InferenceServer(BaseCoordinatorServer):
 
         async def _callback(active_endpoints: list[tuple[str, str]]) -> None:
             active_keys = pool.get_pool_keys_for_endpoints(active_endpoints, tls_config=tls_config)
-            closed_count = await pool.cleanup_unused_clients(active_keys)
+            closed_count = await pool.cleanup_unused_clients(active_keys, preserve_inflight=True)
             if closed_count > 0:
                 logger.info(
                     "HTTP pool cleanup on instance change: closed %d unused client(s), active=%d",
@@ -1069,7 +1069,10 @@ class InferenceServer(BaseCoordinatorServer):
             request_manager: RequestManager = Depends(get_request_manager),
         ):
             self.verify_api_key(request)
-            return await self._handle_openai_request(request, RequestType.OPENAI, request_manager)
+            response = await self._handle_openai_request(request, RequestType.OPENAI, request_manager)
+            if request.headers.get("X-Motor-Upgrade-Probe") == "1" and os.environ.get("POD_IP"):
+                response.headers["X-Motor-Coordinator-Pod-IP"] = os.environ["POD_IP"]
+            return response
 
         @self._inference_app.post("/v1/responses")
         @self.timeout_handler()

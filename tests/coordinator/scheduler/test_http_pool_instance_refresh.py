@@ -289,3 +289,20 @@ async def test_inference_server_callback_cleanup_and_warmup():
         tls_config=config.infer_tls_config,
         keepalive_expiry=2.5,
     )
+
+
+@pytest.mark.asyncio
+async def test_cleanup_preserves_inflight_requests_only_when_requested():
+    from motor.common.http.http_client import HTTPClientPool
+
+    pool = HTTPClientPool()
+    client = MagicMock(is_closed=False)
+    client.has_inflight_requests.return_value = True
+    client.cancel_all = AsyncMock()
+    client.aclose = AsyncMock()
+    with patch.object(pool, "_client_pool", {"endpoint": client}):
+        assert await pool.cleanup_unused_clients(set(), preserve_inflight=True) == 0
+        client.cancel_all.assert_not_awaited()
+        assert await pool.cleanup_unused_clients(set()) == 1
+        client.cancel_all.assert_awaited_once()
+        client.aclose.assert_awaited_once()

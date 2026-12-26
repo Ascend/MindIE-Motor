@@ -366,6 +366,24 @@ their existing cancellation rules. Cancellation reports its cause separately fro
 | `motor/controller/main.py` | Thin wrapper: config load → port setup → `Controller(config).run()` |
 | `motor/controller/observability/` | Non-HTTP alarm/inventory facade (`Observability` 86, `AlarmStore` 131, `InventoryCollector` 291) |
 
+### Rolling-upgrade lifecycle API
+
+In master/standby mode, the rolling-upgrade instance APIs reject standby requests with HTTP 503.
+`POST /controller/instances/{id}/quiesce` pauses every NodeManager belonging to the instance, waits for the
+Controller state to become `PAUSED`. The deployer separately verifies every serving Coordinator routing view.
+Any partial pause or missing Controller confirmation fails closed and attempts `resume` on every NodeManager. The matching `POST .../resume`
+returns HTTP 202 and starts an asynchronous operation. Poll `GET .../resume` to check whether it has finished. Completed results remain readable for 60 seconds or until a new POST starts another task.
+Each operation has a 1800-second timeout. Polling reports HTTP 504 on timeout, and a subsequent POST can retry.
+The operation waits for `ACTIVE` and confirms Coordinator pool membership using `GET /instances`. A missing instance is re-registered with
+`ADD` using its current serving projection, and success requires the Coordinator pool to be `available`. Failed ADD publication is retried within the same resume deadline.
+`GET .../drain-status` aggregates native-engine waiting/running counters from NodeManagers. It skips a node only
+when its registered endpoints are known to be exclusively headless. For queried nodes, unreachable agents, missing
+metrics, and empty engine lists fail closed. An instance with no reportable engines also fails closed. The deployer confirms pause and checks repeated `drained=true`; on drain timeout it logs a warning and proceeds with replacement. Undrained requests may be interrupted.
+After the upgrade tool verifies the original Pod UIDs are gone, `POST .../release` clears the matching PAUSED
+registration by instance ID and job name through the existing deletion transition. Missing registrations are
+idempotent success, while an active or mismatched registration is rejected. This releases the job name for the
+replacement NodeManager before the ordinary heartbeat cleanup deadline.
+
 ## Development Rules
 
 - **Add observers** rather than calling InstanceManager methods directly — this minimizes coupling. Each observer handles a subset of events.

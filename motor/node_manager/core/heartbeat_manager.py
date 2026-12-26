@@ -304,6 +304,7 @@ class HeartbeatManager(ThreadSafeSingleton):
         with self._endpoint_lock:
             for endpoint in self._endpoints:
                 endpoint.status = EndpointStatus.PAUSED
+            self._endpoints_generation += 1
         logger.info("All endpoints set to PAUSED for graceful shutdown")
 
     def get_engine_metrics_targets(self) -> list[str]:
@@ -331,6 +332,7 @@ class HeartbeatManager(ThreadSafeSingleton):
             for endpoint in self._endpoints:
                 if endpoint.status == EndpointStatus.PAUSED:
                     endpoint.status = EndpointStatus.NORMAL
+            self._endpoints_generation += 1
         logger.info("All endpoints resumed to NORMAL")
 
     def is_started_after_restore(self) -> bool:
@@ -360,7 +362,7 @@ class HeartbeatManager(ThreadSafeSingleton):
         if self._heartbeat_frozen.is_set():
             return
         with self._endpoint_lock:
-            endpoints_snapshot = list(self._endpoints)
+            endpoints_snapshot = [endpoint.model_copy() for endpoint in self._endpoints]
             generation_at_start = self._endpoints_generation
             instance_id_at_start = self._instance_id
 
@@ -448,7 +450,8 @@ class HeartbeatManager(ThreadSafeSingleton):
         with self._endpoint_lock:
             if generation_at_start != self._endpoints_generation:
                 return
-            self._endpoints = updated_endpoints
+            for endpoint, updated in zip(self._endpoints, updated_endpoints, strict=True):
+                endpoint.status = updated.status
             # Once an endpoint has proved READY, subsequent ABNORMAL states
             # are runtime failures rather than cold-start noise.  Ending the
             # global grace period lets the Daemon report those failures; its

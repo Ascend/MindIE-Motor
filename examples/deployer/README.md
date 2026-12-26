@@ -405,7 +405,7 @@ python3 deploy.py --config_dir ../../model_configs/vllm --update_instance_num
 ### 清理流程
 
 1. 检查当前 `kubectl` context 中是否存在目标 namespace，单服务模式还检查 `output_yamls/<namespace>/<service_name>/` 是否存在，任一检查失败时退出。
-2. 逐份执行 `kubectl delete -f`。单服务模式读取该服务目录顶层的 `*.yaml`。按 namespace 清理会递归读取 `output_yamls/<namespace>/` 下的 `*.yaml`，也会读取 `output_yamls/` 根目录中的旧版 `*.yaml`。清单文件保留在本地。
+2. 逐份执行 `kubectl delete -f`。单服务模式读取该服务目录顶层的 `*.yaml`。按 namespace 清理会递归读取 `output_yamls/<namespace>/` 下的 `*.yaml`，也会读取 `output_yamls/` 根目录中的旧版 `*.yaml`。清单文件保留在本地。清理还会按作用域删除滚动升级创建的临时 Coordinator Deployment 和 ConfigMap。
 3. 最多轮询 30 次，每次等待 1 秒，随后强制删除仍有 `metadata.deletionTimestamp` 的选中 Pod。单服务模式使用 `motor.mindie.io/service=<service_name>` 标签筛选。按 namespace 清理会检查该 namespace 中的全部 Pod。
 4. 单服务模式删除 `motor-config-<service_name>`。按 namespace 清理删除该 namespace 中的 `motor-config` 及 `motor-config-service<N>`，其中 `N` 是无前导零的正整数。
 5. 两种模式都会回滚当前目录 `startup/` 中部署注入的补丁区和环境设置函数。共用这份启动脚本的其他服务如需重新部署，请在清理前保存所需配置。

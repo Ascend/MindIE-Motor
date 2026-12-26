@@ -36,6 +36,15 @@ CoordinatorDaemon (parent process, async main loop)
 - Termination: `terminate()` → `join(timeout=10s)` → `kill()` (three-stage, graceful first)
 - Health supervision: `SubprocessSupervisor` monitors child PIDs, auto-restarts dead processes
 
+The Kubernetes Coordinator preStop hook posts to the Pod-local `/connection-drain` management endpoint.
+The management process writes the drain marker. Workers close their HTTP listeners and use Uvicorn connection
+shutdown to let active responses finish. The hook polls GET on the same endpoint and returns on the first
+confirmation that all expected Workers have fresh reports with no pending connections or tasks.
+The hook budget is 570 seconds within a 600-second Pod grace period. The first 10 seconds allow routing updates to propagate before the drain request.
+The readiness API preserves HTTP 200 with `ready=false` when only the routing topology is unavailable.
+The Coordinator Kubernetes readiness probe requires HTTP 200 and `ready=true`; the upgrade script
+synchronizes `probe.py` in the mounted ConfigMap before starting replacement Pods.
+
 ### vLLM Render Tokenization
 
 Each inference worker tries the local vLLM Render sidecar before routing and stores the normalized token IDs in
@@ -211,6 +220,7 @@ There is no `ALLOCATE_ONLY`, `UPDATE_WORKLOAD`, or `REFRESH_INSTANCES` RPC.
 
 - Mgmt publishes multipart `[INSTANCE_CHANGE_TOPIC, version_bytes]` via ZMQ PUB (`ipc://<tmpdir>/scheduler_instance_pub`)
 - For ADD/DEL events an extra msgpack frame carries an incremental **delta** of the instance list change; workers patch their cache with it. SET (full-replace) events skip the delta.
+- An endpoint leaving the available snapshot stops receiving new allocations. HTTP pool refresh retains clients with registered in-flight requests until a later refresh can close them idle. A successfully applied explicit DEL delta identifies endpoints to cancel immediately.
 - Each worker subscribes to the PUB socket; on notification, invalidates or patches its cached instance list
 - Workers also detect `instance_version` bumps in the workload SHM header as a backup signal
 - Circuit-breaker state changes are published on `CIRCUIT_BREAKER_TOPIC` (multipart `[topic, msgpack_payload]`)
@@ -258,7 +268,7 @@ Header is 64B, each entry 32B:
 
 **SHM name:** `mindie_workload_<mgmt_pid>` — includes PID for uniqueness and orphan detection. Created via Rust `create_v4`. `shm_open(O_CREAT|O_EXCL)` failure unlinks and retries **only on `EEXIST`** (orphan); other errno values return SYSCALL without touching a live segment.
 
-**Membership snapshot:** Mgmt keeps **stable slots** for still-live `(iid, eid)` pairs (new pairs take the lowest free slot; removed pairs become INVALID holes). `write_entry_v4` never `store`s caller tokens over a live pair: same slot leaves Worker CAS bits in place; a moved pair atomic-loads the old slot. `_generation` is not pruned when a pair leaves (ABA). `_add_instances` resets `endpoint.workload` to empty, so a new pair's IM seed is 0; non-zero tokens come only from Worker `cas_add`.
+**Membership snapshot:** Mgmt keeps **stable slots** for available `(iid, eid)` pairs (new pairs take the lowest free slot; removed pairs become INVALID holes). A paused instance is removed from this scheduling ledger, preserving the existing PAUSE semantics. `write_entry_v4` never `store`s caller tokens over a live pair: same slot leaves Worker CAS bits in place; a moved pair atomic-loads the old slot. `_generation` is not pruned when a pair leaves (ABA). `_add_instances` resets `endpoint.workload` to empty, so a new pair's IM seed is 0; non-zero tokens come only from Worker `cas_add`.
 
 **Recovery:** Workers detect stale SHM (heartbeat >5s old) → trigger full `GET_AVAILABLE_INSTANCES` refresh. Attach failure is loud (`NativeWorkloadShmUnavailable`); there is no Python writer fallback. Native **ABI_VERSION=3** (`mindie_wl_abi_version`; Python `MIN_ABI_VERSION=3` refuses older `.so`). Scoring refresh uses one FFI `load_entries` (atomic-load flags/tokens in Rust); `cas_add` / `cas_sub_floor0` take a slot hint from that snapshot (`SLOT_HINT_NONE` scans; a stale hint is `SLOT_INVALID`, no rescan). Both reject non-finite or negative `delta` with `BAD_ARG`. `update_workload` is release-only (`RELEASE_TOKENS`).
 

@@ -512,6 +512,28 @@ async def pause_instance(request: Request):
         ) from err
 
 
+@routes.get("/node-manager/drain-status")
+async def query_drain_status():
+    """Return fail-closed native engine request counters for rolling upgrades."""
+    try:
+        engines = await asyncio.to_thread(Daemon().get_engine_drain_status)
+    except Exception as err:
+        logger.error("Failed to query native engine drain status: %s", err)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to query native engine drain status",
+        ) from err
+    waiting = sum(int(engine["waiting"]) for engine in engines)
+    running = sum(int(engine["running"]) for engine in engines)
+    return {
+        "metrics_available": True,
+        "waiting": waiting,
+        "running": running,
+        "drained": waiting == 0 and running == 0,
+        "engines": engines,
+    }
+
+
 @routes.post("/node-manager/drain")
 async def drain_engines(request: Request):
     """Wait briefly for active requests on local engines to finish before tearing down processes."""

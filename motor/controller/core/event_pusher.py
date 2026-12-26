@@ -248,6 +248,17 @@ class EventPusher(Observer):
         self.event_queue.put(event)
         logger.info("Pushed event: %s", event_type)
 
+    def register_missing_serving_instance(self, instance_id: int) -> bool:
+        """Publish an ADD using the current serving projection."""
+        with _get_serving_overlay().publish_lock():
+            instances, _ = self._serving_snapshot()
+            for instance in instances:
+                if instance.id == instance_id:
+                    return CoordinatorApiClient.send_instance_refresh(
+                        InsEventMsg(event=EventType.ADD, instances=[instance])
+                    )
+        return False
+
     def _event_consumer(self) -> None:
         # Use get(timeout=1.0) to process events without forced throttling
         # while still checking stop_event every second when the queue is idle.

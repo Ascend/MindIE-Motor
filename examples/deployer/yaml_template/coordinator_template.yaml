@@ -25,7 +25,7 @@ spec:
                     values:
                       - mindie-motor-coordinator
               topologyKey: kubernetes.io/hostname
-      terminationGracePeriodSeconds: 0
+      terminationGracePeriodSeconds: 600
       automountServiceAccountToken: false
       securityContext:
         fsGroup: 1001
@@ -48,6 +48,10 @@ spec:
               drop: ["ALL"]
             seccompProfile:
               type: Unconfined
+          lifecycle:
+            preStop:
+              exec:
+                command: ["python3", "-m", "motor.coordinator.process.connection_drain"]
           startupProbe:
             exec:
               command:
