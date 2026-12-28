@@ -397,6 +397,8 @@ Ascend 950PR&950DT系列产品分为PR、DT两类，两者的内存存在差异�
 
 该特性详细文档请参考[KV池化能力](../../features/inference_scheduling/kv_cache_store/README.md)。
 
+在 Ascend 950PR&950DT系列产品上使用 1825 网卡跨超节点部署 MemCache 时，请参见[1825 网卡 Host RoCE 部署指导](../../features/inference_scheduling/kv_cache_store/memcache_950.md#跨超节点场景基于1825网卡进行参数面数据传输)。启动服务前，请先确认各节点上物理 NPU 与网口的对应关系，再配置通信端点、池化参数和 Pod 模板。
+
 **关闭特性**
 
 改用非MultiConnector的单一connector，并删除`engine_config.kv_transfer_config`中的MultiConnector池化配置块；同时删除顶层`kv_cache_store_config`。
