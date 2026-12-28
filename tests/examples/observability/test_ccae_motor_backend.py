@@ -119,3 +119,83 @@ def test_motor_backend_uses_explicit_controller_port(ccae_mods, monkeypatch: pyt
 
     assert "10.0.0.1:2026" in addresses
     assert "10.0.0.1:1026" not in addresses
+
+
+# Environment contract of the standalone Reporter.
+_ADDRESS_ENV_VARS = (
+    "POD_IP",
+    "CONTROLLER_SERVICE_HOST",
+    "CONTROLLER_API_PORT",
+    "CONTROLLER_OBS_PORT",
+    "COORDINATOR_SERVICE_HOST",
+    "COORDINATOR_OBS_PORT",
+    "COORDINATOR_OBS_SERVICE",
+    "COORDINATOR_SERVICE",
+)
+
+
+def _build_backend(ccae_mods, monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> list[str]:
+    config_mod, backend_mod, base_mod = ccae_mods
+    config_mod.ConfigUtil.config = {
+        "motor_controller_config": {"api_config": {"controller_api_port": 2026, "observability_api_port": 2027}},
+        "motor_coordinator_config": {"api_config": {"coordinator_obs_port": 2027}},
+    }
+    addresses: list[str] = []
+
+    class FakeClient:
+        def __init__(self, address: str | None = None, **_kwargs) -> None:
+            addresses.append(address)
+
+    monkeypatch.setattr(base_mod, "Collector", MagicMock)
+    monkeypatch.setattr(backend_mod, "SafeHTTPSClient", FakeClient)
+    monkeypatch.setattr(base_mod, "Log", MagicMock())
+    monkeypatch.setattr(backend_mod, "Log", MagicMock())
+    for name in _ADDRESS_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    backend_mod.MotorBackend("Controller")
+    return addresses
+
+
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        (
+            {
+                "POD_IP": "10.0.0.1",
+                "CONTROLLER_SERVICE_HOST": "controller.svc",
+                "CONTROLLER_API_PORT": "4026",
+                "CONTROLLER_OBS_PORT": "4027",
+                "COORDINATOR_SERVICE_HOST": "coordinator.svc",
+                "COORDINATOR_OBS_PORT": "5027",
+            },
+            ["controller.svc:4027", "controller.svc:4026", "coordinator.svc:5027"],
+        ),
+        (
+            {
+                "CONTROLLER_SERVICE_HOST": "2001:db8::5",
+                "CONTROLLER_API_PORT": "4044",
+                "CONTROLLER_OBS_PORT": "4043",
+                "COORDINATOR_SERVICE_HOST": "2001:db8::6",
+                "COORDINATOR_OBS_PORT": "4045",
+            },
+            ["[2001:db8::5]:4043", "[2001:db8::5]:4044", "[2001:db8::6]:4045"],
+        ),
+    ],
+)
+def test_motor_backend_env_addresses(ccae_mods, monkeypatch: pytest.MonkeyPatch, env, expected) -> None:
+    assert _build_backend(ccae_mods, monkeypatch, env) == expected
+
+
+@pytest.mark.parametrize(
+    "env, pattern",
+    [
+        ({"CONTROLLER_SERVICE_HOST": "controller.svc", "CONTROLLER_API_PORT": "abc"}, "CONTROLLER_API_PORT"),
+        ({"CONTROLLER_SERVICE_HOST": "controller.svc", "CONTROLLER_OBS_PORT": "70000"}, "CONTROLLER_OBS_PORT"),
+        ({}, "POD_IP"),
+    ],
+)
+def test_motor_backend_rejects_invalid_env(ccae_mods, monkeypatch: pytest.MonkeyPatch, env, pattern) -> None:
+    with pytest.raises(RuntimeError, match=pattern):
+        _build_backend(ccae_mods, monkeypatch, env)

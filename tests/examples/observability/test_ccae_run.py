@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 from pathlib import Path
 
 import pytest
@@ -64,7 +65,22 @@ def test_reporter_ignores_other_north_config_names(run_mod) -> None:
     assert run_module.reporter_enabled() is False
 
 
-def test_resolve_identities_always_serves_both_control_planes(run_mod) -> None:
+def test_resolve_identities_always_serves_both_control_planes(run_mod, monkeypatch) -> None:
     _, run_module = run_mod
 
     assert run_module.resolve_identities() == ["Controller", "Coordinator"]
+    monkeypatch.setenv("CCAE_REPORTER_IDENTITY", "Controller")
+    assert run_module.resolve_identities(["run.py", "Coordinator"]) == ["Controller", "Coordinator"]
+
+
+def test_reporter_enabled_reads_user_config_file(run_mod, monkeypatch, tmp_path) -> None:
+    config_mod, run_module = run_mod
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "user_config.json").write_text(
+        json.dumps(_config({"name": "ccae_reporter"}, {"enable_tls": False})), encoding="utf-8"
+    )
+    monkeypatch.setenv("CONFIG_PATH", str(config_dir))
+    config_mod.ConfigUtil.config = None
+
+    assert run_module.reporter_enabled() is True
