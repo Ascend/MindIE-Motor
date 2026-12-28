@@ -2,6 +2,8 @@
 
 本文档介绍PD混部服务部署（基于vLLM推理引擎），将Prefill与Decode实例部署在同一类原生引擎实例中、由Coordinator以single_node调度模式分发请求，涵盖镜像准备、user_config.json与env.json配置、部署命令、状态与日志查看、扩缩容及卸载，适用于需要快速验证或中小规模部署PD混部服务的用户。
 
+使用 RBG 方式（`deploy_mode: rbg`）部署时，PD混部服务部署（基于vLLM推理引擎）与注意事项参考：[RBG 部署说明](../../../../../examples/deployer/lib/rbg/README.md)。
+
 ## 场景介绍
 
 ### PD混部介绍
@@ -21,7 +23,6 @@ PD混部将Prefill与Decode实例部署在同一类原生引擎实例中。部�
 **部署方式**：
 
 - （推荐）CRD方式（infer_service_set）：PD混部默认使用CRD方式（infer_service_set），由InferServiceSet中的union角色拉起混部实例。
-- RBG方式（rbg）：由RoleBasedGroup中的union角色拉起混部实例，并支持通过RoleBasedGroupScalingAdapter对接HPA。
 - 多YAML Deployment方式：在motor_deploy_config.deploy_mode字段中显式配置为"multi_deployment"。
 
 ### 限制与约束
@@ -31,8 +32,6 @@ PD混部将Prefill与Decode实例部署在同一类原生引擎实例中。部�
 - hybrid_instances_num表示union实例数，扩缩容时仅允许修改该字段。
 - hybrid_pod_npu_num、并行参数和模型路径需与实际硬件资源、模型权重路径保持一致。
 - CRD方式需集群预先安装MindCluster InferServiceSet CRD及对应controller。
-- RBG方式需集群预先安装RoleBasedGroup、RoleInstanceSet、RoleInstance、RoleBasedGroupScalingAdapter和CoordinatedPolicy CRD及对应controller，具体准备参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。
-- RBG方式不支持ScaleP2D和容器快照；自动扩缩容与union角色的手动扩缩容不能同时使用。完整限制参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。
 
 ### 硬件环境
 
@@ -155,66 +154,13 @@ motor_deploy_config字段下的参数主要用于部署与资源相关配置，�
 | 配置项 | 类型 | 说明 |
 |--------|------|------|
 | deploy_mode | string | 部署方式，未配置时默认为：infer_service_set。<br>PD混部推荐使用infer_service_set方式。 |
-| hybrid_instances_num | int | union实例个数。InferServiceSet / multi_deployment取值范围为[1,16]；RBG初次部署允许为0，手动扩缩容后至少为1。 |
+| hybrid_instances_num | int | union实例个数。InferServiceSet / multi_deployment取值范围为[1,16]。 |
 | single_hybrid_instance_pod_num | int | 单个union实例对应的Pod数，取值范围：大于等于1。 |
 | hybrid_pod_npu_num | int | 单个union Pod占用的NPU卡数。 |
 | image_name | string | 推理镜像名，需包含MindIE Motor与推理引擎运行环境。 |
 | job_id | string | 部署任务名，同时作为K8s命名空间使用，如：mindie-motor。|
 | hardware_type | string | 硬件类型，取值为800I_A2、800I_A3或Ascend950。 |
 | weight_mount_path | string | 宿主机上模型权重挂载路径，容器内model需与此挂载路径一致。 |
-
-#### 使用RBG方式部署
-
-使用RBG方式时，将`deploy_mode`改为`rbg`，并增加`rbg_config`。其余PD混部配置保持不变：
-
-```json
-"motor_deploy_config": {
-  "deploy_mode": "rbg",
-  "job_id": "mindie-motor",
-  "rbg_config": {
-    "name": "vllm",
-    "logical_service_name": "vllm",
-    "gang_scheduling": true,
-    "scheduler_name": "volcano",
-    "restart_policy_by_role": {
-      "union": "RecreateRoleInstanceOnPodRestart"
-    },
-    "coordinated_policy": {
-      "policies": [
-        {
-          "name": "engine-scaling",
-          "roles": ["union"],
-          "strategy": {
-            "scaling": {
-              "maxSkew": "100%",
-              "progression": "OrderReady"
-            }
-          }
-        }
-      ]
-    }
-  }
-}
-```
-
-`rbg_config`字段说明（完整配置参见[配置参数说明](../../configuration/config_reference.md#motor_deploy_config)）：
-
-| 字段 | 含义 |
-|------|------|
-| `name` | RoleBasedGroup资源名；未配置时使用`logical_service_name`，两者均未配置时最终使用`vllm`。 |
-| `logical_service_name` | 业务Service的逻辑名称，默认`vllm`。这两个名称均须为不超过63字符的Kubernetes DNS label。 |
-| `restart_policy_by_role` | 按引擎Role（此处为`union`）设置Pod重启时是否重建整个RoleInstance；可选`None`或`RecreateRoleInstanceOnPodRestart`。开启DP域缩容的Role必须使用`None`。 |
-| `gang_scheduling` | 是否启用组级Gang Scheduling；首次部署默认`true`，启用时须使用Volcano。 |
-| `scheduler_name` | Pod调度器名称；首次部署默认`volcano`。仅在关闭Gang Scheduling且没有昇腾硬件调度注解时可用`default-scheduler`。 |
-| `coordinated_policy` | 可选的Role协调扩缩容/滚动更新策略；首次部署省略时生成默认同名CoordinatedPolicy。HPA自动扩缩容另由顶层`scaling_policy`配置。 |
-
-这里只叠加RBG专属字段。必须保留原配置中的`hardware_type`、`hybrid_pod_npu_num`、`single_hybrid_instance_pod_num`及引擎并行参数，不能统一改成示例值。省略`gang_scheduling`和`scheduler_name`时，首次部署默认启用Volcano Gang Scheduling。
-
-使用Atlas 800I A3超节点服务器（`800I_A3`）或Ascend 950PR&950DT系列产品（`Ascend950`）时，RBG会生成`sp-block`硬件调度注解，必须使用`scheduler_name: volcano`。A2可使用默认Volcano；如集群不使用Gang Scheduling，可显式配置`gang_scheduling: false`和`scheduler_name: default-scheduler`。
-
-当前RBG部署方式不支持选择超节点亲和调度策略。Union角色可通过`motor_deploy_config.hybrid_node_selector`配置`nodeSelector`，限定可调度的节点范围。
-
-`rbg_config.name`和`logical_service_name`必须是长度不超过63个字符的Kubernetes DNS label，未配置时默认使用`vllm`。`hybrid_instances_num`映射为union Role的`replicas`，`single_hybrid_instance_pod_num`表示每个RoleInstance包含的Pod数量。
 
 **motor_coordinator_config**
 
@@ -347,12 +293,6 @@ PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/qwen3_8b/A3/env.jso
 ### 前置条件
 
 - 已按照[环境准备](../../environment_preparation.md)章节完成Kubernetes、MindCluster、NPU驱动和固件。
-- 使用RBG后端时，已安装`RoleBasedGroup`、`RoleInstanceSet`、`RoleInstance`、`RoleBasedGroupScalingAdapter`和`CoordinatedPolicy` CRD及对应controller；启用默认Gang Scheduling时还须安装Volcano。具体预先安装准备参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。可执行以下命令确认资源已注册：
-
-  ```bash
-  kubectl api-resources | grep -E 'rolebasedgroup|roleinstanceset|roleinstance|coordinatedpolicy'
-  ```
-
 - 已创建与`job_id`同名的命名空间，示例如下：
 
   ```bash
@@ -364,7 +304,7 @@ PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/qwen3_8b/A3/env.jso
 
 ### 部署命令
 
-在 `examples/deployer` 目录下可按以下任一种方式启动服务。所有部署后端（含 RBG）在启动和 `--dry-run` 预览前均会执行安全预检。
+在 `examples/deployer` 目录下可按以下任一种方式启动服务。启动和 `--dry-run` 预览前均会执行安全预检。
 
 - 方式一：指定配置目录（推荐）
 
@@ -383,7 +323,7 @@ PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/qwen3_8b/A3/env.jso
   >正常部署时，`deploy.py` 会依次执行以下步骤：
   >
   >1. 读取user_config.json和env.json配置文件。
-  >2. 根据motor_deploy_config生成Controller、Coordinator和union实例的K8s资源；`deploy_mode=rbg`时生成RoleBasedGroup、业务Service、CoordinatedPolicy及配套资源。
+  >2. 根据motor_deploy_config生成Controller、Coordinator和union实例的K8s资源。
   >3. 将motor_engine_union_env等环境变量写入启动脚本。
   >4. 创建或更新motor-config ConfigMap。
   >5. 执行kubectl apply启动服务。
@@ -413,20 +353,6 @@ PD混部可直接参考代码仓model_configs/vllm/pd_hybrid/qwen3_8b/A3/env.jso
   ```
 
   在CRD默认方式下，InferServiceSet会拉起Controller、Coordinator和Union角色对应的Pod。Pod状态为Running仅表示已成功调度并启动，是否业务就绪仍需结合日志进一步确认。
-
-  RBG方式下还应检查RoleBasedGroup、RoleInstance、Service和协调策略：
-
-  ```bash
-  kubectl get rolebasedgroup,roleinstance,coordinatedpolicy -n <job_id>
-  kubectl get pods,svc -n <job_id> -o wide
-  kubectl describe rolebasedgroup vllm -n <job_id>
-  ```
-
-  若配置了顶层`scaling_policy`，还应检查HPA及ScalingAdapter：
-
-  ```bash
-  kubectl get rolebasedgroupscalingadapter,hpa -n <job_id>
-  ```
 
 - **查看容器输出**
 
@@ -511,17 +437,8 @@ python3 deploy.py --config_dir ../../model_configs/vllm/pd_hybrid/qwen3_8b/A3 --
 >- 扩缩容基线来自集群ConfigMap motor-config。
 >- 只能修改user_config.json配置文件中motor_deploy_config字段下hybrid_instances_num参数，不允许同时修改其他参数。
 >- CRD默认方式下，脚本更新infer_service.yaml中union角色的replicas后执行apply，由 CRD controller完成扩缩容。
->- RBG方式下，脚本更新在线RoleBasedGroup中union角色的`replicas`。详细机制、验证方法和故障处理参见[手动扩缩容](../../features/scaling_deployment/manual_scaling.md)。
 
 手动扩缩容更多详细说明请参考[手动扩缩容](../../features/scaling_deployment/manual_scaling.md)。
-
-RBG方式需要自动扩缩容时，在`user_config.json`顶层的`scaling_policy`中配置union角色的HPA策略。union角色没有默认指标，必须显式配置`metric`。完整配置与停用方法参见[自动弹性扩缩容](../../features/scaling_deployment/auto_scaling.md#rbg自动扩缩容)。部署后使用以下命令检查资源和外部指标：
-
-```bash
-kubectl get rolebasedgroupscalingadapter,hpa -n <job_id>
-kubectl describe hpa -n <job_id>
-kubectl get --raw '/apis/external.metrics.k8s.io/v1beta1'
-```
 
 ## 卸载
 

@@ -2,15 +2,12 @@
 
 本文旨在指导开发者基于MindIE Motor的vLLM推理引擎完成Kubernetes环境下的PD分离部署，并提供生产环境配置优化实践指导。
 
+使用 RBG 方式（`deploy_mode: rbg`）部署时，PD分离部署配置与注意事项参考：[RBG 部署说明](../../../../../examples/deployer/lib/rbg/README.md)。
+
 ## 前置准备
 
 1. 按照以下要求准备环境。
    - 所有服务器均已完成[环境准备](../../environment_preparation.md)。
-   - 使用RBG后端时，集群须预先安装`RoleBasedGroup`、`RoleInstanceSet`、`RoleInstance`、`RoleBasedGroupScalingAdapter`和`CoordinatedPolicy` CRD及对应Controller。启用默认Gang Scheduling时还须安装Volcano。具体预先安装准备参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。可执行以下命令确认资源已注册：
-
-     ```bash
-     kubectl api-resources | grep -E 'rolebasedgroup|roleinstanceset|roleinstance|coordinatedpolicy'
-     ```
 
 2. 准备镜像。
 
@@ -95,48 +92,6 @@
       vim ./config/env.json
       ```
 
-### 使用RBG方式部署
-
-在`./config/user_config.json`的`motor_deploy_config`中合并以下字段，其余P/D引擎配置保持不变：
-
-```json
-      "motor_deploy_config": {
-        "deploy_mode": "rbg",
-        "job_id": "mindie-motor",
-        "rbg_config": {
-          "name": "vllm",
-          "logical_service_name": "vllm",
-          "restart_policy_by_role": {
-            "prefill": "RecreateRoleInstanceOnPodRestart",
-            "decode": "RecreateRoleInstanceOnPodRestart"
-          }
-        }
-      }
-```
-
-`rbg_config`字段说明（完整配置参见[配置参数说明](../../configuration/config_reference.md#motor_deploy_config)）：
-
-| 字段 | 含义 |
-|------|------|
-| `name` | RoleBasedGroup资源名；未配置时使用`logical_service_name`，两者均未配置时最终使用`vllm`。 |
-| `logical_service_name` | 业务Service的逻辑名称，默认`vllm`。这两个名称均须为不超过63字符的Kubernetes DNS label。 |
-| `restart_policy_by_role` | 按引擎Role（此处为`prefill`、`decode`）设置Pod重启时是否重建整个RoleInstance；可选`None`或`RecreateRoleInstanceOnPodRestart`。开启DP域缩容的Role必须使用`None`。 |
-| `gang_scheduling` | 是否启用组级Gang Scheduling；首次部署默认`true`，启用时须使用Volcano，且同一RBG中所有启用Role的每实例硬件调度策略必须一致。 |
-| `scheduler_name` | Pod调度器名称；首次部署默认`volcano`。仅在关闭Gang Scheduling且没有昇腾硬件调度注解时可用`default-scheduler`。 |
-| `coordinated_policy` | 可选的Role协调扩缩容/滚动更新策略；首次部署省略时生成默认同名CoordinatedPolicy。HPA自动扩缩容另由顶层`scaling_policy`配置。 |
-
-这里只叠加RBG专属字段。必须保留所选模型及机型典配中的`hardware_type`、`p_pod_npu_num`、`d_pod_npu_num`、`single_p_instance_pod_num`、`single_d_instance_pod_num`及引擎并行参数，不能统一改成示例值。省略`gang_scheduling`和`scheduler_name`时，首次部署默认启用Volcano Gang Scheduling。启用Gang Scheduling时，同一RBG中所有启用Role的每实例硬件调度策略必须一致；对生成不同`sp-block`规格的典配，渲染校验将失败。
-
-| 机型 | RBG配置要求 |
-|------|-------------|
-| Atlas 800I A2推理服务器（`800I_A2`） | 保留A2典配中的8卡/Pod及实例Pod数。可使用默认Volcano；如集群不使用Gang Scheduling，可显式配置`gang_scheduling: false`和`scheduler_name: default-scheduler`。 |
-| Atlas 800I A3超节点服务器（`800I_A3`） | 保留A3典配中的NPU数和实例Pod数。RBG会生成`sp-block`硬件调度注解，必须使用`scheduler_name: volcano`。如Prefill与Decode生成的每实例`sp-block`规格不同（例如分别为16和32），默认Gang Scheduling会在渲染阶段校验失败。可关闭Gang以通过该项校验，但仍须结合PodGroup及调度插件条件确认硬件调度是否可用。 |
-| Ascend 950PR&950DT系列产品（`Ascend950`） | 保留950典配中的NPU数、实例Pod数及网络配置。RBG会生成`sp-block`和硬件调度注解，必须使用`scheduler_name: volcano`。如各启用Role生成的每实例硬件调度策略不同，默认Gang Scheduling会在渲染阶段校验失败。 |
-
-当前不支持选择超节点亲和调度策略；如需将Prefill或Decode部署到指定节点，可分别通过`prefill_node_selector`或`decode_node_selector`配置Kubernetes `nodeSelector`。
-
-RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用的Role须使用相同的scheduler和每实例硬件调度策略，且不能配置Role依赖。开启DP域缩容的角色必须将`restart_policy_by_role`配置为`None`。完整前置条件和限制参见[RBG部署说明](../../../../../examples/deployer/lib/rbg/README.md)。
-
 ## 服务部署与验证
 
 以下部署与验证命令在**K8s集群的master节点**执行；组件写入的日志、诊断文件和缓存需到对应组件所在节点查看。
@@ -154,7 +109,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
     python3 deploy.py --config_dir ../config/
     ```
 
-    启动和 `--dry-run` 预览均会执行安全预检，包括 RBG 部署方式。
+    启动和 `--dry-run` 预览均会执行安全预检。
 
     若命令提示Inference TLS、API Key安全预检未通过，请参见[部署前安全预检](README.md#deployment-security-precheck)完成安全配置。仅在隔离测试环境需要沿用现有配置时，可在原命令末尾追加 `--skip-check`。
 
@@ -176,20 +131,6 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
    kubectl get pods -n <namespace> -o wide
    ```
 
-   RBG方式还须确认RoleBasedGroup、RoleInstance、Service和协调策略均已创建：
-
-   ```bash
-   kubectl get rolebasedgroup,roleinstance,coordinatedpolicy -n <namespace>
-   kubectl get pods,svc -n <namespace> -o wide
-   kubectl describe rolebasedgroup vllm -n <namespace>
-   ```
-
-   若配置了顶层`scaling_policy`，还应检查HPA及ScalingAdapter：
-
-   ```bash
-   kubectl get rolebasedgroupscalingadapter,hpa -n <namespace>
-   ```
-
    本文默认路径为 vLLM + InferServiceSet 多实例模板（`engine_type=vllm`，模板名 `vllm`，未打开 `enable_multi_service`）。按名称中的角色识别 Pod，下一步查看日志也按此对应。`<hash>` 为 ReplicaSet 随机后缀。
 
    | Pod 名称 | 说明 |
@@ -199,7 +140,7 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
    | `vllm-0-prefill-<实例序号>-<Pod序号>` | Prefill。例如 1 个实例、每实例 2 个 Pod 时为 `vllm-0-prefill-0-0`、`vllm-0-prefill-0-1`。 |
    | `vllm-0-decode-<实例序号>-<Pod序号>` | Decode。例如 1 个实例、每实例 2 个 Pod 时为 `vllm-0-decode-0-0`、`vllm-0-decode-0-1`。 |
 
-   实例序号从 0 计，个数分别对应 `p_instances_num`、`d_instances_num`；Pod 序号从 0 计，个数分别对应 `single_p_instance_pod_num`、`single_d_instance_pod_num`。打开 `enable_multi_service` 时，上述名称前会增加 `serviceN-` 前缀。本拓扑默认没有独立的 KV Store Pod；仅当配置了需要单独 Store 进程的 KV 池化后端时，才会出现形如 `vllm-0-kv-store-0-<hash>` 的 Pod。RBG 方式下引擎 Pod 名为 `{rbg_name}-{role}-{实例序号}-engine-{Pod序号}`，详见 [RBG 部署说明](../../../../../examples/deployer/lib/rbg/README.md)。
+   实例序号从 0 计，个数分别对应 `p_instances_num`、`d_instances_num`；Pod 序号从 0 计，个数分别对应 `single_p_instance_pod_num`、`single_d_instance_pod_num`。打开 `enable_multi_service` 时，上述名称前会增加 `serviceN-` 前缀。本拓扑默认没有独立的 KV Store Pod；仅当配置了需要单独 Store 进程的 KV 池化后端时，才会出现形如 `vllm-0-kv-store-0-<hash>` 的 Pod。
 
    Pod状态为`Running`仅表示已成功调度并启动，是否业务就绪仍需结合日志进一步确认。
 
@@ -246,8 +187,6 @@ RBG方式不支持ScaleP2D和容器快照。启用Gang Scheduling时所有启用
    # 卸载服务：<namespace>与上文job_id一致，默认为mindie-motor
    bash delete.sh <namespace>
    ```
-
-   RBG手动扩缩容仍使用`deploy.py --update_instance_num`；自动扩缩容通过顶层`scaling_policy`生成HPA并启用对应Role的ScalingAdapter。详细配置和停用方法分别参见[手动扩缩容](../../features/scaling_deployment/manual_scaling.md)和[自动弹性扩缩容](../../features/scaling_deployment/auto_scaling.md#rbg自动扩缩容)。
 
 ## 特性配置
 

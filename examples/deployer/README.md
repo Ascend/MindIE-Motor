@@ -133,7 +133,7 @@ flowchart TD
 | `gang_scheduling` | 是否启用组调度，首次部署缺省 `true`；启用时 `scheduler_name` 必须为 `volcano` |
 | `scheduler_name` | Pod 模板的 `schedulerName`，首次部署缺省 `volcano` |
 | `restart_policy_by_role` | 按引擎角色指定重启策略；通常默认 `RecreateRoleInstanceOnPodRestart`，满足 DP 降级条件的 Decode/Union 默认 `None`，此时显式配置也只能为 `None` |
-| `coordinated_policy` | 自定义跨角色协调策略；首次省略时生成默认的 `engine-scaling`，配置方式见 [RBG 详细说明](lib/rbg/README.md#协调策略) |
+| `coordinated_policy` | 自定义跨角色协调策略；首次省略时生成默认的 `engine-scaling`，配置方式见 [RBG 详细说明](lib/rbg/README.md#rbg_config-字段) |
 
 六个顶层字段的完整 JSON 示例、类型、默认值和更新方式见[完整 rbg_config 示例](lib/rbg/README.md#完整-rbg_config-示例)。`scheduling_queue` 位于 `motor_deploy_config`，HPA 的 `scaling_policy` 位于 `user_config.json` 顶层，均不放入 `rbg_config`。
 
@@ -161,7 +161,7 @@ helm upgrade --install rbgs "$RBG_SOURCE_DIR/deploy/helm/rbgs" \
 
 - 已安装并运行 RBG v0.8.0 控制器及配套 CRD；部署流程检查的 `rolebasedgroups`、`coordinatedpolicies`、`roleinstancesets`、`roleinstances`、`rolebasedgroupscalingadapters` 均需提供 `v1alpha2` 版本。
 - 默认启用组调度，需安装 Volcano，并将 **RBG 控制器**配置为 `--scheduler-name=volcano`；RBG Helm 配置为 `controller.features.gangScheduling.schedulerName=volcano`，其默认值为 `scheduler-plugins`。Motor 的 `rbg_config.scheduler_name` 也需为 `volcano`。
-- 部署账号需完整具备 RBG、CoordinatedPolicy、Adapter、HPA 及运行时资源权限；应检查与 deployer 镜像配套的实际 RBAC，不能假定所用分支已包含规则，也不能仅补一项 `list`，详见 [部署账号 RBAC](lib/rbg/README.md#部署账号-rbac)。
+- 部署账号需完整具备 RBG、CoordinatedPolicy、Adapter、HPA 及运行时资源权限；应检查与 deployer 镜像配套的实际 RBAC，不能假定所用分支已包含规则，也不能仅补一项 `list`，详见 [ClusterRole](../cloud_native_deploy/k8s/clusterrole.yaml)。
 - RBG 的实例联动重建由 `restartPolicy` 实现。`ras_monitor` 仍通过旧 `delete.sh` 删除并重新部署整套服务，不具备 RBG 专用清理流程的数据 PVC 保留语义，不推荐作为 RBG 的实例恢复入口；`kubectl delete pod` 只补建单个 Pod，也不能替代整实例重建，详见[ras_monitor 说明](../features/fault_tolerance/ras_monitor/readme.md)。
 
 以下部署命令从 Motor 源码根目录开始，先进入 `examples/deployer/`。将 `CONFIG_DIR` 替换为包含已配置好的 `user_config.json` 和 `env.json` 的目录，`NAMESPACE` 与其中的 `job_id` 保持一致：
@@ -202,7 +202,7 @@ MOTOR_DEPLOY_MODE=rbg bash ../cloud_native_deploy/cleanup.sh "$NAMESPACE"
 - 不支持容器快照；设置 `motor_container_snapshot_config.enable_snapshot=true` 会报错。
 - 修改镜像、环境变量或支持更新的 Pod 模板字段，应通过正常部署入口重新提交，相关角色可能滚动更新。修改组调度、调度器、`scheduling_queue`，或活动引擎角色的实例形态、每实例 Pod 数及重启策略，需要先清理原部署，再按新配置部署；这些变更不能通过两个更新参数完成。
 
-Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器/Ascend 950PR&950DT系列产品的 `user_config.json` 修改位置、现有典配数值及生成器自动处理的硬件字段，见[硬件配置调整](lib/rbg/README.md#服务器配置调整)。DeepSeek-V4.1-Flash A3 的 P/D `sp-block` 一致（`16/16`），只说明不会触发 Motor 的 P/D 策略不一致校验；仍需核实组级 NPU 识别和硬件注解传递。Atlas 800I A2推理服务器多 Pod 实例还存在 RBG v0.8.0 组成员计数限制；Atlas 800I A3超节点服务器 Prefill 必须先修正[MultiConnector 层级](lib/rbg/README.md#atlas-800i-a3超节点服务器-deepseek-v41-flash-的-multiconnector-检查)，不能仅改部署模式就视为可用。
+Atlas 800I A2推理服务器/Atlas 800I A3超节点服务器/Ascend 950PR&950DT系列产品的 `user_config.json` 修改位置、现有典配数值及生成器自动处理的硬件字段，见[硬件配置调整](lib/rbg/README.md#按硬件场景配置部署与验证)。DeepSeek-V4.1-Flash A3 的 P/D `sp-block` 一致（`16/16`），只说明不会触发 Motor 的 P/D 策略不一致校验；仍需核实组级 NPU 识别和硬件注解传递。Atlas 800I A2推理服务器多 Pod 实例还存在 RBG v0.8.0 组成员计数限制；Atlas 800I A3超节点服务器 Prefill 必须先修正[MultiConnector 层级](lib/rbg/README.md#atlas-800i-a3超节点服务器-deepseek-v41-flash-的-multiconnector-检查)，不能仅改部署模式就视为可用。
 
 Ascend 950PR&950DT系列产品 DeepSeek-V4.1-Flash 应使用 `model_configs/vllm/models/deepseek_v4.1_flash/A5/` 的完整典配：`Ascend950`、P/D 各 1 实例、每实例 1 Pod、每 Pod 8 NPU，P/D 的 DP×TP×PP 均为 8×1×1，KV 为 memcache inprocess，P/D 的 `HCCL_OP_EXPANSION_MODE` 均为 `CCU_SCHED`。完整引擎、量化、KV 端口及环境参数见 [Ascend 950PR&950DT系列产品部署参数](lib/rbg/README.md#ascend-950pr950dt系列产品-deepseek-v41-flash-部署参数)，不能只修改Atlas 800I A3超节点服务器示例的 `hardware_type`。资源提交后还需按[部署后验收](lib/rbg/README.md#部署后验收)确认工作负载就绪和实际推理成功。
 

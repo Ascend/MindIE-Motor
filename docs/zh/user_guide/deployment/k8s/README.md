@@ -41,7 +41,7 @@ Prefill与Decode由同一类实例（union）承载，适用于快速验证与�
 | 取值 | 说明 |
 |------|------|
 | infer_service_set | 默认方式。生成单个infer_service.yaml文件，由CRD Controller统一拉起Controller、Coordinator、Prefill、Decode（PD分离）或 union（PD混部）等Pod。|
-| rbg | 生成RoleBasedGroup、业务Service及配套RBAC，由RBG控制器创建RoleInstance和Pod。支持RBG手动扩缩容及通过RoleBasedGroupScalingAdapter对接HPA。按业务拓扑和推理引擎参见[PD混部](./pd_aggregation_deployment.md#使用rbg方式部署)、[vLLM PD分离](./pd_disaggregation_deployment.md#使用rbg方式部署)或[SGLang PD分离](./pd_disaggregation_sglang.md#使用rbg方式部署)。|
+| rbg | 生成RoleBasedGroup、业务Service及配套RBAC，由RBG控制器创建RoleInstance和Pod。支持RBG手动扩缩容及通过RoleBasedGroupScalingAdapter对接HPA。按业务拓扑和推理引擎参见[PD混部](../../../../../examples/deployer/lib/rbg/README.md#按硬件场景配置部署与验证)、[vLLM PD分离](../../../../../examples/deployer/lib/rbg/README.md#按硬件场景配置部署与验证)或[SGLang PD分离](../../../../../examples/deployer/lib/rbg/README.md#按硬件场景配置部署与验证)。|
 | multi_deployment | 生成Controller、Coordinator、engine、kv_pool等多个独立的YAML文件，分别创建Pod。|
 | single_container | 单容器方式。将P/D合并到单个容器中运行，适用于小规模或测试场景。 |
 

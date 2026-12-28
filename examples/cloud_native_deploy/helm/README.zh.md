@@ -79,13 +79,13 @@ Controller、Coordinator、Engine、KV Pool 和 KV Conductor 等运行时资源�
    每实例单 Pod、每 Pod 8 NPU、P/D 的 DP×TP×PP 为 8×1×1、KV memcache inprocess、P/D
    `HCCL_OP_EXPANSION_MODE=CCU_SCHED`，不能只把Atlas 800I A3超节点服务器示例的 `hardware_type` 改成 A5。
    使用Atlas 800I A2推理服务器/Ascend 950PR&950DT系列产品或其他模型时，在 `userConfig` JSON 字符串中替换相应典配，并配置对应的 `envConfig`，
-   具体字段见 [服务器配置调整](../../deployer/lib/rbg/README.md#服务器配置调整)与
+   具体字段见 [服务器配置调整](../../deployer/lib/rbg/README.md#按硬件场景配置部署与验证)与
    [Ascend 950PR&950DT系列产品参数表](../../deployer/lib/rbg/README.md#ascend-950pr950dt系列产品-deepseek-v41-flash-部署参数)。
    迁移前需检查 [调度规格限制](../../deployer/lib/rbg/README.md#调度规格限制)：`*-sp` 超节点亲和会被拒绝，
    默认组调度也不支持活动角色使用不同的硬件调度策略组合。MindCluster 支持Atlas 800I A3超节点服务器/Ascend 950PR&950DT系列产品超节点调度，
    上述限制属于当前 Motor RBG 适配器。Atlas 800I A3超节点服务器的 `sp-block` 定义逻辑超节点块，Ascend 950PR&950DT系列产品默认 `chip8-node8`
    则是节点内互联策略；P/D 注解一致不能证明硬件调度已经生效。相同的真实超节点成员 selector
-   可以限制节点范围，但不能补齐调度接入。还需按 [硬件配置调整](../../deployer/lib/rbg/README.md#服务器配置调整)
+   可以限制节点范围，但不能补齐调度接入。还需按 [硬件配置调整](../../deployer/lib/rbg/README.md#按硬件场景配置部署与验证)
    核对Atlas 800I A2推理服务器多 Pod 实例的 Gang 计数和Atlas 800I A3超节点服务器 MultiConnector 配置问题。
    `motor_deploy_config.scheduling_queue` 会写入 RBG 注解
    `rbg.workloads.x-k8s.io/group-gang-scheduling-volcano-queue`，与 RBG v0.8.0 读取的键一致，
@@ -194,7 +194,7 @@ RBG 模式使用 `operation=deploy` 启用或调整 HPA：角色需具有正数�
 再以 `operation=deploy` 提交。手动扩缩容前需完成 HPA/Adapter 关闭。
 
 配置示例见 `values.yaml`，RBG 的启停、协调策略配置见
-[RBG 扩缩容说明](../../deployer/lib/rbg/README.md#扩缩容)和[协调策略](../../deployer/lib/rbg/README.md#协调策略)。
+[RBG 扩缩容说明](../../deployer/lib/rbg/README.md#扩缩容)和[rbg_config 字段](../../deployer/lib/rbg/README.md#rbg_config-字段)。
 启用 HPA 前需完成指标采集与 External Metrics Adaptor 对接，见
 [自动扩缩容指导](../../../docs/zh/user_guide/features/scaling_deployment/auto_scaling.md)。
 
@@ -210,7 +210,7 @@ CoordinatedPolicy。Job 从 `userConfig.motor_deploy_config.job_id` 获取部署
   `prefill` 和 `decode`，不能修改 `scaleTargetRef`。
 
 Chart RBAC 或 `k8s/clusterrole.yaml` 应与 deployer 镜像使用同一配套 RBG 实现版本，并按
-[部署账号 RBAC](../../deployer/lib/rbg/README.md#部署账号-rbac)核对完整权限；不能假定所用分支已包含
+[clusterrole.yaml](../k8s/clusterrole.yaml)核对完整权限；不能假定所用分支已包含
 RBG 和 HPA 规则，也不能仅补 RBG `list`。部署与策略更新前，应核对 RBG、CoordinatedPolicy、Adapter、
 HPA 及运行时资源的完整权限。
 

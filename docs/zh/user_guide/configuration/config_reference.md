@@ -78,7 +78,7 @@ RBG当前不支持选择超节点亲和调度策略。Prefill、Decode和Encode�
 
 RBG模式下，`p_instances_num`、`d_instances_num`、`e_instances_num`和`hybrid_instances_num`分别映射为Prefill、Decode、Encode和Union Role的`replicas`；对应的`single_*_instance_pod_num`表示每个RoleInstance包含的Pod数量。初次部署允许副本数为0；手动扩缩容时仅Decode可缩容到0。
 
-HPA自动扩缩容通过`user_config.json`顶层的`scaling_policy`配置；跨Role协调策略通过`rbg_config.coordinated_policy`配置。完整配置和部署示例参见[PD混部部署](../deployment/k8s/pd_aggregation_deployment.md#使用rbg方式部署)、[vLLM PD分离部署](../deployment/k8s/pd_disaggregation_deployment.md#使用rbg方式部署)、[SGLang PD分离部署](../deployment/k8s/pd_disaggregation_sglang.md#使用rbg方式部署)和[自动弹性扩缩容](../features/scaling_deployment/auto_scaling.md#rbg自动扩缩容)。
+HPA自动扩缩容通过`user_config.json`顶层的`scaling_policy`配置；跨Role协调策略通过`rbg_config.coordinated_policy`配置。完整配置和部署示例参见[PD混部部署（RBG 部署说明）](../../../../examples/deployer/lib/rbg/README.md#按硬件场景配置部署与验证)、[vLLM PD分离部署（RBG 部署说明）](../../../../examples/deployer/lib/rbg/README.md#按硬件场景配置部署与验证)、[SGLang PD分离部署（RBG 部署说明）](../../../../examples/deployer/lib/rbg/README.md#按硬件场景配置部署与验证)和[自动弹性扩缩容](../features/scaling_deployment/auto_scaling.md#rbg自动扩缩容)。
 
 ### 服务发现配置<a id="service-discovery-config"></a>
 
@@ -1373,7 +1373,7 @@ Coordinator 的运行时入口为 `motor_coordinator_config.scheduler_config.kv_
 
 同一字段建议只写一处。当前合并按嵌套配置 → 顶层配置 → 旧字段 → 引擎推导的顺序补齐；已有非空、非零值保留，空值或 0 会被后续来源补齐，不应依靠跨层重复配置表达覆盖关系。旧 `prefill_kv_event_config` 迁移仅覆盖 `conductor_service`、`http_server_port`、`engine_type`、`model_path`、`block_size`、`endpoint`、`replay_endpoint` 和 `re_register_interval_sec`，不包含 `query_encoding` 及介质端口等新增字段。
 
-Coordinator 会根据实例角色自动识别 P/D 分离或 union 混部拓扑，并根据 `engine_type` 选择 vLLM handoff 或 SGLang bootstrap Adapter。vLLM Connector 允许列表、`MultiConnector` 按类型查找传输连接器的规则，以及未知 Connector 在启动期 fail-closed 的处理，详情请参见[PD 分离特性说明](../../design/pd_disaggregation.md#vllm-connector-识别允许列表)与[PD 分离服务部署](../deployment/README.md#k8s-pd-disaggregation)。
+Coordinator 会根据实例角色自动识别 P/D 分离或 union 混部拓扑，并根据 `engine_type` 选择 vLLM handoff 或 SGLang bootstrap Adapter。vLLM Connector 允许列表、`MultiConnector` 取 `connectors[0]` 的规则，以及未知 Connector 在启动期 fail-closed 的处理，详情请参见[PD 分离特性说明](../../design/pd_disaggregation.md#vllm-connector-识别允许列表)与[PD 分离服务部署](../deployment/README.md#k8s-pd-disaggregation)。
 
 **表8** kv_conductor_config 自动推导来源
 

@@ -81,7 +81,7 @@ per instance, 8 NPUs per Pod, P/D DP×TP×PP of 8×1×1, KV memcache inprocess, 
 `HCCL_OP_EXPANSION_MODE=CCU_SCHED`. Do not only change `hardware_type` in the Atlas 800I A3 sample.
 For Atlas 800I A2/Ascend 950PR&950DT products or another model, use its matching configuration inside the `userConfig` JSON string
 and supply the corresponding `envConfig`; follow the
-[Server configuration adjustments](../../deployer/lib/rbg/README.md#服务器配置调整) and the
+[Server configuration adjustments](../../deployer/lib/rbg/README.md#按硬件场景配置部署与验证) and the
 [Ascend 950PR&950DT products parameter table](../../deployer/lib/rbg/README.md#ascend-950pr950dt系列产品-deepseek-v41-flash-部署参数).
 Check the [scheduling limits](../../deployer/lib/rbg/README.md#调度规格限制): `*-sp` supernode affinity
 is rejected, and default gang scheduling rejects different hardware policy combinations across active roles.
@@ -90,7 +90,7 @@ adapter. Atlas 800I A3 `sp-block` defines logical supernode blocks, while the de
 node-local interconnect policy. Matching P/D annotations do not prove that the hardware policy is
 active. A shared real supernode member selector can constrain placement, but does not complete the
 scheduling integration. Check the Atlas 800I A2 multi-Pod gang count and Atlas 800I A3 MultiConnector issues in the
-[hardware guide](../../deployer/lib/rbg/README.md#服务器配置调整) as well.
+[hardware guide](../../deployer/lib/rbg/README.md#按硬件场景配置部署与验证) as well.
 `motor_deploy_config.scheduling_queue` is written to the RBG annotation
 `rbg.workloads.x-k8s.io/group-gang-scheduling-volcano-queue`, which RBG v0.8.0 reads when gang
 scheduling is enabled. Verify the queue exists and `scheduler_name` is `volcano`; changing the
@@ -144,7 +144,7 @@ before manual scaling. Setting an HPA behavior's `selectPolicy` to `Disabled` on
 that scaling direction; it does not remove the HPA or release Adapter management.
 
 See `values.yaml` for an example, the [RBG scaling guide](../../deployer/lib/rbg/README.md#扩缩容)
-for the lifecycle, and the [coordination guide](../../deployer/lib/rbg/README.md#协调策略)
+for the lifecycle, and the [rbg_config fields](../../deployer/lib/rbg/README.md#rbg_config-字段)
 for CoordinatedPolicy configuration. Set up metric collection and the External Metrics Adaptor
 before enabling HPA; see the [autoscaling guide](../../../docs/zh/user_guide/features/scaling_deployment/auto_scaling.md).
 
@@ -164,7 +164,7 @@ guarded JSON Patch, and verifies the result. It does not redeploy engines or mod
 CoordinatedPolicy. The deployed mode is read from `motor-config`.
 
 Use chart RBAC or `k8s/clusterrole.yaml` from the same integrated RBG code version as the deployer
-image, and check the full [deployer RBAC list](../../deployer/lib/rbg/README.md#部署账号-rbac).
+image, and check the full [clusterrole.yaml](../k8s/clusterrole.yaml).
 Do not assume the selected branch already contains the RBG and HPA rules. Adding only RBG `list`
 is insufficient; check RBG, CoordinatedPolicy, Adapter, HPA, and runtime resource permissions
 before deploying or updating policies.

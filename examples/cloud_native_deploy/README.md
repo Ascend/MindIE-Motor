@@ -131,7 +131,7 @@ This Atlas 800I A3 sample is not the Ascend 950PR&950DT products DeepSeek-V4.1-F
 per instance, 8 NPUs per Pod, P/D DP×TP×PP of 8×1×1, KV memcache inprocess, and P/D
 `HCCL_OP_EXPANSION_MODE=CCU_SCHED`. Do not only change `hardware_type` in the Atlas 800I A3 sample.
 For Atlas 800I A2/Ascend 950PR&950DT products or another model, replace the embedded JSON with the matching model/hardware configuration,
-then apply the [Server configuration adjustments](../deployer/lib/rbg/README.md#服务器配置调整) and the
+then apply the [Server configuration adjustments](../deployer/lib/rbg/README.md#按硬件场景配置部署与验证) and the
 [Ascend 950PR&950DT products parameter table](../deployer/lib/rbg/README.md#ascend-950pr950dt系列产品-deepseek-v41-flash-部署参数).
 Edit `userConfig` and `envConfig` for Helm; for plain kubectl, edit `data.user_config.json` and
 `data.env.json` in `k8s/configmap-user-config-rbg.yaml`. The adapter rejects `*-sp` supernode affinity,
@@ -173,7 +173,7 @@ that keeps `deploy_mode: rbg`). For the plain kubectl path, set `MOTOR_DEPLOY_MO
 Also configure the same security settings in the ConfigMap for the plain kubectl path, and leave
 `--skip-check` out of `k8s/job.yaml` and `k8s/scale-job.yaml` in production.
 Use `k8s/clusterrole.yaml` or Helm RBAC from the same integrated RBG code version as the deployer
-image, and check the full [deployer permission list](../deployer/lib/rbg/README.md#部署账号-rbac).
+image, and check the full [clusterrole.yaml](k8s/clusterrole.yaml).
 Do not assume the selected branch already contains the RBG and HPA rules. Adding only RBG `list`
 is insufficient; check RBG, CoordinatedPolicy, Adapter, HPA, and runtime resource permissions before
 deploying or updating policies.

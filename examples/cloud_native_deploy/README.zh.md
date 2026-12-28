@@ -150,7 +150,7 @@ RBG 示例使用 `hardware_type: "800I_A3"`，P/D 均为每实例单 Pod、每 P
 每实例单 Pod、每 Pod 8 NPU、P/D 的 DP×TP×PP 为 8×1×1、KV memcache inprocess、P/D
 `HCCL_OP_EXPANSION_MODE=CCU_SCHED`，不能只把Atlas 800I A3超节点服务器示例的 `hardware_type` 改成 A5。
 使用Atlas 800I A2推理服务器/Ascend 950PR&950DT系列产品或其他模型时，应将内嵌 JSON 换为对应模型、硬件的配置，再按
-[服务器配置调整](../deployer/lib/rbg/README.md#服务器配置调整)与
+[服务器配置调整](../deployer/lib/rbg/README.md#按硬件场景配置部署与验证)与
 [Ascend 950PR&950DT系列产品 DeepSeek-V4.1-Flash 部署参数](../deployer/lib/rbg/README.md#ascend-950pr950dt系列产品-deepseek-v41-flash-部署参数)修改 RBG 字段。
 Helm 修改 `userConfig` / `envConfig`；纯 kubectl 修改 `k8s/configmap-user-config-rbg.yaml` 中
 `data` 下的 `user_config.json` / `env.json`。当前适配器不支持 `*-sp` 超节点亲和，默认组调度也不支持
@@ -186,7 +186,7 @@ HPA 的启用、保留与关闭见 [RBG 扩缩容说明](../deployer/lib/rbg/REA
 `k8s/cleanup-job.yaml` 中设置 `MOTOR_DEPLOY_MODE: "rbg"`；同时在 ConfigMap 中配置
 相同的安全字段，生产环境的 `k8s/job.yaml` 与 `k8s/scale-job.yaml` 不携带 `--skip-check`。
 `k8s/clusterrole.yaml` 或 Helm RBAC 应与 deployer 镜像使用同一配套 RBG 实现版本，并按
-[部署账号 RBAC](../deployer/lib/rbg/README.md#部署账号-rbac)核对完整权限；不能假定所用分支已包含
+[clusterrole.yaml](k8s/clusterrole.yaml)核对完整权限；不能假定所用分支已包含
 RBG 和 HPA 规则，也不能仅补 RBG `list`。部署及策略更新前需检查 RBG、CoordinatedPolicy、Adapter、
 HPA 和运行时资源的全部所需权限。
 
