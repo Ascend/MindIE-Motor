@@ -1104,16 +1104,75 @@ def test_query_drain_uses_explicit_uuid_and_maps_cancelled(mock_get, monkeypatch
     assert mock_get.call_args.kwargs["params"] == {"drain_id": "uuid-2"}
 
 
-@pytest.mark.parametrize("counter", ["oom_keys", "cancelled_keys"])
+@pytest.mark.parametrize(
+    "successful_keys,skipped_keys,evicted_keys",
+    [(93, 7, 0), (0, 7, 0), (5, 0, 2)],
+    ids=["partially-skipped", "all-skipped", "evicted-on-retry"],
+)
 @patch("motor.node_manager.core.services.memcache.migration.requests.get")
-def test_done_with_incomplete_keys_is_not_reported_as_success(mock_get, monkeypatch, counter):
+def test_done_with_skipped_or_evicted_keys_is_completed(
+    mock_get, monkeypatch, successful_keys, skipped_keys, evicted_keys
+):
     monkeypatch.setenv("MMC_DRAIN_API_URL", "http://meta:50090")
     mock_get.return_value = _response(
-        {"success": True, "status": "done", "drain_id": "uuid-3", "failed_keys": 0, counter: 2}
+        {
+            "success": True,
+            "status": "done",
+            "drain_id": "uuid-3",
+            "total_keys": successful_keys + skipped_keys + evicted_keys,
+            "successful_keys": successful_keys,
+            "skipped_keys": skipped_keys,
+            "evicted_keys": evicted_keys,
+            "moved_blobs": successful_keys + evicted_keys,
+            "failed_keys": 0,
+            "oom_keys": 0,
+            "cancelled_keys": 0,
+        }
+    )
+    ls = _make_ls(migration_enabled=True).migration
+
+    result = ls.query_drain("uuid-3")
+
+    assert result["state"] == "migration_completed"
+    assert result["status"] == "done"
+    assert result["successful_keys"] == successful_keys
+    assert result["skipped_keys"] == skipped_keys
+    assert result["evicted_keys"] == evicted_keys
+
+
+@pytest.mark.parametrize(
+    "counter,count", [("failed_keys", 2), ("oom_keys", 2), ("cancelled_keys", 2), ("failed_keys", "2")]
+)
+@patch("motor.node_manager.core.services.memcache.migration.requests.get")
+def test_done_with_incomplete_keys_is_not_reported_as_success(mock_get, monkeypatch, counter, count):
+    monkeypatch.setenv("MMC_DRAIN_API_URL", "http://meta:50090")
+    mock_get.return_value = _response(
+        {"success": True, "status": "done", "drain_id": "uuid-3", "skipped_keys": 1, "evicted_keys": 1, counter: count}
     )
     ls = _make_ls(migration_enabled=True).migration
 
     assert ls.query_drain("uuid-3")["state"] == "migration_failed"
+
+
+@pytest.mark.parametrize(
+    "counters",
+    [
+        {"failed_keys": True},
+        {"oom_keys": False},
+        {"cancelled_keys": -1},
+        {"failed_keys": 1, "oom_keys": -1},
+        {"failed_keys": 0.5},
+        {"failed_keys": "invalid"},
+    ],
+)
+@patch("motor.node_manager.core.services.memcache.migration.requests.get")
+def test_done_rejects_invalid_failure_counters(mock_get, monkeypatch, counters):
+    monkeypatch.setenv("MMC_DRAIN_API_URL", "http://meta:50090")
+    mock_get.return_value = _response({"status": "done", "drain_id": "uuid-3", **counters})
+    ls = _make_ls(migration_enabled=True).migration
+
+    with pytest.raises(RuntimeError, match="invalid memcache drain failure counter"):
+        ls.query_drain("uuid-3")
 
 
 @patch("motor.node_manager.core.services.memcache.migration.requests.post")

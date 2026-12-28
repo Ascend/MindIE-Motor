@@ -57,6 +57,24 @@ def _time_left(deadline: float | None, limit: float) -> float:
     return min(limit, remaining)
 
 
+def _has_drain_failures(body: dict[str, Any]) -> bool:
+    # Memcache reports the worst outcome per key. A missing/unreadable source after the snapshot
+    # (skipped_keys) or LRU eviction during an OOM retry (evicted_keys) does not block source exit.
+    incomplete = False
+    for counter in ("failed_keys", "oom_keys", "cancelled_keys"):
+        value = body.get(counter, 0)
+        if isinstance(value, str):
+            try:
+                value = int(value)
+            except ValueError as exc:
+                raise RuntimeError(f"invalid memcache drain failure counter: {counter}") from exc
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise RuntimeError(f"invalid memcache drain failure counter: {counter}")
+        if value:
+            incomplete = True
+    return incomplete
+
+
 def _create_record(record: Path, body: dict) -> None:
     record.parent.parent.mkdir(mode=0o700, exist_ok=True)
     record.parent.mkdir(mode=0o700, exist_ok=True)
@@ -323,16 +341,24 @@ class MemcacheMigration:
             "canceled": "migration_cancelled",
         }
         canonical_state = state_map.get(status_value, "migration_unknown")
-        if canonical_state == "migration_completed":
-            try:
-                incomplete = any(
-                    int(body.get(counter, 0) or 0)
-                    for counter in ("failed_keys", "oom_keys", "skipped_keys", "cancelled_keys")
-                )
-            except (TypeError, ValueError) as exc:
-                raise RuntimeError("invalid memcache drain failure counters") from exc
-            if incomplete:
-                canonical_state = "migration_failed"
+        if canonical_state == "migration_completed" and _has_drain_failures(body):
+            canonical_state = "migration_failed"
+        if canonical_state in ("migration_completed", "migration_failed", "migration_cancelled"):
+            logger.info(
+                "Memcache drain finished: drain_id=%s status=%s state=%s total_keys=%r successful_keys=%r "
+                "skipped_keys=%r evicted_keys=%r failed_keys=%r oom_keys=%r cancelled_keys=%r moved_blobs=%r",
+                drain_id,
+                status_value,
+                canonical_state,
+                body.get("total_keys"),
+                body.get("successful_keys"),
+                body.get("skipped_keys"),
+                body.get("evicted_keys"),
+                body.get("failed_keys"),
+                body.get("oom_keys"),
+                body.get("cancelled_keys"),
+                body.get("moved_blobs"),
+            )
         result = dict(body)
         result.update({"drain_id": drain_id, "state": canonical_state, "source": "memcache_drain_api"})
         return result

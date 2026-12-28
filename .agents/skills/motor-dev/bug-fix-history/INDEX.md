@@ -64,6 +64,7 @@
 | 2026-11-28 | node_manager | 旧配置中的子连接器编号导致 vLLM 冷启动失败 | [multi-connector-child-engine-id.md](node_manager/multi-connector-child-engine-id.md) | MultiConnector, engine_id, vLLM, 旧配置 |
 | 2026-11-28 | kv_conductor | ANSI 转义字节混入 conductor 日志导致采集文件不可读 | [log-ansi-escape-encoding.md](kv_conductor/log-ansi-escape-encoding.md) | tracing-subscriber, ANSI, UTF-8, show_log, 日志乱码 |
 | 2026-11-25 | deployer | TUI 内部署触发 NodePort 冲突时按键无响应、界面卡死 | [tui-nodeport-prompt-raw-mode.md](deployer/tui-nodeport-prompt-raw-mode.md) | TUI, NodePort, input(), raw mode, setraw, 卡死 |
+| 2026-12-25 | memcache | 定向迁移误判正常跳过，且非法计数可被当成成功 | [drain-counters.md](memcache/drain-counters.md) | NodeManager, skipped_keys, evicted_keys, failed_keys |
 | 2026-11-24 | node_manager | Memcache 初始化失败后 worker 仍存活 | [memcache-init-status.md](node_manager/memcache-init-status.md) | Memcache, init, LocalService, readiness |
 | 2026-12-12 | node_manager | Ascend 950 Docker 设备映射与 A5 启动脚本的 RT 卡号校验和排序 | [a5-docker-logical-device-ids.md](node_manager/a5-docker-logical-device-ids.md) | Ascend 950, Docker, ACL 107001, ASCEND_RT_VISIBLE_DEVICES, device_offset |
 | 2026-11-20 | controller | 重调度后 rank 正确但 master_dp_ip 指向 rank 1 | [dp-master-rank-order.md](controller/dp-master-rank-order.md) | DP master, master_dp_ip, node_rank, reschedule |
