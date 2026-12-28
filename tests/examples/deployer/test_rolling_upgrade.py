@@ -17,6 +17,7 @@ import subprocess
 import urllib.request
 from contextlib import nullcontext
 from copy import deepcopy
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -918,14 +919,14 @@ def test_coordinator_replacement_deployment_has_uninstall_label():
     "role,probe_type,status_code,body,exit_code",
     [
         ("coordinator", "readiness", 200, {"ready": True}, 0),
-        ("coordinator", "readiness", 200, {"ready": False}, 1),
-        ("coordinator", "readiness", 200, {}, 1),
+        ("coordinator", "readiness", 200, {"ready": False}, 0),
+        ("coordinator", "readiness", 200, {}, 0),
         ("coordinator", "readiness", 503, {}, 1),
         ("coordinator", "liveness", 200, {}, 0),
         ("controller", "readiness", 200, {}, 0),
     ],
 )
-def test_coordinator_readiness_probe_checks_response_body(monkeypatch, role, probe_type, status_code, body, exit_code):
+def test_probe_uses_http_status(monkeypatch, role, probe_type, status_code, body, exit_code):
     monkeypatch.setattr(probe.sys, "argv", ["probe.py", role, probe_type])
     monkeypatch.setenv("POD_IP", "127.0.0.1")
     monkeypatch.setattr(probe, "get_config", lambda _role: {})
@@ -954,7 +955,7 @@ def test_coordinator_syncs_readiness_probe_before_creating_replacements(monkeypa
         resource, operations = kube.patch_json.call_args.args
         assert resource == "configmap/config"
         assert operations[0]["path"] == "/data/probe.py"
-        assert "require_ready" in operations[0]["value"]
+        assert operations[0]["value"] == Path(probe.__file__).read_text(encoding="utf-8")
 
     replacement = Mock(side_effect=verify_probe_updated)
     monkeypatch.setattr(upgrade, "_run_ha" if ha else "_run_native", replacement)

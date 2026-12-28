@@ -215,21 +215,18 @@ def _http_options(ip, port, config, timeout):
     return options
 
 
-def _http_get_status(ip, port, url_path, config, timeout=TIMEOUT, *, require_ready=False):
+def _http_get_status(ip, port, url_path, config, timeout=TIMEOUT):
     """Return the HTTP status code, or None when the request does not complete."""
     try:
         with httpx.Client(**_http_options(ip, port, config, timeout)) as client:
             response = client.get(url_path)
-        if require_ready and response.status_code == 200 and response.json().get("ready") is not True:
-            logger.info("Coordinator is not ready to serve inference")
-            return None
         return response.status_code
     except Exception as exc:
         logger.error("HTTP probe %s failed: %s", url_path, exc)
         return None
 
 
-def send_http_request(ip, port, url_path, config, timeout=TIMEOUT, *, require_ready=False):
+def send_http_request(ip, port, url_path, config, timeout=TIMEOUT):
     """
     Send HTTP request to the probe endpoint.
 
@@ -241,7 +238,7 @@ def send_http_request(ip, port, url_path, config, timeout=TIMEOUT, *, require_re
     Returns:
         True if successful, False otherwise
     """
-    status_code = _http_get_status(ip, port, url_path, config, timeout, require_ready=require_ready)
+    status_code = _http_get_status(ip, port, url_path, config, timeout)
     if status_code == 200:
         return True
     if status_code is not None:
@@ -356,14 +353,7 @@ def main():
     if role == KV_STORE_ROLE:
         success = probe_kv_store(pod_ip, port, config, probe_type, http_timeout)
     else:
-        success = send_http_request(
-            pod_ip,
-            port,
-            url_path,
-            config,
-            http_timeout,
-            require_ready=role == 'coordinator' and probe_type == 'readiness',
-        )
+        success = send_http_request(pod_ip, port, url_path, config, http_timeout)
 
     if success:
         logger.info("Service is %s", probe_type)

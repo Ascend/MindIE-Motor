@@ -60,7 +60,7 @@ InferServiceSet 模式在 InstanceSet 同步镜像后复用同一 Deployment 替
 
 当模板要求 Coordinator 分布在不同节点时，升级需要额外可调度节点。若有节点查询权限，升级器会检查是否还有未被同组副本占用的就绪节点。
 同一服务的运行 Pod 镜像须一致并与 Deployment 模板匹配。源 Pod 须具备 `preStop` 和至少 600 秒终止宽限期。
-新版完成 P/D 同步且具备可路由的推理拓扑后才能就绪并加入生产 Service。升级前同步就绪探针脚本，探针同时检查 `/readiness` 的 HTTP 状态及 `ready` 字段。管理 Service 保留
+升级前同步就绪探针脚本。探针以 `/readiness` 返回 HTTP 200 为就绪条件。新版可能在完成 P/D 同步前加入生产 Service，此时推理请求可能失败。管理 Service 保留
 `publishNotReadyAddresses: true`，让 Controller 在新版就绪前同步实例。
 
 | 场景 | 交接方式 |
