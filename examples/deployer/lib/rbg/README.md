@@ -1217,7 +1217,7 @@ Helm 与 Kubernetes Job 两种方式在容器内执行同一个 `deploy.py`，RB
 ## 支持范围
 
 - 同一 namespace 只部署一套 RBG，运行时 ConfigMap 固定为 `motor-config`。
-- RBG 的实例联动重建由 `restartPolicy` 实现。`ras_monitor` 仍通过旧 `delete.sh` 删除并重新部署整套服务，不具备 RBG 专用清理流程的数据 PVC 保留语义，不推荐作为 RBG 的实例恢复入口；`kubectl delete pod` 只补建单个 Pod，也不能替代整实例重建。详见 [ras_monitor 说明](../../../features/fault_tolerance/ras_monitor/readme.md)。
+- RBG 的实例联动重建由 `restartPolicy` 实现。`ras_monitor` 仍通过旧 `delete.sh` 删除并重新部署整套服务，不具备 RBG 专用清理流程的数据 PVC 保留语义，不推荐作为 RBG 的实例恢复入口；`kubectl delete pod` 只补建单个 Pod，也不能替代整实例重建。详见 [ras_monitor 说明](../../../features/fault_tolerance/ras_monitor/README.md)。
 - 不支持 P2D；显式设置 `enable_scale_p2d=true` 会报错（`RBG deployment does not implement P2D`），省略或关闭时落实为 `false`。
 - 不支持容器快照；设置 `motor_container_snapshot_config.enable_snapshot=true` 会报错（`RBG deployment does not implement container snapshot`）。
 - 正常部署 Job 完成表示资源已提交，不代表所有工作负载就绪或业务推理验证完成，部署后须完成[部署后验收](#部署后验收)。

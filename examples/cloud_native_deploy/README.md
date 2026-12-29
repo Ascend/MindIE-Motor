@@ -119,7 +119,7 @@ Keep one RBG per namespace. Instance-linked rebuilds use the RBG `restartPolicy`
 still deletes and redeploys the whole service through the legacy `delete.sh`, without the data-PVC
 retention semantics of the RBG cleanup path, so it is not recommended for RBG recovery. Deleting a
 single Pod only recreates that Pod, not the whole instance. See the
-[ras_monitor guide](../features/fault_tolerance/ras_monitor/readme.md).
+[ras_monitor guide](../features/fault_tolerance/ras_monitor/README.md).
 
 After copying the RBG values, set the deployer image, Motor runtime image in `userConfig`, model
 paths, `job_id`, instance counts, NPU counts, hardware type, node selectors, and `envConfig` for

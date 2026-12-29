@@ -14,7 +14,7 @@
 - [Observability 一键栈](observability/stack/README.md)：使用 Prometheus、Grafana、Tempo 和 OTel Collector 完成指标、日志与链路观测；可从 `launch.sh --minimal` 开始。
 - [Kubernetes 指标采集](observability/k8s/README.md)：通过 Prometheus Operator 的 ServiceMonitor 或采集注解接入指标，并查看 HPA 对接方式。
 - [CCAE Reporter 对接与配置](../../docs/zh/user_guide/api/observability_interface.md#对接-ccae-前端平台)：配置 CCAE Reporter，将告警、日志、实例信息和 Metrics 上报到 CCAE。
-- [RAS Monitor](fault_tolerance/ras_monitor/readme.md)：监控大 EP 服务健康状态，并在支持的 Kubernetes 部署中执行故障重拉；Docker-only 场景请按文档使用 `--coordinator-ip`。
+- [RAS Monitor](fault_tolerance/ras_monitor/README.md)：监控大 EP 服务健康状态，并在支持的 Kubernetes 部署中执行故障重拉；Docker-only 场景请按文档使用 `--coordinator-ip`。
 
 ## 权限与数据安全
 

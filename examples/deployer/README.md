@@ -162,7 +162,7 @@ helm upgrade --install rbgs "$RBG_SOURCE_DIR/deploy/helm/rbgs" \
 - 已安装并运行 RBG v0.8.0 控制器及配套 CRD；部署流程检查的 `rolebasedgroups`、`coordinatedpolicies`、`roleinstancesets`、`roleinstances`、`rolebasedgroupscalingadapters` 均需提供 `v1alpha2` 版本。
 - 默认启用组调度，需安装 Volcano，并将 **RBG 控制器**配置为 `--scheduler-name=volcano`；RBG Helm 配置为 `controller.features.gangScheduling.schedulerName=volcano`，其默认值为 `scheduler-plugins`。Motor 的 `rbg_config.scheduler_name` 也需为 `volcano`。
 - 部署账号需完整具备 RBG、CoordinatedPolicy、Adapter、HPA 及运行时资源权限；应检查与 deployer 镜像配套的实际 RBAC，不能假定所用分支已包含规则，也不能仅补一项 `list`，详见 [ClusterRole](../cloud_native_deploy/k8s/clusterrole.yaml)。
-- RBG 的实例联动重建由 `restartPolicy` 实现。`ras_monitor` 仍通过旧 `delete.sh` 删除并重新部署整套服务，不具备 RBG 专用清理流程的数据 PVC 保留语义，不推荐作为 RBG 的实例恢复入口；`kubectl delete pod` 只补建单个 Pod，也不能替代整实例重建，详见[ras_monitor 说明](../features/fault_tolerance/ras_monitor/readme.md)。
+- RBG 的实例联动重建由 `restartPolicy` 实现。`ras_monitor` 仍通过旧 `delete.sh` 删除并重新部署整套服务，不具备 RBG 专用清理流程的数据 PVC 保留语义，不推荐作为 RBG 的实例恢复入口；`kubectl delete pod` 只补建单个 Pod，也不能替代整实例重建，详见[ras_monitor 说明](../features/fault_tolerance/ras_monitor/README.md)。
 
 以下部署命令从 Motor 源码根目录开始，先进入 `examples/deployer/`。将 `CONFIG_DIR` 替换为包含已配置好的 `user_config.json` 和 `env.json` 的目录，`NAMESPACE` 与其中的 `job_id` 保持一致：
 

@@ -71,7 +71,7 @@ Controller、Coordinator、Engine、KV Pool 和 KV Conductor 等运行时资源�
    同一 namespace 只部署一套 RBG。实例联动重建由 RBG 的 `restartPolicy` 实现；RAS（`ras_monitor`）
    仍通过旧 `delete.sh` 删除并重新部署整套服务，不具备 RBG 清理流程的数据 PVC 保留语义，
    不推荐作为 RBG 的实例恢复入口。`kubectl delete pod` 只补建单个 Pod，也不能替代整实例重建。详见
-   [ras_monitor 说明](../../features/fault_tolerance/ras_monitor/readme.md)。
+   [ras_monitor 说明](../../features/fault_tolerance/ras_monitor/README.md)。
 
    该 RBG 示例为Atlas 800I A3超节点服务器（`800I_A3`），P/D 均为每实例单 Pod、每 Pod 16 NPU。
    该Atlas 800I A3超节点服务器示例不是Ascend 950PR&950DT系列产品 DeepSeek-V4.1-Flash 配置。使用Ascend 950PR&950DT系列产品时应采用

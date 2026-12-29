@@ -139,7 +139,7 @@ helm upgrade --install rbgs "$RBG_SOURCE_DIR/deploy/helm/rbgs" \
 同一 namespace 只部署一套 RBG。实例联动重建由 RBG 的 `restartPolicy` 实现；RAS（`ras_monitor`）
 仍通过旧 `delete.sh` 删除并重新部署整套服务，不具备 RBG 清理流程的数据 PVC 保留语义，
 不推荐作为 RBG 的实例恢复入口。`kubectl delete pod` 只补建单个 Pod，也不能替代整实例重建。
-详见 [ras_monitor 说明](../features/fault_tolerance/ras_monitor/readme.md)。
+详见 [ras_monitor 说明](../features/fault_tolerance/ras_monitor/README.md)。
 
 复制 RBG values 后，仍需设置 deployer 镜像、`userConfig` 中的 Motor 运行镜像、模型路径、`job_id`、
 实例数、NPU 数量、硬件类型和节点标签，并按实际环境填写 `envConfig`。示例中的空运行镜像不能直接用于部署。

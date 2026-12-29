@@ -72,7 +72,7 @@ Keep one RBG per namespace. Instance-linked rebuilds use the RBG `restartPolicy`
 still deletes and redeploys the whole service through the legacy `delete.sh`, without the data-PVC
 retention semantics of the RBG cleanup path, so it is not recommended for RBG recovery. Deleting a
 single Pod only recreates that Pod, not the whole instance. See the
-[ras_monitor guide](../../features/fault_tolerance/ras_monitor/readme.md).
+[ras_monitor guide](../../features/fault_tolerance/ras_monitor/README.md).
 
 The RBG values sample uses Atlas 800I A3 (`800I_A3`), one Pod per P/D instance, and 16 NPUs per Pod.
 This Atlas 800I A3 sample is not the Ascend 950PR&950DT products DeepSeek-V4.1-Flash configuration. For Ascend 950PR&950DT products, use
