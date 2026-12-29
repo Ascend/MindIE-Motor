@@ -631,6 +631,36 @@ def test_pull_preserves_explicit_device_order_and_plugin_allocation(device_env, 
     assert [env["ASCEND_RT_VISIBLE_DEVICES"] for env in environments] == expected
 
 
+def test_pull_restricted_noncontiguous_mount_keeps_engine_on_runtime_indices():
+    """A pass-through restricted pod (non-contiguous mounts, < full host) must not
+    slice physical ids into ``ASCEND_RT_VISIBLE_DEVICES``.
+
+    Issue scenario: the device plugin allocates physical cards ``2,3,4,5`` and the
+    non-privileged Pod mounts only ``/dev/davinci2..5``. Container CANN indexes
+    runtime devices ``[0, 4)``, so writing physical ``4,5`` for the second endpoint
+    aborts the engine with ``EE2002 ... Expected value: [0, 4)`` (aclInit 107001).
+    Physical ownership stays with Controller registration; the engine must get the
+    runtime indices ``0,1`` and ``2,3``.
+    """
+    service = _native_engine_service(engine_type="vllm")
+    service.enable_multi_endpoints = True
+    service.device_num = 4
+    service.parallel_config.local_world_size = 2
+    service.backend.prepare.return_value = _make_launch_spec(_fake_deploy_config(enable_virtual_inference=False))
+    service.supervisor.start.return_value = True
+    device_env = {"ASCEND_ALLOCATED_DEVICES": "Ascend910-2,Ascend910-3,Ascend910-4,Ascend910-5"}
+    mounted = [f"/dev/davinci{i}" for i in (2, 3, 4, 5)]
+    with (
+        patch.dict(os.environ, device_env, clear=True),
+        patch("motor.node_manager.core.services.native_engine.ascend_device_ids.glob.glob", return_value=mounted),
+    ):
+        service.pull(PDRole.ROLE_U, [_make_endpoint(0), _make_endpoint(1)], instance_id=1, master_dp_ip="127.0.0.1")
+    environments = [call.args[0].environment for call in service.backend.prepare.call_args_list]
+    assert [env["ASCEND_RT_VISIBLE_DEVICES"] for env in environments] == ["0,1", "2,3"]
+    # No physical ASCEND_VISIBLE_DEVICES override for a restricted device view.
+    assert all("ASCEND_VISIBLE_DEVICES" not in env for env in environments)
+
+
 @pytest.mark.parametrize(
     ("mounted", "selection", "offset", "expected_physical", "expected_logical"),
     [

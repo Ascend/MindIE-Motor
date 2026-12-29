@@ -115,6 +115,42 @@ def test_engine_visible_ids_stay_empty_on_device_plugin_pod():
         assert list_engine_visible_device_ids(env) == []
 
 
+def test_engine_visible_ids_stay_empty_on_restricted_noncontiguous_mount():
+    """Issue: non-privileged pod allocated cards 2..5 that mounts /dev/davinci2..5.
+
+    The mount view is a restricted pass-through (non-contiguous and shorter than a
+    full host), so container CANN only accepts runtime indices ``[0, 4)``. Slicing
+    the allocation ``2,3,4,5`` into ``ASCEND_RT_VISIBLE_DEVICES`` yields ``4,5``
+    for the second endpoint, which aborts the engine with ``EE2002``/aclInit
+    107001. The pod view is not a privileged full host, so engine-visible ids stay
+    empty and the endpoint falls back to runtime indices.
+    """
+    env = {"ASCEND_ALLOCATED_DEVICES": "Ascend910-2,Ascend910-3,Ascend910-4,Ascend910-5"}
+    mounted = [f"/dev/davinci{i}" for i in (2, 3, 4, 5)]
+    with patch(
+        "motor.node_manager.core.services.native_engine.ascend_device_ids.glob.glob",
+        return_value=mounted,
+    ):
+        assert list_engine_visible_device_ids(env) == []
+
+
+def test_calc_endpoint_without_pod_ids_yields_runtime_indices():
+    """With no engine-visible pod ids, endpoints slice runtime indices 0..n-1.
+
+    Restricted pass-through pods depend on this fallback: endpoint 0 must run
+    with ``0,1`` and endpoint 1 with ``2,3`` regardless of the physical chip
+    numbers behind them.
+    """
+    assert (
+        calc_endpoint_visible_device_ids(0, 4, 2, pod_physical_ids=None, single_container_flag=False, device_offset=0)
+        == "0,1"
+    )
+    assert (
+        calc_endpoint_visible_device_ids(1, 4, 2, pod_physical_ids=None, single_container_flag=False, device_offset=0)
+        == "2,3"
+    )
+
+
 def test_engine_visible_ids_slice_privileged_full_host():
     env = {"ASCEND_ALLOCATED_DEVICES": "Ascend910-8,Ascend910-9,Ascend910-10,Ascend910-11"}
     with patch(
