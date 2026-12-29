@@ -755,15 +755,36 @@ impl WorkerRegistry {
     }
 
     /// Query KV cache overlap for a token sequence.
-    pub async fn query(&self, req: &QueryRequest) -> Result<QueryResponse, KvConductorError> {
-        let (result, obs) = self.indexer.query_with_identity_options_profiled(
-            &req.model,
-            &req.tenant_id,
-            &req.token_ids,
-            req.block_size,
-            req.cache_identity.as_ref(),
-            req.include_global,
-        );
+    ///
+    /// The radix-tree walk hashes the whole token sequence and scans every
+    /// candidate worker, which is CPU bound. Run it on the blocking pool so a
+    /// large query cannot occupy a tokio worker and starve the runtime (see
+    /// `render_metrics`, which takes the same precaution). The parsed request
+    /// is moved into the closure, so the token vector is not cloned.
+    pub async fn query(&self, req: QueryRequest) -> Result<QueryResponse, KvConductorError> {
+        let indexer = Arc::clone(&self.indexer);
+        let joined = tokio::task::spawn_blocking(move || {
+            indexer.query_with_identity_options_profiled(
+                &req.model,
+                &req.tenant_id,
+                &req.token_ids,
+                req.block_size,
+                req.cache_identity.as_ref(),
+                req.include_global,
+            )
+        })
+        .await;
+
+        let (result, obs) = match joined {
+            Ok(profiled) => profiled,
+            Err(err) => {
+                tracing::error!(error = %err, "query indexer task failed");
+                return Err(KvConductorError::Internal(format!(
+                    "query indexer task failed: {err}"
+                )));
+            }
+        };
+
         if result.is_ok() {
             self.metrics
                 .record_query_observation(QueryEndpoint::Query, &obs);
@@ -783,13 +804,32 @@ impl WorkerRegistry {
             .map(|&h| LocalBlockHash(h))
             .collect();
         let hash_secs = t_hash.elapsed().as_secs_f64();
-        let (result, mut obs) = self.indexer.query_by_hash_with_identity_options_profiled(
-            &req.model,
-            &req.tenant_id,
-            &hashes,
-            req.cache_identity.as_ref(),
-            req.include_global,
-        );
+        // Same contract as `query`: the indexer walk is CPU-bound and can span
+        // many DP/worker entries, so keep it off the async runtime workers.
+        let indexer = Arc::clone(&self.indexer);
+        let model = req.model.clone();
+        let tenant_id = req.tenant_id.clone();
+        let cache_identity = req.cache_identity.clone();
+        let include_global = req.include_global;
+        let joined = tokio::task::spawn_blocking(move || {
+            indexer.query_by_hash_with_identity_options_profiled(
+                &model,
+                &tenant_id,
+                &hashes,
+                cache_identity.as_ref(),
+                include_global,
+            )
+        })
+        .await;
+        let (result, mut obs) = match joined {
+            Ok(profiled) => profiled,
+            Err(err) => {
+                tracing::error!(error = %err, "query_by_hash indexer task failed");
+                return Err(KvConductorError::Internal(format!(
+                    "query_by_hash indexer task failed: {err}"
+                )));
+            }
+        };
         obs.hash_secs += hash_secs;
         if result.is_ok() {
             self.metrics
@@ -1181,7 +1221,7 @@ mod tests {
             tenant_id: "tenant".into(),
             include_global: true,
         };
-        assert!(registry.query(&req).await.is_err());
+        assert!(registry.query(req).await.is_err());
         let text = registry.metrics.render(&ConductorGaugeSnapshot::default());
         assert!(text.contains("kv_conductor_tier_queries_total{tier=\"hbm\",result=\"miss\"} 0"));
         assert!(text.contains("kv_conductor_tier_queries_total{tier=\"any\",result=\"miss\"} 0"));

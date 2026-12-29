@@ -297,7 +297,7 @@ async fn query_handler(State(state): State<AppState>, headers: HeaderMap, body: 
     );
 
     query_result_response(
-        state.registry.query(&req).await,
+        state.registry.query(req).await,
         msgpack,
         &state.registry,
         QueryEndpoint::Query,
