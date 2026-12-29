@@ -104,6 +104,8 @@ jobs:
       image: ${{ inputs.IMAGE_FLAG }}
       options: --user root
     env:
+      IMAGE_FLAG: ${{ inputs.IMAGE_FLAG }}
+      runs_on_arch: ${{ inputs.runs_on_arch }}
       MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
       MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
       MINDIE_VERSION: ${{ inputs.MINDIE_VERSION }}
@@ -200,9 +202,12 @@ jobs:
           import time
 
           out = pathlib.Path("/tmp/motor-pkg")
+          repo_branch = os.environ["MOTOR_BRANCH"]
+          if repo_branch.endswith("}"):
+              repo_branch = repo_branch[:-1]
           repo = {
               "repoUrl": "https://gitcode.com/Ascend/MindIE-Motor.git",
-              "repoBranch": os.environ["MOTOR_BRANCH"],
+              "repoBranch": repo_branch,
               "commitId": pathlib.Path("/tmp/commit-id.txt").read_text(encoding="utf-8").strip(),
           }
           (out / "MindIE-Motor.json").write_text(
@@ -286,6 +291,10 @@ jobs:
           set -euo pipefail
           # 参数由父流水线 with
           BRANCH="${MOTOR_BRANCH:-${ATOMGIT_REF_NAME:-master}}"
+          if [[ "${BRANCH}" == *"}" ]]; then
+            BRANCH="${BRANCH%?}"
+            echo "::warning::Removed trailing '}' from MOTOR_BRANCH before OBS path construction"
+          fi
           # 与 Prepare_tag 同一公式：YYYYMMDD.<ATOMGIT_RUN_NUMBER>
           run_date="$(TZ=Asia/Shanghai date +%Y%m%d)"
           if [ -n "${ATOMGIT_RUN_NUMBER:-}" ]; then
@@ -297,7 +306,6 @@ jobs:
           echo "RUN_ID=${run_id} (RUN_NUMBER=${ATOMGIT_RUN_NUMBER:-<unset>})"
 
           # 分支目录：所有 OBS 路径按 MOTOR_BRANCH 分层（artifact/gitcode/test-motor/<branch>/...）
-          BRANCH="${MOTOR_BRANCH:-master}"
           echo "OBS branch dir: ${BRANCH}"
 
           # 日期子目录：插件按相对路径保留，key 会是 <branch>/daily/<run_id>/<file>
@@ -313,13 +321,10 @@ jobs:
           cp "/tmp/${WHEEL_NAME}" "$STABLE/${BRANCH}/daily/${WHEEL_NAME}"
           cp "/tmp/${WHEEL_NAME}" "$DATED/${BRANCH}/daily/${run_id}/${WHEEL_NAME}"
 
-          PKG_ARCH="${WHEEL_NAME%.tar.gz}"
-          PKG_ARCH="${PKG_ARCH##*all_}"
-          PKG_PREFIX="${WHEEL_NAME%%MindIE-Motor_all_*}"
-          for j in /tmp/motor-pkg/*.json; do
-            [ -e "$j" ] || continue
-            cp "$j" "$DATED/${BRANCH}/daily/${run_id}/${PKG_PREFIX}${PKG_ARCH}-$(basename "$j")"
-          done
+          cp /tmp/motor-pkg/*.whl "$DATED/${BRANCH}/daily/${run_id}/"
+          cp /tmp/motor-pkg/MindIE-Motor.json "$DATED/${BRANCH}/daily/${run_id}/"
+          cp /tmp/motor-pkg/ccae_reporter-*.whl.json "$DATED/${BRANCH}/daily/${run_id}/"
+          cp /tmp/motor-pkg/motor-*.whl.json "$DATED/${BRANCH}/daily/${run_id}/"
 
           echo "=== stable ==="
           ls -lh "$STABLE/${BRANCH}/daily"
@@ -351,3 +356,147 @@ jobs:
           if-no-files-found: error
           overwrite: true
           fail-on-error: true
+
+      - name: show build artifacts
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          BRANCH="${MOTOR_BRANCH:-master}"
+          if [[ "${BRANCH}" == *"}" ]]; then
+            BRANCH="${BRANCH%?}"
+            echo "::warning::Removed trailing '}' from MOTOR_BRANCH before OBS artifact lookup"
+          fi
+          run_date="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          if [ -n "${ATOMGIT_RUN_NUMBER:-}" ]; then
+            run_id="${run_date}.${ATOMGIT_RUN_NUMBER}"
+          else
+            run_id="${run_date}"
+          fi
+
+          : "${ATOMGIT_STEP_SUMMARY:?ATOMGIT_STEP_SUMMARY is required}"
+          {
+            echo "## 编译构建产物"
+            echo ""
+            echo "| 名称 | obs | Download |"
+            echo "| --- | --- | --- |"
+          } >> "${ATOMGIT_STEP_SUMMARY}"
+
+          for whl in /tmp/motor-pkg/*.whl; do
+            [ -e "$whl" ] || continue
+            name="$(basename "$whl")"
+            object="artifact/gitcode/test-motor/${BRANCH}/daily/${run_id}/${name}"
+            http_url="https://mindie.obs.cn-north-4.myhuaweicloud.com/${object}"
+            echo "| \`${name}\` | \`obs://mindie/${object}\` | [下载链接](${http_url}) |" >> "${ATOMGIT_STEP_SUMMARY}"
+          done
+
+          tar_object="artifact/gitcode/test-motor/${BRANCH}/daily/${run_id}/${WHEEL_NAME}"
+          tar_url="https://mindie.obs.cn-north-4.myhuaweicloud.com/${tar_object}"
+          echo "| \`${WHEEL_NAME}\` | \`obs://mindie/${tar_object}\` | [下载链接](${tar_url}) |" >> "${ATOMGIT_STEP_SUMMARY}"
+
+          RUN_ID="${run_id}" python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          out = pathlib.Path("/tmp/motor-pkg")
+          motor_json = out / "MindIE-Motor.json"
+          if not motor_json.is_file():
+              raise SystemExit("missing uploaded metadata source: %s" % motor_json)
+
+          descriptions = {
+              "repoUrl": "源代码仓库地址",
+              "repoBranch": "构建所用源代码分支",
+              "commitId": "构建所用源代码提交 ID",
+              "sha256Sum": "对应 wheel 文件的 SHA-256 校验值",
+              "buildTime": "对应 wheel JSON 中记录的构建时间",
+              "parameters.IMAGE_FLAG": "执行编译的容器镜像",
+              "parameters.runs_on_arch": "编译任务使用的 runner 架构",
+              "parameters.MINDIE_VERSION": "MindIE 版本号",
+              "parameters.MSPROBE_VERSION": "编译并打包的 msprobe 版本",
+              "parameters.WHEEL_NAME": "上传到 OBS 的归档包文件名",
+          }
+          rows = []
+
+          with motor_json.open(encoding="utf-8") as source:
+              motor_metadata = json.load(source)
+          for field in ("repoUrl", "repoBranch", "commitId"):
+              if field not in motor_metadata:
+                  raise SystemExit("missing %s in %s" % (field, motor_json.name))
+              rows.append(
+                  ("MindIE-Motor.json.%s" % field, motor_metadata[field], descriptions[field])
+              )
+
+          wheel_jsons = sorted(out.glob("*.whl.json"))
+          if not wheel_jsons:
+              raise SystemExit("no wheel metadata JSON files found in %s" % out)
+          for metadata_path in wheel_jsons:
+              with metadata_path.open(encoding="utf-8") as source:
+                  metadata = json.load(source)
+              wheel_name = metadata_path.name[:-len(".json")]
+              if "sha256Sum" not in metadata or "buildTime" not in metadata:
+                  raise SystemExit("incomplete wheel metadata: %s" % metadata_path.name)
+              rows.append(
+                  (
+                      "sha256Sum.%s" % wheel_name,
+                      metadata["sha256Sum"],
+                      descriptions["sha256Sum"],
+                  )
+              )
+              repo_info = metadata.get("repoInfo")
+              if not isinstance(repo_info, list) or not repo_info:
+                  raise SystemExit("missing repoInfo in %s" % metadata_path.name)
+              for index, repo in enumerate(repo_info):
+                  for field in ("repoUrl", "repoBranch", "commitId"):
+                      if field not in repo:
+                          raise SystemExit(
+                              "missing repoInfo[%d].%s in %s"
+                              % (index, field, metadata_path.name)
+                          )
+                      rows.append(
+                          (
+                              "repoInfo.%s.%s" % (wheel_name, field),
+                              repo[field],
+                              descriptions[field],
+                          )
+                      )
+              rows.append(
+                  (
+                      "buildTime.%s" % wheel_name,
+                      metadata["buildTime"],
+                      descriptions["buildTime"],
+                  )
+              )
+
+          parameters = {
+              "IMAGE_FLAG": os.environ.get("IMAGE_FLAG", ""),
+              "runs_on_arch": os.environ.get("runs_on_arch", ""),
+              "MINDIE_VERSION": os.environ.get("MINDIE_VERSION") or "3.3.0",
+              "MSPROBE_VERSION": (
+                  os.environ.get("MSPROBE_VERSION")
+                  or "cba47dbbbcfc611aecd67943321100c67485b170"
+              ),
+              "WHEEL_NAME": os.environ.get("WHEEL_NAME", ""),
+          }
+          for name, value in parameters.items():
+              if value:
+                  rows.append(
+                      ("parameters.%s" % name, value, descriptions["parameters.%s" % name])
+                  )
+
+          def markdown_cell(value):
+              return str(value).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+          with open(os.environ["ATOMGIT_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("### MindIE-Motor 编译构建信息\n\n")
+              summary.write("| 参数名称 | 值 | 描述 |\n| --- | --- | --- |\n")
+              for name, value, description in rows:
+                  summary.write(
+                      "| %s | %s | %s |\n"
+                      % (
+                          markdown_cell(name),
+                          markdown_cell(value),
+                          markdown_cell(description),
+                      )
+                  )
+              summary.write("\n")
+          PY

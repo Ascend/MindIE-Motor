@@ -22,6 +22,10 @@ on:
         required: false
         type: string
         default: ""
+      testcase_repo:
+        required: false
+        type: string
+        default: "qq_62645240/pytest-infra_1217"
   workflow_call:
     inputs:
       image_label:
@@ -43,6 +47,10 @@ on:
         required: false
         type: string
         default: ""
+      testcase_repo:
+        required: false
+        type: string
+        default: "qq_62645240/pytest-infra_1217"
 jobs:
   JOB_test_nightly:
     name: Test_nightly_smoke
@@ -71,7 +79,7 @@ jobs:
         with:
           testcase-config-file: ${{ inputs.testcase_config_file }}
           scheduler-secret: ${{ secrets.SCHEDULER_SECRET }}
-          testcase-repo: qq_62645240/pytest-infra_1217
+          testcase-repo: ${{ inputs.testcase_repo }}
           testcase-branch: main
           image-label: ${{ inputs.image_label }}
           env-deploy-model: ${{ inputs.env_deploy_model }}

@@ -17,6 +17,11 @@ on:
         required: false
         type: string
         description: "nightly 基础镜像"
+      MSPROBE_VERSION:
+        required: false
+        type: string
+        default: "cba47dbbbcfc611aecd67943321100c67485b170"
+        description: "msprobe commit included in the compiled Motor artifacts"
       DOCKERFILE_REPO:
         required: false
         type: string
@@ -47,6 +52,11 @@ on:
         type: string
         default: "main@20261120-r136"
         description: "nightly 基础镜像"
+      MSPROBE_VERSION:
+        required: false
+        type: string
+        default: "cba47dbbbcfc611aecd67943321100c67485b170"
+        description: "msprobe commit included in the compiled Motor artifacts"
       MOTOR_VERSION:
         required: false
         type: string
@@ -98,7 +108,7 @@ jobs:
       - name: checkout
         uses: checkout
       - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
         with:
           account_id: "0d336831568090260fd5c01450729240"
           registry: "swr.cn-north-4.myhuaweicloud.com"
@@ -148,7 +158,7 @@ jobs:
       - name: checkout
         uses: checkout
       - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
         with:
           account_id: "0d336831568090260fd5c01450729240"
           registry: "swr.cn-north-4.myhuaweicloud.com"
@@ -197,7 +207,7 @@ jobs:
       - name: checkout
         uses: checkout
       - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
         with:
           account_id: "0d336831568090260fd5c01450729240"
           registry: "swr.cn-north-4.myhuaweicloud.com"
@@ -246,7 +256,7 @@ jobs:
       - name: checkout
         uses: checkout
       - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
         with:
           account_id: "0d336831568090260fd5c01450729240"
           registry: "swr.cn-north-4.myhuaweicloud.com"
@@ -295,7 +305,7 @@ jobs:
       - name: checkout
         uses: checkout
       - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
         with:
           account_id: "0d336831568090260fd5c01450729240"
           registry: "swr.cn-north-4.myhuaweicloud.com"
@@ -345,7 +355,7 @@ jobs:
       - name: checkout
         uses: checkout
       - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
         with:
           account_id: "0d336831568090260fd5c01450729240"
           registry: "swr.cn-north-4.myhuaweicloud.com"
@@ -394,7 +404,7 @@ jobs:
       - name: checkout
         uses: checkout
       - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
         with:
           account_id: "0d336831568090260fd5c01450729240"
           registry: "swr.cn-north-4.myhuaweicloud.com"
@@ -443,7 +453,7 @@ jobs:
       - name: checkout
         uses: checkout
       - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
         with:
           account_id: "0d336831568090260fd5c01450729240"
           registry: "swr.cn-north-4.myhuaweicloud.com"
@@ -492,7 +502,7 @@ jobs:
       - name: checkout
         uses: checkout
       - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
         with:
           account_id: "0d336831568090260fd5c01450729240"
           registry: "swr.cn-north-4.myhuaweicloud.com"
@@ -542,7 +552,7 @@ jobs:
       - name: checkout
         uses: checkout
       - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
         with:
           account_id: "0d336831568090260fd5c01450729240"
           registry: "swr.cn-north-4.myhuaweicloud.com"
@@ -591,7 +601,7 @@ jobs:
       - name: checkout
         uses: checkout
       - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
         with:
           account_id: "0d336831568090260fd5c01450729240"
           registry: "swr.cn-north-4.myhuaweicloud.com"
@@ -640,7 +650,7 @@ jobs:
       - name: checkout
         uses: checkout
       - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
         with:
           account_id: "0d336831568090260fd5c01450729240"
           registry: "swr.cn-north-4.myhuaweicloud.com"
@@ -655,6 +665,153 @@ jobs:
         run: |
           cd "${ATOMGIT_WORKSPACE}"
           bash .gitcode/workflows/scripts/nightly_build_image.sh
+  Image_artifacts_summary:
+    name: 镜像tar包产物
+    select: selected_by_default
+    if: ${{ always() }}
+    permissions:
+      repository: read
+      id-token: write
+    env:
+      MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+      MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+      BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+      VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+      VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+      MSPROBE_VERSION: ${{ inputs.MSPROBE_VERSION }}
+      DOCKER_CONFIG: /home/user/.docker
+      OBS_AK: ${{ secrets.MINDIE_OBS_AK }}
+      OBS_SK: ${{ secrets.MINDIE_OBS_SK }}
+    needs:
+      - Image_mindie_motor_vllm_910b_ubuntu_arm
+      - Image_mindie_motor_vllm_910b_ubuntu_x86
+      - Image_mindie_motor_vllm_910b_openeuler_arm
+      - Image_mindie_motor_vllm_910b_openeuler_x86
+      - Image_mindie_motor_vllm_a3_ubuntu_arm
+      - Image_mindie_motor_vllm_a3_ubuntu_x86
+      - Image_mindie_motor_vllm_a3_openeuler_arm
+      - Image_mindie_motor_vllm_a3_openeuler_x86
+      - Image_mindie_motor_vllm_a5_ubuntu_arm
+      - Image_mindie_motor_vllm_a5_ubuntu_x86
+      - Image_mindie_motor_vllm_a5_openeuler_arm
+      - Image_mindie_motor_vllm_a5_openeuler_x86
+    runs-on: [ self-hosted, buildkitTest ]
+    steps:
+      - name: checkout
+        uses: checkout
+      - name: swr login via oidc
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
+        with:
+          account_id: "0d336831568090260fd5c01450729240"
+          registry: "swr.cn-north-4.myhuaweicloud.com"
+          region: "cn-north-4"
+          provider_name: "pta_swr_nightly"
+          audience: "pta_swr_nightly"
+          agency_name: "pta_swr_nightly"
+          duration_seconds: "3600"
+      - name: generate image version manifest
+        id: generate_version
+        run: bash .gitcode/workflows/scripts/nightly_generate_image_manifest.sh
+      - name: archive version manifest to OBS
+        if: ${{ always() && steps.generate_version.outcome == 'success' }}
+        uses: obs-upload
+        with:
+          endpoint: "https://obs.cn-north-4.myhuaweicloud.com"
+          bucket: "mindie"
+          access-key: ${{ secrets.MINDIE_OBS_AK }}
+          secret-key: ${{ secrets.MINDIE_OBS_SK }}
+          artifact-path: ${{ steps.generate_version.outputs.manifest_dir }}
+          object-prefix: artifact/gitcode/test-motor/${{ steps.generate_version.outputs.branch }}/images/${{ steps.generate_version.outputs.archive_dir }}
+          if-no-files-found: error
+          overwrite: true
+          fail-on-error: true
+      - name: show image artifacts
+        if: ${{ always() }}
+        continue-on-error: true
+        env:
+          MANIFEST_BRANCH: ${{ steps.generate_version.outputs.branch }}
+          ARCHIVE_DIR: ${{ steps.generate_version.outputs.archive_dir }}
+        run: |
+          set -euo pipefail
+          : "${ATOMGIT_STEP_SUMMARY:?ATOMGIT_STEP_SUMMARY is required}"
+
+          BRANCH="${MANIFEST_BRANCH:-${MOTOR_BRANCH:-${ATOMGIT_REF_NAME:-master}}}"
+          if [[ "${BRANCH}" == *"}" ]]; then
+            BRANCH="${BRANCH%?}"
+            echo "::warning::Removed trailing '}' from MOTOR_BRANCH before image archive lookup"
+          fi
+          if [ -z "${ARCHIVE_DIR:-}" ]; then
+            if [ -n "${BUILD_ID:-}" ]; then
+              ARCHIVE_DIR="${BUILD_ID}"
+            elif [ -n "${ATOMGIT_RUN_NUMBER:-}" ]; then
+              run_date="$(TZ=Asia/Shanghai date +%Y%m%d)"
+              ARCHIVE_DIR="${run_date}.${ATOMGIT_RUN_NUMBER}"
+            else
+              {
+                printf '## 镜像tar包产物\n\n| 名称 | obs | Download |\n| --- | --- | --- |\n'
+                printf '| 本轮镜像tar | - | 无法定位：缺少 BUILD_ID/ATOMGIT_RUN_NUMBER |\n\n'
+              } >> "${ATOMGIT_STEP_SUMMARY}"
+              echo "::warning::Cannot locate this run's image archives without BUILD_ID or ATOMGIT_RUN_NUMBER"
+              exit 0
+            fi
+            echo "::warning::Image manifest step did not provide archive_dir; using ${ARCHIVE_DIR} to look up image archives"
+          fi
+          prefix="artifact/gitcode/test-motor/${BRANCH}/images/${ARCHIVE_DIR}"
+
+          obsutil_dir="$(mktemp -d)"
+          trap 'rm -rf "${obsutil_dir}"' EXIT
+          case "$(uname -m)" in
+            aarch64|arm64) obsutil_pkg=obsutil_linux_arm64 ;;
+            *) obsutil_pkg=obsutil_linux_amd64 ;;
+          esac
+          curl --retry 5 --retry-delay 2 -fsSL \
+            "https://obs-community.obs.cn-north-1.myhuaweicloud.com/obsutil/current/${obsutil_pkg}.tar.gz" \
+            -o "${obsutil_dir}/obsutil.tar.gz"
+          tar -xzf "${obsutil_dir}/obsutil.tar.gz" -C "${obsutil_dir}"
+          mkdir -p "${obsutil_dir}/bin"
+          install -m 755 "$(find "${obsutil_dir}" -maxdepth 2 -type f -name obsutil | head -n 1)" "${obsutil_dir}/bin/obsutil"
+          export PATH="${obsutil_dir}/bin:${PATH}"
+          export HOME="${obsutil_dir}"
+          obsutil config -i="${OBS_AK}" -k="${OBS_SK}" -e="obs.cn-north-4.myhuaweicloud.com"
+
+          archive_keys="$(obsutil ls -s "obs://mindie/${prefix}/" 2>/dev/null \
+            | awk '$1 ~ /^obs:\/\/mindie\// { print $1 }' || true)"
+          image_keys="$(printf '%s\n' "${archive_keys}" \
+            | grep -E '^obs://.*test_mindie-motor-dev-nightly-.*\.tar(\.gz)?$' || true)"
+          {
+            echo "## 镜像归档产物"
+            echo ""
+            echo "| 名称 | obs | Download |"
+            echo "| --- | --- | --- |"
+          } >> "${ATOMGIT_STEP_SUMMARY}"
+
+          version_key="obs://mindie/${prefix}/MindIE_Motor_vLLM_version.txt"
+          version_url="https://mindie.obs.cn-north-4.myhuaweicloud.com/${prefix}/MindIE_Motor_vLLM_version.txt"
+          if printf '%s\n' "${archive_keys}" | grep -Fxq "${version_key}"; then
+            printf '| `MindIE_Motor_vLLM_version.txt` | `%s` | [下载链接](%s) |\n' \
+              "${version_key}" "${version_url}" >> "${ATOMGIT_STEP_SUMMARY}"
+          else
+            printf '| `MindIE_Motor_vLLM_version.txt` | `%s` | 未找到版本清单 |\n' \
+              "${version_key}" >> "${ATOMGIT_STEP_SUMMARY}"
+          fi
+
+          if [ -z "${image_keys}" ]; then
+            echo '| 本轮镜像tar | `obs://mindie/'"${prefix}"'/` | 未找到 tar |' >> "${ATOMGIT_STEP_SUMMARY}"
+          else
+            while IFS= read -r key; do
+              [ -n "${key}" ] || continue
+              object="${key#obs://mindie/}"
+              name="${key##*/}"
+              http_url="https://mindie.obs.cn-north-4.myhuaweicloud.com/${object}"
+              echo "| \`${name}\` | \`${key}\` | [下载链接](${http_url}) |" >> "${ATOMGIT_STEP_SUMMARY}"
+            done <<< "${image_keys}"
+          fi
+      - name: cleanup version manifest staging
+        if: ${{ always() && steps.generate_version.outputs.manifest_dir != '' }}
+        env:
+          MANIFEST_DIR: ${{ steps.generate_version.outputs.manifest_dir }}
+        run: |
+          rm -rf -- "${MANIFEST_DIR}"
   Publish_smoke_latest:
     name: Publish_smoke_latest
     select: selected_by_default
@@ -669,7 +826,7 @@ jobs:
       - name: checkout
         uses: checkout
       - name: swr login via oidc
-        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.1.1
+        uses: pipelineascode/buildkit-dev/.gitcode/actions/swr-login@v2.3.0
         with:
           account_id: "0d336831568090260fd5c01450729240"
           registry: "swr.cn-north-4.myhuaweicloud.com"

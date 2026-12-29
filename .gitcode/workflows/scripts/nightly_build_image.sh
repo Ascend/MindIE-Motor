@@ -41,6 +41,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # ---------- 0. 入参兜底（平台不保证渲染 inputs，缺省值保证可跑）----------
 MOTOR_BRANCH="${MOTOR_BRANCH:-${ATOMGIT_REF_NAME:-master}}"
+if [[ "${MOTOR_BRANCH}" == *"}" ]]; then
+  MOTOR_BRANCH="${MOTOR_BRANCH%?}"
+  echo "::warning::Removed trailing '}' from MOTOR_BRANCH before OBS path construction"
+fi
 MOTOR_VERSION="${MOTOR_VERSION:-3.3.0}"
 BASE_IMAGE_TYPE="${BASE_IMAGE_TYPE:-tag}"
 VLLM_ASCEND_VERSION="${VLLM_ASCEND_VERSION:-v0.30.0}"
@@ -58,7 +62,7 @@ OBS_COMPRESS="${OBS_COMPRESS:-1}"
 : "${OS_NAME:?OS_NAME 未设置}"
 : "${WHEEL_ARCH:?WHEEL_ARCH 未设置}"
 
-BUILDKIT_DEV_REF="${BUILDKIT_DEV_REF:-v2.1.1}"
+BUILDKIT_DEV_REF="${BUILDKIT_DEV_REF:-v2.3.0}"
 OBS_HTTP_BASE="${OBS_HTTP_BASE:-http://mindie.obs.cn-north-4.myhuaweicloud.com}"
 # 平台 token 兜底：优先用调用方传的 GITCODE_TOKEN，其次 ATOMGIT_TOKEN（私有仓 clone 用）
 : "${GITCODE_TOKEN:=${ATOMGIT_TOKEN:-}}"

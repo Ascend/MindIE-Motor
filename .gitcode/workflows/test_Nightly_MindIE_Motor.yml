@@ -9,12 +9,12 @@ on:
         required: true
         type: string
         default: "master"
-        description: "Motor 源码分支/tag：stage_0 checkout、OBS 产物分层、Dockerfile 分支"
+        description: "Motor 源码分支/tag"
       MOTOR_VERSION:
         required: true
         type: string
         default: "3.3.0"
-        description: "Motor 版本号：写入 wheel（motor/__init__.py）与镜像 label（Version）"
+        description: "Motor 版本号"
       VLLM_ASCEND_VERSION:
         required: false
         type: string
@@ -30,18 +30,27 @@ on:
         type: string
         default: "nightly"
         description: "基础镜像模式"
+      RELEASE_TYPE:
+        required: true
+        type: string
+        default: "daily"
+        description: "release/daily控制每日镜像名"
+      testcase_repo:
+        required: false
+        type: string
+        default: "qq_62645240/pytest-infra_1217"
   workflow_call:
     inputs:
       MOTOR_BRANCH:
         required: true
         type: string
         default: "master"
-        description: "Motor 源码分支/tag：stage_0 checkout、OBS 产物分层、Dockerfile 分支"
+        description: "Motor 源码分支/tag"
       MOTOR_VERSION:
         required: true
         type: string
         default: "3.3.0"
-        description: "Motor 版本号：写入 wheel（motor/__init__.py）与镜像 label（Version）"
+        description: "Motor 版本号"
       VLLM_ASCEND_VERSION:
         required: false
         type: string
@@ -57,6 +66,15 @@ on:
         type: string
         default: "nightly"
         description: "基础镜像模式"
+      RELEASE_TYPE:
+        required: true
+        type: string
+        default: "daily"
+        description: "release/daily控制每日镜像名"
+      testcase_repo:
+        required: false
+        type: string
+        default: "qq_62645240/pytest-infra_1217"
 env:
   MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
   MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
@@ -65,8 +83,65 @@ env:
   NIGHTLY_IMAGE: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly"
   BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
   VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+  RELEASE_TYPE: ${{ inputs.RELEASE_TYPE }}
 stages:
   stage_0:
+    name: 上传参数列表
+    select: selected_by_default
+    jobs:
+      Show_main_parameters:
+        name: Show_main_parameters
+        select: selected_by_default
+        runs-on: [ self-hosted, buildkitTest ]
+        env:
+          MOTOR_BRANCH: ${{ inputs.MOTOR_BRANCH }}
+          MOTOR_VERSION: ${{ inputs.MOTOR_VERSION }}
+          VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
+          VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+          BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
+          RELEASE_TYPE: ${{ inputs.RELEASE_TYPE }}
+          TESTCASE_REPO: ${{ inputs.testcase_repo }}
+        steps:
+          - name: show main entry parameters
+            run: |
+              set -euo pipefail
+              : "${ATOMGIT_STEP_SUMMARY:?ATOMGIT_STEP_SUMMARY is required}"
+
+              markdown_cell() {
+                local value="$1"
+                value="${value//|/\\|}"
+                value="${value//$'\r'/ }"
+                value="${value//$'\n'/ }"
+                printf '%s' "${value}"
+              }
+
+              {
+                printf '## 主入口传参参数\n\n'
+                printf '| 参数名称 | 值 | 描述 |\n| --- | --- | --- |\n'
+                printf '| `MOTOR_BRANCH` | %s | %s |\n' \
+                  "$(markdown_cell "${MOTOR_BRANCH}")" \
+                  "$(markdown_cell "Motor 源码分支/tag")"
+                printf '| `MOTOR_VERSION` | %s | %s |\n' \
+                  "$(markdown_cell "${MOTOR_VERSION}")" \
+                  "$(markdown_cell "Motor 版本号")"
+                printf '| `VLLM_ASCEND_VERSION` | %s | %s |\n' \
+                  "$(markdown_cell "${VLLM_ASCEND_VERSION}")" \
+                  "$(markdown_cell "tag 模式基础镜像版本")"
+                printf '| `VLLM_ASCEND_NIGHTLY_SPEC` | %s | %s |\n' \
+                  "$(markdown_cell "${VLLM_ASCEND_NIGHTLY_SPEC}")" \
+                  "$(markdown_cell "nightly 模式基础镜像规格")"
+                printf '| `BASE_IMAGE_TYPE` | %s | %s |\n' \
+                  "$(markdown_cell "${BASE_IMAGE_TYPE}")" \
+                  "$(markdown_cell "基础镜像模式")"
+                printf '| `RELEASE_TYPE` | %s | %s |\n' \
+                  "$(markdown_cell "${RELEASE_TYPE}")" \
+                  "$(markdown_cell "发布类型")"
+                printf '| `testcase_repo` | %s | %s |\n\n' \
+                  "$(markdown_cell "${TESTCASE_REPO}")" \
+                  "$(markdown_cell "冒烟测试用例仓库")"
+              } >> "${ATOMGIT_STEP_SUMMARY}"
+
+  stage_1:
     name: 编译构建
     select: selected_by_default
     jobs:
@@ -108,10 +183,10 @@ stages:
           OBS_ENDPOINT: "https://obs.cn-north-4.myhuaweicloud.com"
           OBS_HTTP_BASE: "http://mindie.obs.cn-north-4.myhuaweicloud.com"
   # ============================================================
-  # stage_1：镜像制作（12 个 cell，直接调用平台可复用工作流 v2.0.0）
+  # stage_2：镜像制作（12 个 cell，直接调用平台可复用工作流 v2.0.0）
   # 镜像制作（子流水线内部 12 个 job 用 needs 全串行）
   # ============================================================
-  stage_1:
+  stage_2:
     name: 镜像制作
     select: selected_by_default
     jobs:
@@ -128,11 +203,12 @@ stages:
           BASE_IMAGE_TYPE: ${{ inputs.BASE_IMAGE_TYPE }}
           VLLM_ASCEND_VERSION: ${{ inputs.VLLM_ASCEND_VERSION }}
           VLLM_ASCEND_NIGHTLY_SPEC: ${{ inputs.VLLM_ASCEND_NIGHTLY_SPEC }}
+          MSPROBE_VERSION: "cba47dbbbcfc611aecd67943321100c67485b170"
           DOCKERFILE_REPO: "Ascend/MindIE-Motor"
   # ============================================================
-  # stage_2：冒烟测试
+  # stage_3：冒烟测试
   # ============================================================
-  stage_2:
+  stage_3:
     name: 冒烟测试
     select: selected_by_default
     jobs:
@@ -147,6 +223,7 @@ stages:
           testcase_config_file: "resources/pytest_mindie_motor_test0.ini"
           image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
           artifact_name_prefix: "Test_image_pull"
+          testcase_repo: "${{ inputs.testcase_repo }}"
 
       Test_nightly_smoke1:
         name: Test_nightly_smoke1
@@ -161,6 +238,7 @@ stages:
           testcase_config_file: "resources/pytest_mindie_motor_test1.ini"
           image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
           artifact_name_prefix: "Test_nightly_smoke1"
+          testcase_repo: "${{ inputs.testcase_repo }}"
 
       Test_nightly_smoke2:
         name: Test_nightly_smoke2
@@ -175,6 +253,7 @@ stages:
           testcase_config_file: "resources/pytest_mindie_motor_test2.ini"
           image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
           artifact_name_prefix: "Test_nightly_smoke2"
+          testcase_repo: "${{ inputs.testcase_repo }}"
 
       Test_nightly_smoke3:
         name: Test_nightly_smoke3
@@ -189,6 +268,7 @@ stages:
           testcase_config_file: "resources/pytest_mindie_motor_test3.ini"
           image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
           artifact_name_prefix: "Test_nightly_smoke3"
+          testcase_repo: "${{ inputs.testcase_repo }}"
 
       Test_nightly_smoke4:
         name: Test_nightly_smoke4
@@ -203,3 +283,4 @@ stages:
           testcase_config_file: "resources/pytest_mindie_motor_test4.ini"
           image_label: "swr.cn-north-4.myhuaweicloud.com/atlas-ci/test-mindie-motor-nightly:latest"
           artifact_name_prefix: "Test_nightly_smoke4"
+          testcase_repo: "${{ inputs.testcase_repo }}"
