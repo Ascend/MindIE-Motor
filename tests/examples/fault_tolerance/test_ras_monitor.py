@@ -36,6 +36,7 @@ def test_resolve_model_name_for_pd_separation_and_mixed_deployment() -> None:
     assert ras_monitor.resolve_model_name({"motor_engine_union_config": union}) == "union-model"
     config = {"motor_engine_prefill_config": prefill, "motor_engine_union_config": union}
     assert ras_monitor.resolve_model_name(config) == "prefill-model"
+    assert ras_monitor.resolve_model_name(config | {"motor_engine_prefill_config": None}) == "union-model"
     config["motor_deploy_config"] = {"hybrid_instances_num": 0}
     assert ras_monitor.resolve_model_name(config) == "union-model"
 
@@ -166,7 +167,7 @@ def test_monitor_combines_readiness_and_metrics_at_window_end(
         ras_monitor,
         "fetch_user_config",
         lambda _: {
-            "motor_deploy_config": {"job_id": "test"},
+            "motor_engine_prefill_config": {"engine_config": {"served_model_name": "test"}},
             "motor_coordinator_config": {"api_config": {"coordinator_api_mgmt_port": 2026}},
         },
     )
@@ -189,6 +190,7 @@ def test_monitor_combines_readiness_and_metrics_at_window_end(
     pool.request.assert_called_with("GET", "http://127.0.0.1:2026/readiness", timeout=5.0, redirect=False)
     assert infer.call_count == (2 if probe_recovers else 1)
     infer.assert_called_with(pool, ANY, 5, 180)
+    assert infer.call_args.args[1].namespace == ""
 
 
 def test_build_deploy_cmd_appends_supported_no_step_and_skip_check():
@@ -355,6 +357,39 @@ def test_restart_times_out_instead_of_returning_deleted_service():
             assert "did not produce a service" in str(exc)
         else:
             raise AssertionError("an adoption timeout must not return the deleted service")
+
+
+def test_resolve_coordinator_ports_and_namespace() -> None:
+    resolve_ports = ras_monitor.resolve_coordinator_ports
+    ports = {"coordinator_obs_port": 9027, "coordinator_api_infer_port": " 009025 ", "coordinator_api_mgmt_port": 9026}
+    assert resolve_ports({"motor_coordinator_config": None}) == (1027, 1025, 1026)
+    assert resolve_ports({"motor_coordinator_config": {"api_config": ports}}) == (9027, 9025, 9026)
+    for key, invalid, expected in (
+        ("coordinator_obs_port", True, (1027, 9025, 9026)),
+        ("coordinator_api_infer_port", "65536", (9027, 1025, 9026)),
+        ("coordinator_api_mgmt_port", 0, (9027, 9025, 1026)),
+    ):
+        assert resolve_ports({"motor_coordinator_config": {"api_config": ports | {key: invalid}}}) == expected
+    assert ras_monitor.resolve_namespace({}) is None
+    assert ras_monitor.resolve_namespace({"motor_deploy_config": {}}) == "mindie-motor"
+    assert ras_monitor.resolve_namespace({"motor_deploy_config": {"job_id": "my-ns-1"}}) == "my-ns-1"
+    assert ras_monitor.resolve_namespace({"motor_deploy_config": {"job_id": "a" * 64}}) is None
+
+
+def test_main_exits_on_invalid_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = tmp_path / "user_config.json"
+    monkeypatch.setattr(sys, "argv", ["ras_monitor.py", "--config", str(cfg)])
+    monkeypatch.setattr(ras_monitor, "load_cert", lambda: None)
+    monkeypatch.setattr(ras_monitor, "list_service_names", MagicMock(side_effect=AssertionError))
+    for content in (
+        "[]",
+        '{"motor_deploy_config": {}, "motor_engine_prefill_config": null}',
+        '{"motor_deploy_config": {"job_id": "X"}, "motor_engine_union_config": {"model_config": {"model_name": "m"}}}',
+    ):
+        cfg.write_text(content, encoding="utf-8")
+        with pytest.raises(SystemExit) as exc:
+            ras_monitor.main()
+        assert exc.value.code == 1
 
 
 @pytest.mark.parametrize("key", ["served_model_name", "served-model-name"])

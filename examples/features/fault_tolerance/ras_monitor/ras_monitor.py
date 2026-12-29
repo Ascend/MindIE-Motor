@@ -37,7 +37,12 @@ logging.basicConfig(
 TEST_METRIC_NAME = "request_success_total"
 # Match the Coordinator registration client's 5s liveness timeout for management probes.
 READINESS_REQUEST_TIMEOUT = 5.0
+DEFAULT_COORDINATOR_OBS_PORT = 1027
+DEFAULT_COORDINATOR_INFER_PORT = 1025
 DEFAULT_COORDINATOR_MGMT_PORT = 1026
+DEFAULT_NAMESPACE = "mindie-motor"
+_DNS1123_LABEL_MAX_LEN = 63
+_DNS1123_LABEL_RE = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 _DEPLOY_NOSTEP_SUPPORTED = None
 _DEPLOY_SKIP_CHECK_SUPPORTED = None
 
@@ -74,33 +79,136 @@ def resolve_coordinator_ip(params: CheckParams) -> str:
     return fetch_ip_with_namespace_and_name(params.namespace, "coordinator", params.service_name)
 
 
-def resolve_model_name(user_config: dict, default: str = "Unknown") -> str:
-    """Resolve model_name from engine_config (native) or model_config (legacy).
+def _get_dict_section(parent: dict, key: str) -> dict:
+    value = parent.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _parse_port(raw_value: object) -> int | None:
+    if isinstance(raw_value, bool):
+        return None
+    if isinstance(raw_value, int):
+        port = raw_value
+    elif isinstance(raw_value, str):
+        text = raw_value.strip()
+        if not text or not text.isascii() or not text.isdigit():
+            return None
+        stripped = text.lstrip("0")
+        if not stripped or len(stripped) > 5:
+            return None
+        try:
+            port = int(stripped)
+        except ValueError:
+            return None
+    else:
+        return None
+    return port if 1 <= port <= 65535 else None
+
+
+def _normalize_non_empty_str(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
+def _normalize_model_name(value: object) -> str | None:
+    if isinstance(value, str):
+        return _normalize_non_empty_str(value)
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            name = _normalize_non_empty_str(item)
+            if name is not None:
+                return name
+    return None
+
+
+def resolve_model_name(user_config: dict, default: str | None = "Unknown") -> str | None:
+    """Resolve model name from served name (str or alias list), legacy model_config, or model path.
 
     Self-contained for independent release; does not depend on lib.utils.
     """
-    engine_section = user_config.get("motor_engine_prefill_config")
-    if not engine_section or "hybrid_instances_num" in user_config.get("motor_deploy_config", {}):
-        engine_section = user_config.get("motor_engine_union_config", {})
-    engine_config = engine_section.get("engine_config", {})
-    engine_type = engine_section.get("engine_type", "vllm")
+    if not isinstance(user_config, dict):
+        return default
+    deploy_config = _get_dict_section(user_config, "motor_deploy_config")
+    prefill_section = _get_dict_section(user_config, "motor_engine_prefill_config")
+    if not prefill_section or "hybrid_instances_num" in deploy_config:
+        engine_section = _get_dict_section(user_config, "motor_engine_union_config")
+    else:
+        engine_section = prefill_section
+    if not engine_section:
+        return default
+
+    engine_config = _get_dict_section(engine_section, "engine_config")
+    model_config = _get_dict_section(engine_section, "model_config")
+    raw_engine_type = engine_section.get("engine_type")
+    engine_type = (
+        raw_engine_type.strip().lower() if isinstance(raw_engine_type, str) and raw_engine_type.strip() else "vllm"
+    )
+
     if engine_type == "vllm":
-        legacy = engine_section.get("model_config", {}).get("model_name")
-        name = engine_config.get("served_model_name", engine_config.get("served-model-name", legacy))
+        legacy = model_config.get("model_name")
+        if "served_model_name" in engine_config:
+            name = engine_config["served_model_name"]
+        elif "served-model-name" in engine_config:
+            name = engine_config["served-model-name"]
+        else:
+            name = legacy
         if name is None or name == "" or name == []:
-            return engine_config.get("model") or default
+            model_path = _normalize_non_empty_str(engine_config.get("model"))
+            if model_path is not None:
+                return model_path
+            return _normalize_non_empty_str(model_config.get("model_path")) or default
         names = [name] if isinstance(name, str) else name
         if not isinstance(names, list) or any(not isinstance(n, str) or not n.strip() for n in names):
             raise ValueError("served_model_name must be a string or a list of nonblank strings")
         return names[0]
+
     if engine_type == "sglang":
-        name = engine_config.get("served-model-name")
+        served_name_fields = ("served-model-name", "served_model_name")
+        model_path_fields = ("model-path", "model_path", "model")
     else:
-        name = engine_config.get("served_model_name")
-    if name:
+        served_name_fields = ("served_model_name", "served-model-name")
+        model_path_fields = ("model",)
+    for field in served_name_fields:
+        name = _normalize_model_name(engine_config.get(field))
+        if name is not None:
+            return name
+    name = _normalize_model_name(model_config.get("model_name"))
+    if name is not None:
         return name
-    model_config = engine_section.get("model_config", {})
-    return model_config.get("model_name", default)
+    for field in model_path_fields:
+        name = _normalize_non_empty_str(engine_config.get(field))
+        if name is not None:
+            return name
+    return _normalize_non_empty_str(model_config.get("model_path")) or default
+
+
+def resolve_required_model_name(user_config: dict, user_config_path: str) -> str | None:
+    try:
+        model_name = resolve_model_name(user_config, default=None)
+    except ValueError as exc:
+        logging.error("Invalid user config in %s: %s", user_config_path, exc)
+        return None
+    if model_name is None:
+        logging.error(
+            "Invalid user config in %s: set a non-empty model name or path in "
+            "motor_engine_prefill_config.engine_config.served_model_name, "
+            "motor_engine_prefill_config.engine_config.served-model-name, "
+            "motor_engine_prefill_config.model_config.model_name, "
+            "motor_engine_prefill_config.model_config.model_path, "
+            "motor_engine_prefill_config.engine_config.model, "
+            "motor_engine_prefill_config.engine_config.model-path (SGLang), "
+            "motor_engine_prefill_config.engine_config.model_path (SGLang), "
+            "motor_engine_union_config.engine_config.served_model_name, "
+            "motor_engine_union_config.engine_config.served-model-name, "
+            "motor_engine_union_config.model_config.model_name, "
+            "motor_engine_union_config.model_config.model_path, "
+            "motor_engine_union_config.engine_config.model, "
+            "motor_engine_union_config.engine_config.model-path (SGLang), "
+            "or motor_engine_union_config.engine_config.model_path (SGLang)",
+            user_config_path,
+        )
+    return model_name
 
 
 def deploy_supports_nostep():
@@ -277,7 +385,7 @@ def resolve_user_config_path(boot_args: list) -> str:
 
     user_config_path = parsed[file_key]
     config_dir = parsed[dir_key]
-    if user_config_path is None and config_dir is None:
+    if not user_config_path and not config_dir:
         raise ValueError("Missing required configuration. Please check the boot arguments.")
 
     resolved_user_config_path = None
@@ -300,13 +408,57 @@ def resolve_user_config_path(boot_args: list) -> str:
     return resolved_user_config_path
 
 
-def fetch_user_config(user_config_path: str) -> dict:
+def fetch_user_config(user_config_path: str) -> dict | None:
     try:
         with open(user_config_path, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError, PermissionError) as e:
-        logging.error(f"Failed to read user config file {user_config_path}: {e}")
+            data = json.load(f)
+    except (OSError, ValueError, RecursionError) as e:
+        logging.error("Failed to read user config file %s: %s", user_config_path, e)
         return None
+    if not isinstance(data, dict):
+        logging.error("Invalid user config in %s: expected JSON object", user_config_path)
+        return None
+    return data
+
+
+def resolve_coordinator_ports(user_config: dict) -> tuple[int, int, int]:
+    coordinator_config = _get_dict_section(user_config, "motor_coordinator_config")
+    api_config = _get_dict_section(coordinator_config, "api_config")
+    ports = []
+    for key, default in (
+        ("coordinator_obs_port", DEFAULT_COORDINATOR_OBS_PORT),
+        ("coordinator_api_infer_port", DEFAULT_COORDINATOR_INFER_PORT),
+        ("coordinator_api_mgmt_port", DEFAULT_COORDINATOR_MGMT_PORT),
+    ):
+        raw_value = api_config.get(key)
+        if raw_value is None:
+            logging.info("Config %s not set; using default port %d", key, default)
+            ports.append(default)
+            continue
+        parsed = _parse_port(raw_value)
+        if parsed is None:
+            logging.warning("Invalid %s=%r; falling back to default port %d", key, raw_value, default)
+            ports.append(default)
+            continue
+        ports.append(parsed)
+    return ports[0], ports[1], ports[2]
+
+
+def resolve_namespace(user_config: dict) -> str | None:
+    deploy_config = user_config.get("motor_deploy_config")
+    if not isinstance(deploy_config, dict):
+        return None
+    raw_job_id = deploy_config.get("job_id")
+    if raw_job_id is None or raw_job_id == "":
+        logging.info("Config motor_deploy_config.job_id not set; using default namespace %s", DEFAULT_NAMESPACE)
+        return DEFAULT_NAMESPACE
+    if (
+        not isinstance(raw_job_id, str)
+        or len(raw_job_id) > _DNS1123_LABEL_MAX_LEN
+        or not _DNS1123_LABEL_RE.fullmatch(raw_job_id)
+    ):
+        return None
+    return raw_job_id
 
 
 def check_service_status(http_pool_manager, params: CheckParams) -> bool:
@@ -577,7 +729,7 @@ def record_docker_fault_and_exit(params: CheckParams, observation: str) -> None:
 
 
 def parse_ras_monitor_args(argv=None):
-    parser = argparse.ArgumentParser(description="MindIE RAS Starter")
+    parser = argparse.ArgumentParser(description="MindIE RAS Monitor")
     parser.add_argument(
         "--coordinator-ip",
         default=None,
@@ -606,7 +758,13 @@ def parse_coordinator_ip(raw):
 def main():
     ras_args, boot_args = parse_ras_monitor_args()
     coordinator_ip = parse_coordinator_ip(ras_args.coordinator_ip)
-    user_config_path = resolve_user_config_path(boot_args)
+    try:
+        user_config_path = resolve_user_config_path(boot_args)
+    except FileNotFoundError:
+        sys.exit(1)
+    except ValueError as e:
+        logging.error("%s", e)
+        sys.exit(1)
 
     logging.info(f"Boot arguments: {boot_args}")
 
@@ -625,13 +783,21 @@ def main():
         logging.info("Sending requests to Coordinator without ssl!")
         http_pool_manager = urllib3.PoolManager(cert_reqs="CERT_NONE", timeout=http_timeout, retries=False)
     user_config = fetch_user_config(user_config_path)
-    model_name = resolve_model_name(user_config)
+    if user_config is None:
+        sys.exit(1)
+    model_name = resolve_required_model_name(user_config, user_config_path)
+    if model_name is None:
+        sys.exit(1)
 
-    coordinator_config = user_config.get("motor_coordinator_config") or {}
-    coordinator_api_config = coordinator_config.get("api_config") or {}
-    obs_port = coordinator_api_config.get("coordinator_obs_port", 1027)
-    infer_port = coordinator_api_config.get("coordinator_api_infer_port", 1025)
-    mgmt_port = coordinator_api_config.get("coordinator_api_mgmt_port", DEFAULT_COORDINATOR_MGMT_PORT)
+    obs_port, infer_port, mgmt_port = resolve_coordinator_ports(user_config)
+
+    if coordinator_ip:
+        namespace = ""
+    else:
+        namespace = resolve_namespace(user_config)
+        if namespace is None:
+            logging.error("Invalid user config in %s: missing or invalid motor_deploy_config.job_id", user_config_path)
+            sys.exit(1)
 
     params = CheckParams(
         with_cert=(cert_context is not None),
@@ -639,7 +805,7 @@ def main():
         input_content=input_content,
         coordinator_port=str(infer_port),
         coordinator_obs_port=str(obs_port),
-        namespace=user_config["motor_deploy_config"]["job_id"],
+        namespace=namespace,
         coordinator_ip=coordinator_ip,
         coordinator_api_mgmt_port=str(mgmt_port),
     )
