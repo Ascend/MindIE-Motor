@@ -26,7 +26,9 @@ from motor.coordinator.scheduler.policy.api import (
     CandidateId,
     CandidateSnapshot,
     PlacementDecision,
+    RankedCandidate,
     RequestContext,
+    SchedulingDecision,
     SelectionInput,
 )
 from motor.coordinator.scheduler.policy.plugin_runner import PolicyRunner
@@ -258,7 +260,7 @@ async def _client_with_v3_plugin(spec, mode, *, rebalance=None):
     native = Mock()
     native.cas_add.side_effect = lambda *args, **kwargs: (STATUS_OK, args[3] + args[4])
     client._workload_reader = Mock(native=native)
-    client._workload_reader.entry_meta.return_value = {"generation": 1, "slot": 0, "flags": 2}
+    client._workload_reader.entry_meta.return_value = {"slot_tag": 1, "slot": 0, "flags": 2}
     request = RequestInfo(
         req_id="test-v3",
         req_data={"model": "model"},
@@ -439,7 +441,7 @@ async def test_v3_ranked_override_is_used_with_balanced_placement(v3_plugin_dist
 async def test_v3_context_eligible_excludes_blocked_candidates(v3_plugin_distribution):
     client, native, request = await _client_with_v3_plugin(v3_plugin_distribution, "least_eligible")
     client._workload_reader.entry_meta.side_effect = lambda instance_id, endpoint_id: {
-        "generation": 1,
+        "slot_tag": 1,
         "slot": 0,
         "flags": FLAG_BLOCKED if instance_id == 1 else FLAG_VALID,
     }
@@ -459,7 +461,7 @@ async def test_v3_no_candidates_skips_plugin_and_records_fallback(v3_plugin_dist
     monkeypatch.setenv("MOTOR_SESSION_AFFINITY_PLACEMENT", "balanced")
     client, _native, request = await _client_with_v3_plugin(v3_plugin_distribution, "least_eligible")
     client._workload_reader.entry_meta.side_effect = lambda _instance_id, _endpoint_id: {
-        "generation": 1,
+        "slot_tag": 1,
         "slot": 0,
         "flags": FLAG_BLOCKED,
     }
@@ -482,5 +484,33 @@ async def test_v3_semantic_placement_rejection_records_fallback(v3_plugin_distri
         runner = client._policy_runners["prefill"]
         assert runner._counts["fallbacks"] == 1
         assert runner._fallback_reasons["invalid_output"] == 1
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reattach", [False, True])
+async def test_v3_membership_change_while_deciding_drops_ranked_choice(v3_plugin_distribution, reattach):
+    client, native, request = await _client_with_v3_plugin(v3_plugin_distribution, "ranked")
+
+    async def decide_and_replace_slot(_selection):
+        if reattach:
+            client._workload_reader.native = Mock()
+            client._workload_reader.native.cas_add.side_effect = native.cas_add.side_effect
+        else:
+            client._workload_reader.entry_meta.return_value = {"slot_tag": 2, "slot": 0, "flags": 2}
+        return SchedulingDecision(ranked=(RankedCandidate(CandidateId(2, 0), 0.0),))
+
+    client._policy_runners["prefill"].decide = AsyncMock(side_effect=decide_and_replace_slot)
+    try:
+        result = await client.select_and_allocate(PDRole.ROLE_P, request)
+        assert result is not None
+        assert result[0].id == 1
+        if reattach:
+            native.cas_add.assert_not_called()
+        assert client._workload_reader.native.cas_add.call_args.args[2] == (1 if reattach else 2)
+        runner = client._policy_runners["prefill"]
+        assert runner._counts["fallbacks"] == 1
+        assert runner._fallback_reasons["membership_changed"] == 1
     finally:
         await client.disconnect()

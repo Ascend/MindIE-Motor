@@ -33,6 +33,7 @@ from motor.coordinator.domain import (
     UpdateWorkloadParams,
 )
 from motor.coordinator.domain.request_manager import RequestManager
+from motor.coordinator.domain.scheduling import DecodeAllocationContention
 from motor.coordinator.models.request import RequestInfo, ReqState
 from motor.coordinator.scheduler.runtime.scheduling_obs_metrics import (
     classify_and_record_kv_attribution,
@@ -118,6 +119,7 @@ from motor.coordinator.router.upstream_error import (
     is_retryable_upstream_error,
 )
 
+_DECODE_CONTENTION_BACKOFF_S = 0.001
 _SGLANG_PROTOCOL_ADAPTER = ADAPTERS["sglang"]
 _TRIGGER_CAPABILITY = DispatchPlan.CONCURRENT_ENGINE_SYNC.value
 _HANDOFF_CAPABILITY = DispatchPlan.PREFILL_HANDOFF_DECODE.value
@@ -2948,13 +2950,25 @@ class UnifiedPDRouter(BaseRouter):
         scheduler_kwargs = {"target_instance_id": target_instance_id}
         if required_engine_type is not None:
             scheduler_kwargs["required_engine_type"] = required_engine_type
-        result = await self._scheduler.select_and_allocate(role, self.req_info, **scheduler_kwargs)
+        # The failed CAS never charged D. Retry just this leg once, preserving the
+        # existing P reservation, attempt number, engine and any pinned target.
+        for retry in (False, True):
+            try:
+                result = await self._scheduler.select_and_allocate(role, self.req_info, **scheduler_kwargs)
+                break
+            except DecodeAllocationContention as exc:
+                if retry:
+                    self.req_info.update_state(ReqState.EXCEPTION)
+                    self.req_info.trace_obj.set_trace_error_message(str(exc), is_meta=self.is_meta)
+                    raise HTTPException(status_code=503, detail=str(exc)) from exc
+                await asyncio.sleep(_DECODE_CONTENTION_BACKOFF_S)
         if result is None:
             error_message = f"No instance available for role {role}"
             if required_engine_type is not None:
                 error_message += f" with engine_type={required_engine_type}"
-            self.req_info.trace_obj.set_trace_error_message(error_message)
+            self.req_info.trace_obj.set_trace_error_message(error_message, is_meta=self.is_meta)
             if required_engine_type is not None:
+                self.req_info.update_state(ReqState.EXCEPTION)
                 raise HTTPException(status_code=503, detail=error_message)
             raise RuntimeError(error_message)
         ins, endpoint, workload = result

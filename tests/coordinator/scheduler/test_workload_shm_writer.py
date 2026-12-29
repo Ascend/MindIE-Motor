@@ -267,7 +267,7 @@ async def test_writer_snapshot_and_heartbeat(native_lib):
         writer.write_snapshot()
         writer.write_heartbeat()
         header = writer.native.read_header()
-        assert header["schema_version"] == SCHEMA_VERSION == 5
+        assert header["schema_version"] == SCHEMA_VERSION == 7
         assert header["sequence"] % 2 == 0
         assert header["heartbeat"] == 1
         reader.attach()
@@ -301,7 +301,7 @@ async def test_writer_set_blocked(native_lib):
         writer.write_snapshot()
         assert writer.set_blocked(3, True) >= 1
         meta = writer.native.load_entry(0)
-        status, actual = writer.native.cas_add(3, 30, int(meta["generation"]), 0.0, 1.0)
+        status, actual = writer.native.cas_add(3, 30, int(meta["slot_tag"]), 0.0, 1.0, slot=0)
         assert status == STATUS_BLOCKED
         assert actual == 0.0
     finally:
@@ -320,7 +320,7 @@ async def test_writer_snapshot_preserves_cas_tokens(native_lib):
     try:
         writer.write_snapshot()
         meta = writer.native.load_entry(0)
-        status, actual = writer.native.cas_add(1, 10, int(meta["generation"]), 0.0, 10.0)
+        status, actual = writer.native.cas_add(1, 10, int(meta["slot_tag"]), 0.0, 10.0, slot=0)
         assert status == STATUS_OK
         assert actual == 10.0
         await im.refresh_instances(EventType.ADD, [_make_real_instance(2, 20, 0.0)])
@@ -331,6 +331,29 @@ async def test_writer_snapshot_preserves_cas_tokens(native_lib):
         second = writer.native.load_entry(1)
         assert second["instance_id"] == 2
         assert second["active_tokens"] == 0.0
+    finally:
+        writer.release()
+
+
+@pytest.mark.asyncio
+async def test_writer_generation_exhaustion_preserves_last_snapshot(native_lib):
+    """Generation exhaustion fails before publish, leaving the previous native snapshot intact."""
+    del native_lib
+    im = InstanceManager(CoordinatorConfig())
+    await im.refresh_instances(EventType.ADD, [_make_real_instance(1, 10, 0.0)])
+    name = _unique("genmax")
+    writer = WorkloadSharedMemoryOwner(im, max_entries=8, shm_name=name)
+    try:
+        writer.write_snapshot()
+        before = writer.native.load_entry(0)
+        writer._generation[(1, 10)] = (1 << 32) - 1
+
+        replacement = _make_real_instance(1, 10, 0.0)
+        replacement.get_all_endpoints(True)[0].ip = "10.0.0.99"
+        await im.refresh_instances(EventType.SET, [replacement])
+        with pytest.raises(OverflowError, match="generation exhausted"):
+            writer.write_snapshot()
+        assert writer.native.load_entry(0) == before
     finally:
         writer.release()
 
@@ -351,19 +374,19 @@ async def test_read_endpoint_workload_returns_cas_updated_tokens_and_request_cou
 
         # 模拟 Infer Worker 分配请求：cas_add 应同时 +token、+request_count、+total_requests。
         meta = writer.native.load_entry(0)
-        status, actual = writer.native.cas_add(1, 10, int(meta["generation"]), 0.0, 25.0)
+        status, actual = writer.native.cas_add(1, 10, int(meta["slot_tag"]), 0.0, 25.0, slot=0)
         assert status == STATUS_OK
         assert actual == 25.0
         assert writer.read_endpoint_workload() == {(1, 10): (25.0, 1, 1)}
 
         # 再分配一次：请求数 +1，累计 +1。
         meta = writer.native.load_entry(0)
-        status, _ = writer.native.cas_add(1, 10, int(meta["generation"]), 25.0, 5.0)
+        status, _ = writer.native.cas_add(1, 10, int(meta["slot_tag"]), 25.0, 5.0, slot=0)
         assert status == STATUS_OK
         assert writer.read_endpoint_workload() == {(1, 10): (30.0, 2, 2)}
 
         # 释放一次：token 减、在途请求数减（不下溢），累计请求数保持只增不减。
-        writer.native.cas_sub_floor0(1, 10, int(meta["generation"]), 10.0)
+        writer.native.cas_sub_floor0(1, 10, int(meta["slot_tag"]), 10.0, slot=0)
         assert writer.read_endpoint_workload() == {(1, 10): (20.0, 1, 2)}
     finally:
         writer.release()
@@ -381,7 +404,7 @@ async def test_read_endpoint_workload_total_requests_survives_snapshot_refresh(n
     try:
         writer.write_snapshot()
         meta = writer.native.load_entry(0)
-        status, _ = writer.native.cas_add(1, 10, int(meta["generation"]), 0.0, 5.0)
+        status, _ = writer.native.cas_add(1, 10, int(meta["slot_tag"]), 0.0, 5.0, slot=0)
         assert status == STATUS_OK
         assert writer.read_endpoint_workload() == {(1, 10): (5.0, 1, 1)}
 
@@ -390,3 +413,46 @@ async def test_read_endpoint_workload_total_requests_survives_snapshot_refresh(n
         assert writer.read_endpoint_workload() == {(1, 10): (5.0, 1, 1)}
     finally:
         writer.release()
+
+
+@pytest.mark.asyncio
+async def test_writer_adopting_external_native_preserves_live_slots_and_load(native_lib):
+    """Constructing an owner over an existing native handle must not reset live slots on first snapshot."""
+    del native_lib
+    config = CoordinatorConfig()
+    im = InstanceManager(config)
+    first = _make_real_instance(1, 10, 0.0)
+    second = _make_real_instance(2, 20, 0.0)
+    await im.refresh_instances(EventType.ADD, [first, second])
+    name = _unique("adopt")
+    original = WorkloadSharedMemoryOwner(im, max_entries=8, shm_name=name)
+    try:
+        original.write_snapshot()
+        # Retire slot 0 so (2, 20) lives at non-zero slot 1 with an active charge.
+        await im.refresh_instances(EventType.DEL, [first])
+        original.write_snapshot()
+        before = original.native.load_entry(1)
+        assert (before["instance_id"], before["endpoint_id"]) == (2, 20)
+        status, actual = original.native.cas_add(2, 20, int(before["slot_tag"]), 0.0, 25.0, slot=1)
+        assert status == STATUS_OK
+        assert actual == 25.0
+
+        adopted = WorkloadSharedMemoryOwner(im, max_entries=8, native=original.native)
+        adopted.write_snapshot()
+        after = original.native.load_entry(1)
+        assert (after["instance_id"], after["endpoint_id"]) == (2, 20)
+        assert after["generation"] == before["generation"]
+        assert after["slot_tag"] == before["slot_tag"]
+        assert (after["active_tokens"], after["request_count"], after["total_requests"]) == (25.0, 1, 1)
+
+        # Once adopted, a subsequent in-place SET address replacement still advances generation.
+        replacement = _make_real_instance(2, 20, 0.0)
+        replacement.get_all_endpoints(True)[0].ip = "10.0.0.99"
+        await im.refresh_instances(EventType.SET, [replacement])
+        adopted.write_snapshot()
+        replaced = original.native.load_entry(1)
+        assert replaced["generation"] == before["generation"] + 1
+        assert replaced["slot_tag"] == before["slot_tag"] + 1
+        assert (replaced["active_tokens"], replaced["request_count"], replaced["total_requests"]) == (0.0, 0, 0)
+    finally:
+        original.release()

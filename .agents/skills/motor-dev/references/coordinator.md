@@ -9,7 +9,7 @@ CoordinatorDaemon (parent process, async main loop)
 │
 ├── MgmtServer (1 process)               — Management HTTP + control plane
 │     owns: InstanceManager master (TYPE_MGMT, KV register), CircuitBreakerManager,
-│           precision tables, schema-4 WorkloadSharedMemoryOwner, ZMQ ROUTER + PUB
+│           precision tables, schema-7 WorkloadSharedMemoryOwner, ZMQ ROUTER + PUB
 │     start order: 1st | stop order: last
 │
 ├── ObsServer (1 process)                — Observability API
@@ -202,7 +202,7 @@ Alarm reporting reads the cached Controller API address and uses the caller's ma
 
 **Serialization:** `msgspec.msgpack` (not pickle) with zero-copy optimization — payloads >1024 bytes go in separate ZMQ frames to avoid msgpack decoding overhead on the receiver side.
 
-**Request types** (defined in `zmq_protocol.py: SchedulerRequestType`). Data-plane allocate/release is **not** an RPC — Workers CAS on schema-4 SHM.
+**Request types** (defined in `zmq_protocol.py: SchedulerRequestType`). Data-plane allocate/release is **not** an RPC — Workers CAS on schema-7 SHM.
 
 | Request | Direction | Purpose |
 |---------|-----------|---------|
@@ -228,49 +228,13 @@ There is no `ALLOCATE_ONLY`, `UPDATE_WORKLOAD`, or `REFRESH_INSTANCES` RPC.
 
 ### Workload Shared Memory
 
-**Purpose:** Workers need per-endpoint `active_tokens` on every scheduling decision. Allocate/release is per-slot CAS in the Rust `.so`; there is no ZMQ round-trip per request.
+**Purpose:** Infer Workers read per-endpoint workload and commit allocation/release via per-slot Rust CAS. Mgmt owns the membership transaction, publishes blocked flags and updates heartbeat. Worker attach uses Rust POSIX SHM.
 
-**Design:** Mgmt is the only membership writer (seqlock snapshot + heartbeat + `BLOCKED` flags). Infer Workers attach via Rust `shm_open` (not CPython `SharedMemory`) and CAS tokens.
+**Layout:** Schema 7 uses a 128-byte header and 64-byte aligned slots, with a fixed product capacity of 10240 slots. Creation, attach validation, and Python ctypes allocation reject zero or over-capacity values before mapping or allocating. The header contains the membership seqlock, published slot span (including holes), capacity, instance version, heartbeat, three role counters and a 128-bit mapping epoch. Each slot contains atomic identity and role/generation fields, a 128-bit ledger (valid/blocked, 30-bit slot tag, in-flight count, token load), and a second 128-bit word for the tag and cumulative allocations. See [Coordinator 调度热路径 Rust 设计文档](../../../../docs/zh/design/coordinator_scheduler_rust.md) for offsets and FFI status codes.
 
-**Layout** (`workload_shm/layout.py`, **SCHEMA_VERSION=4**):
+**Membership and scoring:** Begin and staged writes affect only process-local state. Mgmt raises the seqlock after validating the complete plan. Existing endpoints keep their physical slots and workload; replacement invalidates the old tag before publishing a new one. The writer lock protects process-local staging and cached header state. Slot and header reads and Worker CAS operate on atomics. The Worker brackets batch scoring with seqlock checks, bounds `entry_count` before ctypes allocation, and rejects a stable sample when the returned row count differs from the header count; a failed sample retries and exhaustion preserves the previous cache/meta and heartbeat decision. The native score reader also rechecks validity and tag after loading identity, so a direct read can discard a slot replaced mid-read. Same-tag workload updates leave the identity valid.
 
-``` text
-Offset  Size   Field
-0       4B     magic              = 0x574B4C44 ("WKLD")
-4       2B     schema_version     — SCHEMA_VERSION=4
-6       2B     (padding)
-8       8B     sequence           — membership seqlock only (token CAS does not bump)
-16      4B     entry_count        — number of valid entries
-20      4B     max_entries        — slot capacity (default 10240)
-24      8B     instance_version   — bumped on membership snapshot (ADD/DEL/SET)
-32      8B     heartbeat_sequence — Mgmt bumps ~1/s (AtomicU64 Relaxed)
-40      8B     prefill_sequence   — P membership change counter
-48      8B     decode_sequence    — D membership change counter
-56      8B     hybrid_sequence    — U membership change counter
-64      N×32B  entries            — per-endpoint slots (max 10240)
-```
-
-Header is 64B, each entry 32B:
-
-``` text
-0   4B  instance_id
-4   4B  endpoint_id
-8   1B  role
-9   1B  flags (bit0=BLOCKED, bit1=VALID)
-10  2B  generation (ABA on slot reuse)
-12  4B  request_count (in-flight; Worker CAS inc on allocate, dec on release)
-16  8B  active_tokens (f64 bits as AtomicU64; 8-aligned for aarch64)
-24  8B  total_requests (cumulative allocations, AtomicU64, never decremented; source of stat="total_cnt")
-```
-
-`active_tokens` is at **offset 16**, not 12: a 24B stride from a 64B header would leave offset 12 only 4-byte aligned, which faults an 8-byte atomic on aarch64. Scoring must atomic-load tokens every pass (seqlock no longer covers token updates). Foreign schema versions are hard-rejected (see below).
-**SCHEMA_VERSION=5** widened the entry 24B→32B to add `total_requests` (the first 24 bytes are byte-compatible with schema 4). The Rust `attach` and the Python reader hard-reject foreign schema versions, and Python refuses `.so` ABI < 3 (`mindie_wl_load_entry` gained the `total_requests` out-param) — **Mgmt and all Infer Workers must run the same build**; mixed old/new processes over one segment would corrupt the wider stride. `total_requests` follows the same snapshot rules as `request_count`/tokens: same-slot live pairs keep it, moved pairs copy it, a removed-then-re-added pair restarts at 0.
-
-**SHM name:** `mindie_workload_<mgmt_pid>` — includes PID for uniqueness and orphan detection. Created via Rust `create_v4`. `shm_open(O_CREAT|O_EXCL)` failure unlinks and retries **only on `EEXIST`** (orphan); other errno values return SYSCALL without touching a live segment.
-
-**Membership snapshot:** Mgmt keeps **stable slots** for available `(iid, eid)` pairs (new pairs take the lowest free slot; removed pairs become INVALID holes). A paused instance is removed from this scheduling ledger, preserving the existing PAUSE semantics. `write_entry_v4` never `store`s caller tokens over a live pair: same slot leaves Worker CAS bits in place; a moved pair atomic-loads the old slot. `_generation` is not pruned when a pair leaves (ABA). `_add_instances` resets `endpoint.workload` to empty, so a new pair's IM seed is 0; non-zero tokens come only from Worker `cas_add`.
-
-**Recovery:** Workers detect stale SHM (heartbeat >5s old) → trigger full `GET_AVAILABLE_INSTANCES` refresh. Attach failure is loud (`NativeWorkloadShmUnavailable`); there is no Python writer fallback. Native **ABI_VERSION=3** (`mindie_wl_abi_version`; Python `MIN_ABI_VERSION=3` refuses older `.so`). Scoring refresh uses one FFI `load_entries` (atomic-load flags/tokens in Rust); `cas_add` / `cas_sub_floor0` take a slot hint from that snapshot (`SLOT_HINT_NONE` scans; a stale hint is `SLOT_INVALID`, no rescan). Both reject non-finite or negative `delta` with `BAD_ARG`. `update_workload` is release-only (`RELEASE_TOKENS`).
+**Allocation and recovery:** Commit and release use the original epoch, slot and tag. Release never re-locates the current endpoint when a ticket has gone stale. Workers trigger a full `GET_AVAILABLE_INSTANCES` refresh when heartbeat is stale for 5 seconds. Creation and attach require lock-free 128-bit atomics. The Python loader checks ABI 6 and schema 7 exactly. Rebuild the native library and run Mgmt and Workers from the same build.
 
 ### Role Shared Memory (HA)
 
@@ -559,7 +523,7 @@ This guard does not apply to TRIGGER, which dispatches Decode before Prefill.
 
 **Request lifecycle:**
 
-1. `prepare_resource(plan)` — scheduling policy scores locally → Worker `cas_add` on schema-4 SHM (stale expected → reload + same Python scorer, not blind retry)
+1. `prepare_resource(plan)` — scheduling policy scores locally → Worker `cas_add` on schema-7 SHM (stale expected → reload + same Python scorer, not blind retry)
 2. `forward_request(plan)` — HTTP POST to engine's infer endpoint (streaming or non-streaming)
 3. `release_all(plan)` — Worker `cas_sub_floor0` on the same SHM slot (no UPDATE ZMQ)
 4. Teardown — drain pending releases, reclaim residual SHM tokens, then `del_req_info`
@@ -631,7 +595,7 @@ Hot-reload is driven by a process-local `ConfigWatcher` in the **Inference Worke
 | `motor/coordinator/scheduler/runtime/dp_stats.py` | | Per-worker timer: per-DP request counts + shared SHM `active_tokens`; preserve nonzero windows, skip unchanged idle snapshots, flush on disconnect |
 | `motor/coordinator/scheduler/runtime/zmq_protocol.py` | | Request/response types, msgpack framing, topic constants |
 | `motor/coordinator/scheduler/allocate_arbitration.py` | | Shared LB/KVA/RR reselect (R4; no ZMQ) |
-| `motor/coordinator/scheduler/runtime/workload_shm/` | | schema-4 layout + Reader/Owner + `native.py` ctypes |
+| `motor/coordinator/scheduler/runtime/workload_shm/` | | schema-7 layout + Reader/Owner + `native.py` ctypes |
 | `motor/coordinator/workload_shm_rs/` | | Rust cdylib: POSIX SHM create/attach, seqlock snapshot, per-slot CAS |
 | `motor/coordinator/domain/instance_manager.py` | | Central instance pool (available/unavailable/paused); `snapshot_instances()` for mgmt list |
 | `motor/coordinator/domain/request_manager.py` | | Request ID generation, per-request workload records + residual reclaim owners |
@@ -663,7 +627,7 @@ Controller detects instance change
   → POST /instances/refresh (InsEventMsg: ADD/DEL/SET + instance list)
     → Mgmt refresh lock: duplicate IDs / role mapping / identity conflicts
       fail closed (400 / 409) before any pool mutation
-      → apply_refresh: InstanceManager + schema-4 SHM membership snapshot
+      → apply_refresh: InstanceManager + schema-7 SHM membership snapshot
         (stable slots; do not store over in-flight tokens)
       → PUB socket: INSTANCE_CHANGE_TOPIC (+ delta frame for ADD/DEL)
         → Workers: patch/invalidate caches; CAS uses the new generation/slots

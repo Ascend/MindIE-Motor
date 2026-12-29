@@ -69,6 +69,7 @@ class _DummyWorkloadWriter:
         self.snapshots: int = 0
         self.heartbeats: int = 0
         self.shm_name = "test_shm"
+        self.epoch = 987
         self.blocked: list[tuple[int, bool]] = []
 
     def role_sequence(self, role: PDRole) -> int | None:
@@ -224,6 +225,7 @@ class TestHandleGetAvailableInstances:
         response = await dispatcher.dispatch(request)
         assert response.response_type == SchedulerResponseType.SUCCESS
         assert response.data["workload_shm_name"] == writer.shm_name
+        assert response.data["workload_shm_epoch"] == writer.epoch
 
 
 class TestHandleInstanceQueries:

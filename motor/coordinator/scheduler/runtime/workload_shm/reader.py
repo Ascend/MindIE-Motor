@@ -9,7 +9,7 @@
 # See the Mulan PSL v2 for more details.
 
 """
-WorkloadSharedMemoryReader: Worker-side reader for schema-4 workload shared memory.
+WorkloadSharedMemoryReader: Worker-side reader for schema-7 workload shared memory.
 
 Attaches via the Rust .so (not CPython SharedMemory) so resource_tracker cannot unlink
 a live segment. Token values are atomic-loaded every scoring pass; membership seqlock
@@ -22,6 +22,7 @@ from typing import Any
 from motor.common.resources.instance import PDRole
 from motor.common.logger import get_logger
 from motor.coordinator.scheduler.runtime.workload_shm.layout import (
+    DEFAULT_WORKLOAD_SHM_MAX_ENTRIES,
     HEARTBEAT_STALE_SEC,
     SCHEMA_VERSION,
     FLAG_VALID,
@@ -51,7 +52,7 @@ def _shm_role_to_pdrole(role: int) -> PDRole:
 
 
 class WorkloadSharedMemoryReader:
-    """Reads schema-4 workload data from shared memory. Used by Worker process."""
+    """Reads schema-7 workload data from shared memory. Used by Worker process."""
 
     def __init__(self, shm_name: str):
         self._shm_name = shm_name
@@ -71,12 +72,13 @@ class WorkloadSharedMemoryReader:
         return self._shm_name
 
     def entry_meta(self, instance_id: int, endpoint_id: int) -> dict[str, Any] | None:
-        """Last loaded schema-4 slot for (instance_id, endpoint_id), or None."""
+        """Last loaded schema-7 slot for (instance_id, endpoint_id), or None."""
         return self._meta.get((instance_id, endpoint_id))
 
     def attach(self) -> None:
         """Attach to existing shared memory via the Rust .so (no CPython resource_tracker)."""
         self._native = WorkloadShm.attach(self._shm_name)
+        self._meta = {}
 
     def detach(self) -> None:
         """Detach from shared memory without unlinking (Mgmt owns unlink)."""
@@ -92,7 +94,7 @@ class WorkloadSharedMemoryReader:
         """
         Atomic-load tokens and patch cache workload.
 
-        Returns (instance_version, heartbeat_stale). Always loads tokens (schema 4 multi-writer);
+        Returns (instance_version, heartbeat_stale). Always loads tokens (schema 7 multi-writer);
         membership seqlock retries reject a torn snapshot.
 
         Heartbeat is checked before the stable-snapshot loop: it is bumped by its own atomic store
@@ -100,26 +102,33 @@ class WorkloadSharedMemoryReader:
         """
         if self._native is None:
             return (None, False)
+        heartbeat_stale = False
         try:
             header = self._native.read_header()
             if not self._is_valid_header(header):
                 return (None, False)
             heartbeat_stale = self._update_heartbeat_and_check_stale(int(header["heartbeat"]))
             snapshot = None
-            for _ in range(STABLE_SNAPSHOT_READ_ATTEMPTS):
-                header = self._native.read_header()
-                if not self._is_valid_header(header):
-                    return (None, heartbeat_stale)
+            for attempt in range(STABLE_SNAPSHOT_READ_ATTEMPTS):
+                # Reuse the header that supplied the heartbeat on the first pass. Every retry
+                # must obtain a fresh header so a transient load failure cannot publish a stale
+                # row count or membership version.
+                if attempt:
+                    header = self._native.read_header()
+                    if not self._is_valid_header(header):
+                        return (None, heartbeat_stale)
                 sequence = int(header["sequence"])
                 if sequence % 2 == 1:
                     continue
-                entries = self._load_entries(int(header["entry_count"]))
+                entry_count = int(header["entry_count"])
+                entries = self._load_entries(entry_count)
+                if entries is None or len(entries) != entry_count:
+                    continue
                 header_after = self._native.read_header()
                 if (
                     int(header_after.get("schema_version", -1)) == SCHEMA_VERSION
                     and int(header_after["sequence"]) == sequence
-                    and int(header_after["sequence"]) % 2 == 0
-                    and int(header_after["entry_count"]) == int(header["entry_count"])
+                    and int(header_after["entry_count"]) == entry_count
                     and int(header_after["instance_version"]) == int(header["instance_version"])
                 ):
                     snapshot = (header_after, entries)
@@ -131,7 +140,7 @@ class WorkloadSharedMemoryReader:
             return (int(header["instance_version"]), heartbeat_stale)
         except Exception as e:
             logger.debug("WorkloadSharedMemoryReader read error: %s", e)
-            return (None, False)
+            return (None, heartbeat_stale)
 
     def _is_valid_header(self, header: dict[str, int]) -> bool:
         """Validate shm header before reading entries."""
@@ -144,17 +153,17 @@ class WorkloadSharedMemoryReader:
             )
             return False
         entry_count = int(header.get("entry_count", -1))
-        if entry_count < 0:
+        if entry_count < 0 or entry_count > DEFAULT_WORKLOAD_SHM_MAX_ENTRIES:
             return False
         return True
 
-    def _load_entries(self, entry_count: int) -> list[dict[str, Any]]:
+    def _load_entries(self, entry_count: int) -> list[dict[str, Any]] | None:
         if self._native is None:
-            return []
+            return None
         try:
-            return self._native.load_entries(entry_count)
+            return self._native.load_entries(entry_count, metrics=False)
         except NativeWorkloadShmError:
-            return []
+            return None
 
     def _update_heartbeat_and_check_stale(self, heartbeat_sequence: int) -> bool:
         """Track heartbeat changes and return whether the writer appears stale."""

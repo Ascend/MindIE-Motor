@@ -9,11 +9,10 @@
 # See the Mulan PSL v2 for more details.
 
 """
-ctypes binding for the Rust ``libmindie_workload_shm`` shared-memory ledger (schema 4).
+ctypes binding for the Rust ``libmindie_workload_shm`` shared-memory ledger (schema 7).
 
 Mgmt owns the segment (create_v4 / membership snapshot / heartbeat / set_blocked). Infer Workers
-attach and CAS tokens (cas_add / cas_sub_floor0) against per-slot AtomicU64 plus generation and
-flags. If the ``.so`` is missing the loader raises ``NativeWorkloadShmUnavailable`` with a clear
+attach and compare the original physical slot tag, counters and flags. If the ``.so`` is missing the loader raises ``NativeWorkloadShmUnavailable`` with a clear
 message -- callers must fail loudly rather than silently fall back to a wrong ledger.
 """
 
@@ -29,6 +28,7 @@ from motor.coordinator.scheduler.runtime.workload_shm.layout import (
     ROLE_ENCODE,
     ROLE_HYBRID,
     ROLE_PREFILL,
+    SCHEMA_VERSION,
 )
 
 logger = get_logger(__name__)
@@ -47,41 +47,45 @@ _STATUS = {
     6: "NoSpace",
     7: "Syscall",
     8: "BadArg",
+    9: "Overflow",
+    10: "UnsupportedAtomics",
 }
 _STATUS_OK = 0
 
-# Named status codes for CAS control flow (callers branch on these; they are not errors).
+# Named status codes for commit control flow (callers branch on these; they are not errors).
 STATUS_OK = 0
 STATUS_CHANGED = 1
 STATUS_BLOCKED = 2
 STATUS_SLOT_INVALID = 3
+STATUS_NOT_ATTACHED = 5
 STATUS_BAD_ARG = 8
-
-# Must match Rust SLOT_HINT_NONE: cas_add/cas_sub_floor0 linear-scan when the caller has no slot.
-SLOT_HINT_NONE = 0xFFFFFFFF
-# ctypes arg layout for cas_add/cas_sub/load_entries; older .so must not be bound.
-# ABI 3: mindie_wl_load_entry gained the out_total_requests out-param (one more argument);
-# binding an older .so would pass 9 arguments to a 10-argument symbol (UB), so refuse it.
-MIN_ABI_VERSION = 3
+STATUS_OVERFLOW = 9
+MIN_ABI_VERSION = 6
 
 
-class _LoadedEntry(ctypes.Structure):
-    """32-byte schema-5 entry view returned by mindie_wl_load_entries."""
+class _ScoreEntry(ctypes.Structure):
+    """32-byte scoring row, independent of the on-wire slot stride."""
 
-    _pack_ = 1
     _fields_ = [
         ("instance_id", ctypes.c_int32),
         ("endpoint_id", ctypes.c_int32),
         ("role", ctypes.c_uint8),
         ("flags", ctypes.c_uint8),
-        ("generation", ctypes.c_uint16),
+        ("_padding", ctypes.c_uint16),
+        ("generation", ctypes.c_uint32),
+        ("slot_tag", ctypes.c_uint32),
         ("request_count", ctypes.c_uint32),
         ("active_tokens", ctypes.c_double),
-        ("total_requests", ctypes.c_uint64),
     ]
 
 
-# Entry flag bits (must match layout.rs / schema 4).
+class _LoadedEntry(_ScoreEntry):
+    """Metrics append the cumulative counter to the scoring row."""
+
+    _fields_ = [("total_requests", ctypes.c_uint64)]
+
+
+# Entry flag bits (must match layout.rs / schema 7).
 FLAG_BLOCKED = 0b0000_0001
 FLAG_VALID = 0b0000_0010
 
@@ -124,6 +128,8 @@ def _bind(lib: ctypes.CDLL) -> ctypes.CDLL:
     lib.mindie_wl_abi_version.argtypes = []
     lib.mindie_wl_schema_version.restype = ctypes.c_uint32
     lib.mindie_wl_schema_version.argtypes = []
+    lib.mindie_wl_epoch.restype = ctypes.c_uint64
+    lib.mindie_wl_epoch.argtypes = [ctypes.c_uint64, ctypes.c_int]
     lib.mindie_wl_attach.restype = ctypes.c_int32
     lib.mindie_wl_attach.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint64)]
     lib.mindie_wl_close.restype = ctypes.c_int32
@@ -143,9 +149,9 @@ def _bind(lib: ctypes.CDLL) -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_uint64),
         ctypes.POINTER(ctypes.c_uint64),
     ]
-    # Schema 4 (per-slot CAS) surface.
-    lib.mindie_wl_create_v4.restype = ctypes.c_int32
-    lib.mindie_wl_create_v4.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint64)]
+    # Schema 7 (F128) surface.
+    lib.mindie_wl_create_v7.restype = ctypes.c_int32
+    lib.mindie_wl_create_v7.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint64)]
     lib.mindie_wl_snapshot_write_entry_v4.restype = ctypes.c_int32
     lib.mindie_wl_snapshot_write_entry_v4.argtypes = [
         ctypes.c_uint64,
@@ -153,31 +159,21 @@ def _bind(lib: ctypes.CDLL) -> ctypes.CDLL:
         ctypes.c_int32,
         ctypes.c_int32,
         ctypes.c_uint8,
-        ctypes.c_uint16,
+        ctypes.c_uint32,
         ctypes.c_uint8,
         ctypes.c_double,
     ]
-    lib.mindie_wl_cas_add.restype = ctypes.c_int32
-    lib.mindie_wl_cas_add.argtypes = [
-        ctypes.c_uint64,
-        ctypes.c_uint32,
-        ctypes.c_int32,
-        ctypes.c_int32,
-        ctypes.c_uint16,
+    key = [ctypes.c_uint64, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32]
+    lib.mindie_wl_cas_add_v7.restype = ctypes.c_int32
+    lib.mindie_wl_cas_add_v7.argtypes = [
+        *key,
         ctypes.c_double,
         ctypes.c_double,
+        ctypes.c_int64,
         ctypes.POINTER(ctypes.c_double),
     ]
     lib.mindie_wl_cas_sub_floor0.restype = ctypes.c_int32
-    lib.mindie_wl_cas_sub_floor0.argtypes = [
-        ctypes.c_uint64,
-        ctypes.c_uint32,
-        ctypes.c_int32,
-        ctypes.c_int32,
-        ctypes.c_uint16,
-        ctypes.c_double,
-        ctypes.POINTER(ctypes.c_double),
-    ]
+    lib.mindie_wl_cas_sub_floor0.argtypes = [*key, ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
     lib.mindie_wl_set_blocked.restype = ctypes.c_int32
     lib.mindie_wl_set_blocked.argtypes = [
         ctypes.c_uint64,
@@ -185,26 +181,11 @@ def _bind(lib: ctypes.CDLL) -> ctypes.CDLL:
         ctypes.c_int32,
         ctypes.POINTER(ctypes.c_uint32),
     ]
-    lib.mindie_wl_load_entry.restype = ctypes.c_int32
-    lib.mindie_wl_load_entry.argtypes = [
-        ctypes.c_uint64,
-        ctypes.c_uint32,
-        ctypes.POINTER(ctypes.c_int32),
-        ctypes.POINTER(ctypes.c_int32),
-        ctypes.POINTER(ctypes.c_uint8),
-        ctypes.POINTER(ctypes.c_uint8),
-        ctypes.POINTER(ctypes.c_uint16),
-        ctypes.POINTER(ctypes.c_uint32),
-        ctypes.POINTER(ctypes.c_double),
-        ctypes.POINTER(ctypes.c_uint64),
-    ]
-    lib.mindie_wl_load_entries.restype = ctypes.c_int32
-    lib.mindie_wl_load_entries.argtypes = [
-        ctypes.c_uint64,
-        ctypes.POINTER(_LoadedEntry),
-        ctypes.c_uint32,
-        ctypes.POINTER(ctypes.c_uint32),
-    ]
+    lib.mindie_wl_load_entry_v7.restype = ctypes.c_int32
+    lib.mindie_wl_load_entry_v7.argtypes = [ctypes.c_uint64, ctypes.c_uint32, ctypes.POINTER(_LoadedEntry)]
+    for read, row in ((lib.mindie_wl_load_scores_v7, _ScoreEntry), (lib.mindie_wl_load_metrics_v7, _LoadedEntry)):
+        read.restype = ctypes.c_int32
+        read.argtypes = [ctypes.c_uint64, ctypes.POINTER(row), ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
     return lib
 
 
@@ -233,8 +214,9 @@ def load_native_library(path: str | None = None) -> ctypes.CDLL:
             errors.append(f"{candidate}: {e}")
             continue
         abi = int(lib.mindie_wl_abi_version())
-        if abi < MIN_ABI_VERSION:
-            errors.append(f"{candidate}: ABI {abi} < {MIN_ABI_VERSION}")
+        schema = int(lib.mindie_wl_schema_version())
+        if abi != MIN_ABI_VERSION or schema != SCHEMA_VERSION:
+            errors.append(f"{candidate}: incompatible ABI {abi}, schema {schema}")
             continue
         if path is None:
             _lib_cache = lib
@@ -250,12 +232,49 @@ def load_native_library(path: str | None = None) -> ctypes.CDLL:
     )
 
 
+def _decode(row: _ScoreEntry, *, slot: int | None = None) -> dict[str, Any]:
+    result = {
+        "instance_id": row.instance_id,
+        "endpoint_id": row.endpoint_id,
+        "role": row.role,
+        "flags": row.flags,
+        "generation": row.generation,
+        "slot_tag": row.slot_tag,
+        "request_count": row.request_count,
+        "active_tokens": row.active_tokens,
+    }
+    if isinstance(row, _LoadedEntry):
+        result["total_requests"] = row.total_requests
+    if slot is not None:
+        result["slot"] = slot
+    return result
+
+
+def _unsigned(value: int, bits: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 1 << bits
+
+
+def _valid_slot(slot: int, tag: int) -> bool:
+    return _unsigned(slot, 32) and _unsigned(tag, 30) and tag != 0
+
+
+def _validate_max_entries(max_entries: int) -> int:
+    """Validate the fixed product capacity before crossing the uint32 C ABI."""
+    if isinstance(max_entries, bool) or not isinstance(max_entries, int):
+        raise ValueError("max_entries must be an integer")
+    if not 0 < max_entries <= DEFAULT_WORKLOAD_SHM_MAX_ENTRIES:
+        raise ValueError("max_entries must be between 1 and %d" % DEFAULT_WORKLOAD_SHM_MAX_ENTRIES)
+    return max_entries
+
+
 class WorkloadShm:
     """Thin OO wrapper over the C ABI. One instance owns one handle."""
 
     def __init__(self, lib: ctypes.CDLL, handle: int, *, created: bool, name: str = ""):
         self._lib = lib
         self._handle = handle
+        # Hex keeps the full mapping identity across msgpack's 64-bit integer limit.
+        self.epoch = f"{lib.mindie_wl_epoch(handle, 1):016x}{lib.mindie_wl_epoch(handle, 0):016x}"
         self._created = created
         self._name = name
 
@@ -277,11 +296,12 @@ class WorkloadShm:
         *,
         lib: ctypes.CDLL | None = None,
     ) -> "WorkloadShm":
-        """Create and own a new schema-4 (per-slot CAS) segment."""
+        """Create and own a new schema-7 (F128) segment."""
+        max_entries = _validate_max_entries(max_entries)
         lib = lib or load_native_library()
         handle = ctypes.c_uint64(0)
         _check(
-            lib.mindie_wl_create_v4(name.encode("utf-8"), int(max_entries), ctypes.byref(handle)),
+            lib.mindie_wl_create_v7(name.encode("utf-8"), int(max_entries), ctypes.byref(handle)),
             "create_v4",
         )
         return cls(lib, handle.value, created=True, name=name)
@@ -295,11 +315,11 @@ class WorkloadShm:
         return cls(lib, handle.value, created=False, name=name)
 
     def snapshot_begin(self) -> None:
-        """Mark the segment writer-in-progress (odd seqlock)."""
+        """Start staging a membership snapshot in the writer-private buffer."""
         _check(self._lib.mindie_wl_snapshot_begin(self._handle), "snapshot_begin")
 
     def snapshot_commit(self, entry_count: int, bump_instance_version: bool = True) -> None:
-        """Publish the snapshot (even seqlock) with ``entry_count`` valid slots."""
+        """Validate, raise the seqlock, publish ``entry_count`` slots, and release the seqlock."""
         _check(
             self._lib.mindie_wl_snapshot_commit(self._handle, int(entry_count), 1 if bump_instance_version else 0),
             "snapshot_commit",
@@ -310,7 +330,7 @@ class WorkloadShm:
         _check(self._lib.mindie_wl_heartbeat(self._handle), "heartbeat")
 
     # ------------------------------------------------------------------
-    # Schema 4: per-slot CAS data plane
+    # Schema 7: F128 data plane
     # ------------------------------------------------------------------
 
     def write_snapshot_v4(
@@ -319,11 +339,13 @@ class WorkloadShm:
         *,
         bump_instance_version: bool = True,
     ) -> None:
-        """Write a schema-4 snapshot: (instance_id, endpoint_id, role, generation, flags, tokens)/slot.
+        """Write a schema-7 snapshot: (instance_id, endpoint_id, role, generation, flags, tokens)/slot.
 
-        ``tokens`` seeds a new pair only. A live pair's in-flight CAS value is preserved by the
+        ``tokens`` seeds a new pair only. A live pair's in-flight value is preserved by the
         native writer (stale caller tokens are ignored). ``(0, 0, *, *, 0, *)`` punches a hole.
         """
+        if any(not 0 <= entry[3] < 1 << 32 for entry in entries):
+            raise ValueError("generation outside uint32 range")
         self.snapshot_begin()
         for slot, (iid, eid, role, gen, flags, tokens) in enumerate(entries):
             _check(
@@ -338,24 +360,28 @@ class WorkloadShm:
         self,
         instance_id: int,
         endpoint_id: int,
-        generation: int,
+        slot_tag: int,
         expected: float,
         delta: float,
-        slot: int | None = None,
+        *,
+        slot: int,
+        expected_request_count: int | None = None,
     ) -> tuple[int, float]:
-        """Atomic CAS-add. Returns (status, actual): OK (added), CHANGED/BLOCKED/SLOT_INVALID/BAD_ARG (not).
-
-        ``slot`` is the known SHM index from the last batch load; omit to linear-scan.
-        """
+        """Commit the original physical slot and optional count used by the scorer."""
+        if not _valid_slot(slot, slot_tag):
+            return STATUS_SLOT_INVALID, 0.0
+        if expected_request_count is not None and (not _unsigned(expected_request_count, 32)):
+            return STATUS_BAD_ARG, 0.0
         actual = ctypes.c_double(0.0)
-        status = self._lib.mindie_wl_cas_add(
+        status = self._lib.mindie_wl_cas_add_v7(
             self._handle,
-            SLOT_HINT_NONE if slot is None else int(slot),
-            int(instance_id),
-            int(endpoint_id),
-            int(generation),
-            float(expected),
-            float(delta),
+            slot,
+            instance_id,
+            endpoint_id,
+            slot_tag,
+            expected,
+            delta,
+            -1 if expected_request_count is None else expected_request_count,
             ctypes.byref(actual),
         )
         return status, actual.value
@@ -364,19 +390,22 @@ class WorkloadShm:
         self,
         instance_id: int,
         endpoint_id: int,
-        generation: int,
+        slot_tag: int,
         delta: float,
-        slot: int | None = None,
+        *,
+        slot: int,
     ) -> tuple[int, float]:
-        """Atomic CAS-subtract flooring at 0 (release path). Returns (status, actual); BAD_ARG on invalid delta."""
+        """Release from the original allocation only, never search by endpoint ID."""
+        if not _valid_slot(slot, slot_tag):
+            return STATUS_SLOT_INVALID, 0.0
         actual = ctypes.c_double(0.0)
         status = self._lib.mindie_wl_cas_sub_floor0(
             self._handle,
-            SLOT_HINT_NONE if slot is None else int(slot),
-            int(instance_id),
-            int(endpoint_id),
-            int(generation),
-            float(delta),
+            slot,
+            instance_id,
+            endpoint_id,
+            slot_tag,
+            delta,
             ctypes.byref(actual),
         )
         return status, actual.value
@@ -391,75 +420,30 @@ class WorkloadShm:
         return touched.value
 
     def load_entry(self, slot: int) -> dict:
-        """Read one schema-5 entry.
+        """Decode one slot, including cumulative metrics, into private memory."""
+        row = _LoadedEntry()
+        _check(self._lib.mindie_wl_load_entry_v7(self._handle, slot, ctypes.byref(row)), "load_entry")
+        return _decode(row)
 
-        Fields: instance_id, endpoint_id, role, flags, generation, request_count, active_tokens,
-        total_requests. ``request_count`` is the per-slot in-flight request tally (workers inc
-        on allocate, dec on release). ``total_requests`` is the cumulative allocation counter
-        (workers inc on allocate, never decremented) — the ``stat="total_cnt"`` metric source.
-        """
-        iid = ctypes.c_int32(0)
-        eid = ctypes.c_int32(0)
-        role = ctypes.c_uint8(0)
-        flags = ctypes.c_uint8(0)
-        generation = ctypes.c_uint16(0)
-        request_count = ctypes.c_uint32(0)
-        tokens = ctypes.c_double(0.0)
-        total_requests = ctypes.c_uint64(0)
-        _check(
-            self._lib.mindie_wl_load_entry(
-                self._handle,
-                int(slot),
-                ctypes.byref(iid),
-                ctypes.byref(eid),
-                ctypes.byref(role),
-                ctypes.byref(flags),
-                ctypes.byref(generation),
-                ctypes.byref(request_count),
-                ctypes.byref(tokens),
-                ctypes.byref(total_requests),
-            ),
-            "load_entry",
-        )
-        return {
-            "instance_id": iid.value,
-            "endpoint_id": eid.value,
-            "role": role.value,
-            "flags": flags.value,
-            "generation": generation.value,
-            "request_count": request_count.value,
-            "active_tokens": tokens.value,
-            "total_requests": total_requests.value,
-        }
-
-    def load_entries(self, entry_count: int) -> list[dict[str, Any]]:
-        """Read ``entry_count`` schema-4 slots in one FFI call. Each dict includes ``slot``."""
-        cap = max(int(entry_count), 0)
-        if cap == 0:
+    def load_entries(self, entry_count: int, *, metrics: bool = True) -> list[dict[str, Any]]:
+        """Preserve physical indices across holes. Scoring never loads the stats word."""
+        try:
+            cap = int(entry_count)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise NativeWorkloadShmError("load_entries received a non-integer entry count") from exc
+        if cap < 0 or cap > DEFAULT_WORKLOAD_SHM_MAX_ENTRIES:
+            raise NativeWorkloadShmError("load_entries entry count outside product capacity: %s" % entry_count)
+        if not cap:
             return []
-        buf = (_LoadedEntry * cap)()
+        row = _LoadedEntry if metrics else _ScoreEntry
+        read = self._lib.mindie_wl_load_metrics_v7 if metrics else self._lib.mindie_wl_load_scores_v7
+        buf = (row * cap)()
         out_n = ctypes.c_uint32(0)
         _check(
-            self._lib.mindie_wl_load_entries(self._handle, buf, cap, ctypes.byref(out_n)),
+            read(self._handle, buf, cap, ctypes.byref(out_n)),
             "load_entries",
         )
-        entries: list[dict[str, Any]] = []
-        for slot in range(int(out_n.value)):
-            row = buf[slot]
-            entries.append(
-                {
-                    "slot": slot,
-                    "instance_id": row.instance_id,
-                    "endpoint_id": row.endpoint_id,
-                    "role": row.role,
-                    "flags": row.flags,
-                    "generation": row.generation,
-                    "request_count": row.request_count,
-                    "active_tokens": row.active_tokens,
-                    "total_requests": row.total_requests,
-                }
-            )
-        return entries
+        return [_decode(buf[i], slot=i) for i in range(out_n.value)]
 
     def read_header(self) -> dict[str, int]:
         """Read header scalars: schema_version, sequence, entry_count, instance_version, heartbeat."""
@@ -480,6 +464,7 @@ class WorkloadShm:
             "read_header",
         )
         return {
+            "epoch": self.epoch,
             "schema_version": schema.value,
             "sequence": sequence.value,
             "entry_count": entry_count.value,

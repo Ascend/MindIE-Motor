@@ -269,7 +269,7 @@ def select_global_load_balance_candidate(
     if not candidates:
         return None
     candidate = candidates[0]
-    logger.info(
+    logger.debug(
         "load_balance global selected req_id=%s role=%s point=%s-%s score=%.2f",
         req_id,
         role.value if hasattr(role, "value") else role,

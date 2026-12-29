@@ -10,17 +10,24 @@
 
 //! In-process POSIX shared-memory workload ledger for the MindIE-PyMotor coordinator.
 //!
-//! Schema 4: Mgmt is the sole membership writer (seqlock snapshot + heartbeat + BLOCKED flags).
-//! Infer Workers attach and CAS `active_tokens` on per-slot AtomicU64 (generation + flags).
+//! Schema 7: Mgmt is the sole membership writer (seqlock snapshot + heartbeat + BLOCKED flags).
+//! Worker updates commit load, in-flight count and physical slot identity with one CAS.
 //! The C ABI is loaded from Python via ctypes (`native.py`).
 
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
-use std::sync::atomic::{fence, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{fence, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
 
 pub mod error;
 pub mod layout;
+mod ledger;
+use ledger::{Member, Slot};
+use portable_atomic::AtomicU128;
+
+#[cfg(not(all(target_pointer_width = "64", target_endian = "little")))]
+compile_error!("F128 requires a little-endian 64-bit target");
 
 use error::ShmStatus;
 use layout::{MAGIC, SCHEMA_VERSION};
@@ -30,40 +37,61 @@ use layout::{MAGIC, SCHEMA_VERSION};
 /// v3: `load_entry` gains a `total_requests` out-param; Python `MIN_ABI_VERSION=3` refuses
 /// older `.so` builds (their `load_entry` signature has one fewer argument — mixing old and
 /// new would be UB via ctypes, so the mismatch must fail loudly).
-pub const ABI_VERSION: u32 = 3;
+/// v5 requires the original physical slot and tag on every write. Old loaders
+/// cannot bind the new create symbol. No u128 values cross the C ABI.
+/// v6 takes a C int as the epoch half selector.
+pub const ABI_VERSION: u32 = 6;
 
-/// `slot_hint` sent by callers that do not yet know the slot (linear `find_slot` fallback).
-pub const SLOT_HINT_NONE: u32 = u32::MAX;
-
-/// Packed view copied out of SHM by `mindie_wl_load_entries` (32B, matches schema-5 entry).
+/// Decoded snapshot, never an overlay on shared memory.
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub struct LoadedEntry {
+#[derive(Clone, Copy, Default)]
+pub struct ScoreEntry {
     pub instance_id: i32,
     pub endpoint_id: i32,
     pub role: u8,
     pub flags: u8,
-    pub generation: u16,
+    pub generation: u32,
+    pub slot_tag: u32,
     pub request_count: u32,
     pub active_tokens: f64,
+}
+const _: () = assert!(std::mem::size_of::<ScoreEntry>() == 32);
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct LoadedEntry {
+    pub score: ScoreEntry,
     pub total_requests: u64,
 }
+const _: () = assert!(std::mem::size_of::<LoadedEntry>() == 40);
 
-const _: () = assert!(std::mem::size_of::<LoadedEntry>() == layout::ENTRY_SIZE);
+#[cfg(test)]
+struct TestCommitSync {
+    reached: std::sync::mpsc::Sender<()>,
+    resume: std::sync::mpsc::Receiver<()>,
+}
 
-/// A mapped workload segment. Membership snapshot is single-writer (Mgmt); token CAS is multi-writer.
 pub struct Segment {
     base: *mut u8,
     size: usize,
     max_entries: u32,
+    schema: u16,   // on-wire schema_version this segment carries
+    name: Vec<u8>, // NUL-terminated POSIX name, for shm_unlink on close
+    created: bool,
+    writer: Mutex<WriterState>,
+    #[cfg(test)]
+    test_commit_sync: Mutex<Option<TestCommitSync>>,
+}
+
+#[derive(Default)]
+struct WriterState {
     entry_count: u32,
     instance_version: u64,
     heartbeat: u64,
     role_seq: [u64; 3], // prefill, decode, hybrid
     sequence: i64,
-    schema: u16,   // on-wire schema_version this segment carries
-    name: Vec<u8>, // NUL-terminated POSIX name, for shm_unlink on close
-    created: bool,
+    staging: bool,
+    pending: Vec<Member>,
 }
 
 impl Segment {
@@ -82,9 +110,8 @@ impl Segment {
     }
 
     fn write_static_header(&self) {
+        let writer = self.writer.lock().unwrap();
         unsafe {
-            self.atomic_u32(layout::OFF_MAGIC)
-                .store(MAGIC, Ordering::Relaxed);
             // schema (u16) + padding (u16) share one aligned u32 slot at offset 4.
             let schema_word = self.schema as u32; // padding = 0 in the high half
             self.atomic_u32(layout::OFF_SCHEMA)
@@ -92,18 +119,20 @@ impl Segment {
             self.atomic_u32(layout::OFF_MAX_ENTRIES)
                 .store(self.max_entries, Ordering::Relaxed);
             self.atomic_u32(layout::OFF_ENTRY_COUNT)
-                .store(self.entry_count, Ordering::Relaxed);
+                .store(writer.entry_count, Ordering::Relaxed);
             self.atomic_u64(layout::OFF_INSTANCE_VERSION)
-                .store(self.instance_version, Ordering::Relaxed);
+                .store(writer.instance_version, Ordering::Relaxed);
             self.atomic_u64(layout::OFF_HEARTBEAT)
-                .store(self.heartbeat, Ordering::Relaxed);
+                .store(writer.heartbeat, Ordering::Relaxed);
             self.atomic_u64(layout::OFF_PREFILL_SEQ)
-                .store(self.role_seq[0], Ordering::Relaxed);
+                .store(writer.role_seq[0], Ordering::Relaxed);
             self.atomic_u64(layout::OFF_DECODE_SEQ)
-                .store(self.role_seq[1], Ordering::Relaxed);
+                .store(writer.role_seq[1], Ordering::Relaxed);
             self.atomic_u64(layout::OFF_HYBRID_SEQ)
-                .store(self.role_seq[2], Ordering::Relaxed);
-            self.store_sequence(self.sequence, Ordering::Release);
+                .store(writer.role_seq[2], Ordering::Relaxed);
+            self.store_sequence(writer.sequence, Ordering::Release);
+            self.atomic_u32(layout::OFF_MAGIC)
+                .store(MAGIC, Ordering::Release);
         }
     }
 
@@ -112,121 +141,92 @@ impl Segment {
         self.atomic_i64(layout::OFF_SEQUENCE).store(seq, ordering);
     }
 
-    fn begin_write(&mut self) {
+    fn begin_write(&self, writer: &mut WriterState) {
         // Move to an odd sequence (writer in progress), publish it before touching entries.
-        self.sequence = if self.sequence % 2 == 0 {
-            self.sequence + 1
+        writer.sequence = if writer.sequence % 2 == 0 {
+            writer.sequence + 1
         } else {
-            self.sequence + 2
+            writer.sequence + 2
         };
-        unsafe { self.store_sequence(self.sequence, Ordering::Release) };
+        unsafe { self.store_sequence(writer.sequence, Ordering::Release) };
         fence(Ordering::Release);
     }
 
-    fn end_write(&mut self) {
+    fn end_write(&self, writer: &mut WriterState) {
         // Publish all entry bytes before flipping the sequence back to even (stable).
         fence(Ordering::Release);
-        self.sequence = if self.sequence % 2 == 1 {
-            self.sequence + 1
+        writer.sequence = if writer.sequence % 2 == 1 {
+            writer.sequence + 1
         } else {
-            self.sequence + 2
+            writer.sequence + 2
         };
         unsafe {
             self.atomic_u32(layout::OFF_ENTRY_COUNT)
-                .store(self.entry_count, Ordering::Release);
+                .store(writer.entry_count, Ordering::Release);
             self.atomic_u64(layout::OFF_INSTANCE_VERSION)
-                .store(self.instance_version, Ordering::Release);
+                .store(writer.instance_version, Ordering::Release);
             self.atomic_u64(layout::OFF_PREFILL_SEQ)
-                .store(self.role_seq[0], Ordering::Release);
+                .store(writer.role_seq[0], Ordering::Release);
             self.atomic_u64(layout::OFF_DECODE_SEQ)
-                .store(self.role_seq[1], Ordering::Release);
+                .store(writer.role_seq[1], Ordering::Release);
             self.atomic_u64(layout::OFF_HYBRID_SEQ)
-                .store(self.role_seq[2], Ordering::Release);
-            self.store_sequence(self.sequence, Ordering::Release);
+                .store(writer.role_seq[2], Ordering::Release);
+            self.store_sequence(writer.sequence, Ordering::Release);
         }
     }
 
-    fn snapshot_begin(&mut self) {
-        self.begin_write();
+    #[cfg(test)]
+    fn set_test_commit_sync(&self, sync: TestCommitSync) {
+        *self.test_commit_sync.lock().unwrap() = Some(sync);
     }
 
-    fn snapshot_commit(&mut self, entry_count: u32, bump_instance_version: bool) {
-        self.entry_count = entry_count.min(self.max_entries);
+    #[cfg(test)]
+    fn take_test_commit_sync(&self) -> Option<TestCommitSync> {
+        self.test_commit_sync.lock().unwrap().take()
+    }
+
+    fn snapshot_commit(&self, entry_count: u32, bump_instance_version: bool) -> ShmStatus {
+        let mut writer = self.writer.lock().unwrap();
+        if !writer.staging {
+            return error::BAD_ARG;
+        }
+        // Validate the complete plan before raising the seqlock or mutating even the first slot.
+        // A failed publish leaves the previous membership, seqlock and all receipts intact.
+        if let Err(status) = self.validate_plan(&writer, entry_count) {
+            writer.pending.clear();
+            writer.staging = false;
+            return status;
+        }
+        self.begin_write(&mut writer);
+        #[cfg(test)]
+        if let Some(sync) = self.take_test_commit_sync() {
+            let _ = sync.reached.send(());
+            let _ = sync.resume.recv_timeout(std::time::Duration::from_secs(5));
+        }
+        for (index, member) in writer.pending.iter().enumerate() {
+            self.slot(index as u32).publish(*member);
+        }
+        for index in entry_count..writer.entry_count {
+            self.slot(index).invalidate();
+        }
+        writer.entry_count = entry_count;
         if bump_instance_version {
-            self.instance_version = self.instance_version.wrapping_add(1);
+            writer.instance_version = writer.instance_version.wrapping_add(1);
         }
         // Membership snapshot: bump all role change counters so a role-scoped reader re-scans.
-        for s in self.role_seq.iter_mut() {
+        for s in writer.role_seq.iter_mut() {
             *s = s.wrapping_add(1);
         }
-        self.end_write();
+        self.end_write(&mut writer);
+        writer.pending.clear();
+        writer.staging = false;
+        error::OK
     }
 
-    fn heartbeat(&mut self) {
-        self.heartbeat = self.heartbeat.wrapping_add(1);
-        unsafe {
-            self.atomic_u64(layout::OFF_HEARTBEAT)
-                .store(self.heartbeat, Ordering::Release);
-        }
-    }
-
-    // ----------------------------------------------------------------------
-    // Schema 4: per-slot atomic CAS data plane
-    // ----------------------------------------------------------------------
-
-    #[inline]
-    unsafe fn v4_tokens(&self, slot: u32) -> &AtomicU64 {
-        &*(self
-            .base
-            .add(layout::entry_offset(slot) + layout::ENTRY_V4_OFF_ACTIVE_TOKENS)
-            as *const AtomicU64)
-    }
-
-    #[inline]
-    unsafe fn v4_request_count(&self, slot: u32) -> &AtomicU32 {
-        &*(self
-            .base
-            .add(layout::entry_offset(slot) + layout::ENTRY_V4_OFF_REQUEST_COUNT)
-            as *const AtomicU32)
-    }
-
-    #[inline]
-    unsafe fn v4_total_requests(&self, slot: u32) -> &AtomicU64 {
-        &*(self
-            .base
-            .add(layout::entry_offset(slot) + layout::ENTRY_V4_OFF_TOTAL_REQUESTS)
-            as *const AtomicU64)
-    }
-
-    #[inline]
-    unsafe fn v4_flags(&self, slot: u32) -> &AtomicU8 {
-        &*(self
-            .base
-            .add(layout::entry_offset(slot) + layout::ENTRY_V4_OFF_FLAGS)
-            as *const AtomicU8)
-    }
-
-    #[inline]
-    unsafe fn v4_read_i32(&self, slot: u32, field_off: usize) -> i32 {
-        let off = layout::entry_offset(slot) + field_off;
-        let mut b = [0u8; 4];
-        std::ptr::copy_nonoverlapping(self.base.add(off), b.as_mut_ptr(), 4);
-        i32::from_le_bytes(b)
-    }
-
-    #[inline]
-    unsafe fn v4_generation(&self, slot: u32) -> u16 {
-        let off = layout::entry_offset(slot) + layout::ENTRY_V4_OFF_GENERATION;
-        let mut b = [0u8; 2];
-        std::ptr::copy_nonoverlapping(self.base.add(off), b.as_mut_ptr(), 2);
-        u16::from_le_bytes(b)
-    }
-
-    #[inline]
-    unsafe fn v4_role(&self, slot: u32) -> u8 {
-        *self
-            .base
-            .add(layout::entry_offset(slot) + layout::ENTRY_V4_OFF_ROLE)
+    fn slot(&self, index: u32) -> &Slot {
+        assert!(index < self.max_entries);
+        // Both create and attach validate alignment, dimensions and mapping length.
+        unsafe { &*self.base.add(layout::entry_offset(index)).cast::<Slot>() }
     }
 
     fn current_entry_count(&self) -> u32 {
@@ -234,275 +234,76 @@ impl Segment {
             self.atomic_u32(layout::OFF_ENTRY_COUNT)
                 .load(Ordering::Acquire)
         }
+        .min(self.max_entries)
     }
 
-    /// Snapshot-write one schema-4 entry (call between snapshot_begin/commit).
-    ///
-    /// Tokens are Worker-owned. A live `(instance_id, endpoint_id)` must not be overwritten
-    /// with a caller-supplied (stale) value: same slot leaves tokens untouched; a moved pair
-    /// copies the current bits from the old slot. New pairs seed from `active_tokens`.
-    /// A hole is `(iid, eid, flags) == (0, 0, 0)` and only clears VALID.
-    ///
-    /// `request_count` is Worker-owned too: same-slot live pairs keep it; moved pairs copy it;
-    /// new pairs seed 0. The membership snapshot must never clobber the in-flight counter.
-    /// `total_requests` (cumulative allocations) follows the same rule — same-slot live pairs
-    /// keep it, moved pairs copy it; a removed-then-re-added pair restarts at 0 (history is
-    /// scoped to one endpoint lifetime, which matches the metric's per-endpoint semantics).
-    #[allow(clippy::too_many_arguments)]
-    fn write_entry_v4(
+    fn validate_plan(&self, writer: &WriterState, count: u32) -> Result<(), ShmStatus> {
+        if count > self.max_entries {
+            return Err(error::NO_SPACE);
+        }
+        if count as usize != writer.pending.len() {
+            return Err(error::BAD_ARG);
+        }
+        let mut seen = std::collections::HashSet::with_capacity(writer.pending.len());
+        let previous: std::collections::HashMap<_, _> = (0..writer.entry_count)
+            .filter_map(|i| self.slot(i).live_ids().map(|ids| (ids, i)))
+            .collect();
+        for (i, &member) in writer.pending.iter().enumerate() {
+            if member.hole() {
+                continue;
+            }
+            // Live endpoints must keep their slot. Copying a changing ledger would
+            // lose updates and make original release tickets address the wrong slot.
+            if !seen.insert(member.ids())
+                || previous
+                    .get(&member.ids())
+                    .is_some_and(|&old| old != i as u32)
+            {
+                return Err(error::BAD_ARG);
+            }
+            if !self.slot(i as u32).can_publish(member) {
+                return Err(error::OVERFLOW);
+            }
+        }
+        Ok(())
+    }
+
+    fn update_slot(
         &self,
-        slot: u32,
-        instance_id: i32,
-        endpoint_id: i32,
-        role: u8,
-        generation: u16,
-        flags: u8,
-        active_tokens: f64,
-    ) -> ShmStatus {
-        if slot >= self.max_entries {
-            return error::NO_SPACE;
-        }
-        if flags & layout::FLAG_VALID == 0 && instance_id == 0 && endpoint_id == 0 {
-            unsafe {
-                self.v4_flags(slot).store(0, Ordering::Release);
-            }
-            return error::OK;
-        }
-        // Snapshot must not clobber in-flight CAS. Copy-at-write if the pair moved slots.
-        let old_slot = self.find_slot(instance_id, endpoint_id);
-        let token_bits = match old_slot {
-            Some(old) if old == slot => None,
-            Some(old) => Some(unsafe { self.v4_tokens(old).load(Ordering::Acquire) }),
-            None => {
-                let seed = if finite_nonneg(active_tokens) {
-                    active_tokens
-                } else {
-                    0.0
-                };
-                Some(seed.to_bits())
-            }
-        };
-        let request_count = match old_slot {
-            Some(old) if old == slot => None,
-            Some(old) => Some(unsafe { self.v4_request_count(old).load(Ordering::Acquire) }),
-            None => Some(0u32),
-        };
-        let total_requests = match old_slot {
-            Some(old) if old == slot => None,
-            Some(old) => Some(unsafe { self.v4_total_requests(old).load(Ordering::Acquire) }),
-            None => Some(0u64),
-        };
-        let base_off = layout::entry_offset(slot);
-        unsafe {
-            let p = self.base.add(base_off);
-            std::ptr::copy_nonoverlapping(instance_id.to_le_bytes().as_ptr(), p.add(0), 4);
-            std::ptr::copy_nonoverlapping(endpoint_id.to_le_bytes().as_ptr(), p.add(4), 4);
-            *p.add(layout::ENTRY_V4_OFF_ROLE) = role;
-            std::ptr::copy_nonoverlapping(
-                generation.to_le_bytes().as_ptr(),
-                p.add(layout::ENTRY_V4_OFF_GENERATION),
-                2,
-            );
-            if let Some(rc) = request_count {
-                self.v4_request_count(slot).store(rc, Ordering::Release);
-            }
-            if let Some(tr) = total_requests {
-                self.v4_total_requests(slot).store(tr, Ordering::Release);
-            }
-            if let Some(bits) = token_bits {
-                self.v4_tokens(slot).store(bits, Ordering::Release);
-            }
-            self.v4_flags(slot)
-                .store(flags | layout::FLAG_VALID, Ordering::Release);
-        }
-        error::OK
-    }
-
-    /// Find the VALID slot matching (instance_id, endpoint_id) within the current entry_count.
-    fn find_slot(&self, instance_id: i32, endpoint_id: i32) -> Option<u32> {
-        let count = self.current_entry_count().min(self.max_entries);
-        (0..count).find(|&slot| self.slot_matches(slot, instance_id, endpoint_id))
-    }
-
-    fn slot_matches(&self, slot: u32, instance_id: i32, endpoint_id: i32) -> bool {
-        unsafe {
-            let flags = self.v4_flags(slot).load(Ordering::Acquire);
-            if flags & layout::FLAG_VALID == 0 {
-                return false;
-            }
-            self.v4_read_i32(slot, layout::ENTRY_V4_OFF_INSTANCE_ID) == instance_id
-                && self.v4_read_i32(slot, layout::ENTRY_V4_OFF_ENDPOINT_ID) == endpoint_id
-        }
-    }
-
-    /// O(1) when `slot_hint` names this pair. Stale/wrong hints return `None` (no scan).
-    /// `SLOT_HINT_NONE` falls back to linear `find_slot`.
-    fn slot_from_hint(&self, slot_hint: u32, instance_id: i32, endpoint_id: i32) -> Option<u32> {
-        if slot_hint != SLOT_HINT_NONE {
-            let count = self.current_entry_count().min(self.max_entries);
-            if slot_hint < count && self.slot_matches(slot_hint, instance_id, endpoint_id) {
-                return Some(slot_hint);
-            }
-            return None;
-        }
-        self.find_slot(instance_id, endpoint_id)
-    }
-
-    fn load_entries_into(&self, out: &mut [LoadedEntry]) -> u32 {
-        let count = self.current_entry_count().min(self.max_entries) as usize;
-        let n = count.min(out.len());
-        for (slot, dest) in out.iter_mut().enumerate().take(n) {
-            let s = slot as u32;
-            unsafe {
-                *dest = LoadedEntry {
-                    instance_id: self.v4_read_i32(s, layout::ENTRY_V4_OFF_INSTANCE_ID),
-                    endpoint_id: self.v4_read_i32(s, layout::ENTRY_V4_OFF_ENDPOINT_ID),
-                    role: self.v4_role(s),
-                    flags: self.v4_flags(s).load(Ordering::Acquire),
-                    generation: self.v4_generation(s),
-                    request_count: self.v4_request_count(s).load(Ordering::Acquire),
-                    active_tokens: f64::from_bits(self.v4_tokens(s).load(Ordering::Acquire)),
-                    total_requests: self.v4_total_requests(s).load(Ordering::Acquire),
-                };
-            }
-        }
-        n as u32
-    }
-
-    /// CAS-add `delta` iff the slot's tokens still equal `expected` and it is not BLOCKED.
-    /// Returns (status, actual_bits). See design §5.4 / §6.
-    fn cas_add(
-        &self,
-        slot_hint: u32,
-        instance_id: i32,
-        endpoint_id: i32,
-        generation: u16,
-        expected: f64,
+        index: u32,
+        pair: (i32, i32),
+        tag: u32,
+        expected: Option<f64>,
+        expected_count: Option<u32>,
         delta: f64,
     ) -> (ShmStatus, u64) {
-        if !finite_nonneg(delta) {
+        if !finite_nonneg(delta) || expected.is_some_and(|v| !finite_nonneg(v)) {
             return (error::BAD_ARG, 0);
         }
-        let slot = match self.slot_from_hint(slot_hint, instance_id, endpoint_id) {
-            Some(s) => s,
-            None => return (error::SLOT_INVALID, 0),
-        };
-        unsafe {
-            if self.v4_generation(slot) != generation {
-                return (
-                    error::SLOT_INVALID,
-                    self.v4_tokens(slot).load(Ordering::Acquire),
-                );
-            }
-            let expected_bits = expected.to_bits();
-            let cur = self.v4_tokens(slot).load(Ordering::Acquire);
-            if self.v4_flags(slot).load(Ordering::Acquire) & layout::FLAG_BLOCKED != 0 {
-                return (error::BLOCKED, cur);
-            }
-            if cur != expected_bits {
-                // Ledger moved: caller must re-score with the fresh value, never blind-add.
-                return (error::CHANGED, cur);
-            }
-            let new_bits = (f64::from_bits(cur) + delta).to_bits();
-            match self.v4_tokens(slot).compare_exchange(
-                cur,
-                new_bits,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    // Allocate succeeded: bump the in-flight request count and the cumulative
-                    // allocation counter (total_requests never decrements; it is the source of
-                    // the ``stat="total_cnt"`` metric sample).
-                    self.v4_request_count(slot).fetch_add(1, Ordering::AcqRel);
-                    self.v4_total_requests(slot).fetch_add(1, Ordering::AcqRel);
-                    (error::OK, new_bits)
-                }
-                Err(actual) => (error::CHANGED, actual),
-            }
+        if index >= self.current_entry_count() {
+            return (error::SLOT_INVALID, 0);
         }
+        let slot = self.slot(index);
+        let ids = pair.0 as u32 as u64 | ((pair.1 as u32 as u64) << 32);
+        if !slot.matches_ids(ids) {
+            return (error::SLOT_INVALID, 0);
+        }
+        slot.update(tag, expected, expected_count, delta)
     }
 
-    /// CAS-subtract `delta`, flooring at 0 (release path). No `expected`: the slot value having
-    /// moved since allocate is normal. Returns (status, actual_bits).
-    fn cas_sub_floor0(
-        &self,
-        slot_hint: u32,
-        instance_id: i32,
-        endpoint_id: i32,
-        generation: u16,
-        delta: f64,
-    ) -> (ShmStatus, u64) {
-        if !finite_nonneg(delta) {
-            return (error::BAD_ARG, 0);
+    fn set_blocked(&self, instance_id: i32, blocked: bool) -> Result<u32, ShmStatus> {
+        if !self.created {
+            return Err(error::BAD_ARG);
         }
-        let slot = match self.slot_from_hint(slot_hint, instance_id, endpoint_id) {
-            Some(s) => s,
-            None => return (error::SLOT_INVALID, 0),
-        };
-        unsafe {
-            if self.v4_generation(slot) != generation {
-                return (
-                    error::SLOT_INVALID,
-                    self.v4_tokens(slot).load(Ordering::Acquire),
-                );
-            }
-            loop {
-                let cur = self.v4_tokens(slot).load(Ordering::Acquire);
-                let new_val = (f64::from_bits(cur) - delta).max(0.0);
-                match self.v4_tokens(slot).compare_exchange(
-                    cur,
-                    new_val.to_bits(),
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => {
-                        // Release succeeded: drop the in-flight request count, never below 0.
-                        let rc = self.v4_request_count(slot);
-                        loop {
-                            let cur_rc = rc.load(Ordering::Acquire);
-                            let new_rc = cur_rc.saturating_sub(1);
-                            match rc.compare_exchange(
-                                cur_rc,
-                                new_rc,
-                                Ordering::AcqRel,
-                                Ordering::Acquire,
-                            ) {
-                                Ok(_) => break,
-                                Err(_) => continue,
-                            }
-                        }
-                        return (error::OK, new_val.to_bits());
-                    }
-                    Err(_) => continue,
-                }
-            }
-        }
-    }
-
-    /// Set/clear the BLOCKED flag on every VALID slot of `instance_id` (circuit-breaker gate).
-    fn set_blocked(&self, instance_id: i32, blocked: bool) -> u32 {
-        let count = self.current_entry_count().min(self.max_entries);
-        let mut touched = 0u32;
-        for slot in 0..count {
-            unsafe {
-                let flags = self.v4_flags(slot).load(Ordering::Acquire);
-                if flags & layout::FLAG_VALID == 0 {
-                    continue;
-                }
-                if self.v4_read_i32(slot, layout::ENTRY_V4_OFF_INSTANCE_ID) != instance_id {
-                    continue;
-                }
-                let new = if blocked {
-                    flags | layout::FLAG_BLOCKED
-                } else {
-                    flags & !layout::FLAG_BLOCKED
-                };
-                self.v4_flags(slot).store(new, Ordering::Release);
+        let mut touched = 0;
+        for i in 0..self.current_entry_count() {
+            let slot = self.slot(i);
+            if slot.live_ids().is_some_and(|ids| ids as i32 == instance_id) {
+                slot.set_blocked(blocked);
                 touched += 1;
             }
         }
-        touched
+        Ok(touched)
     }
 }
 
@@ -558,22 +359,8 @@ fn boxed_handle(seg: Segment) -> u64 {
 }
 
 /// # Safety
-/// `handle` must be a live handle from create/attach, not yet closed. Only for the single-writer
-/// membership path (snapshot begin/commit, heartbeat), which mutates cached scalar fields on
-/// `Segment` and must never run concurrently with another call on the same handle. CAS/load/
-/// write_entry/read_header only need `&self` and must use `seg()` instead: they run concurrently
-/// from multiple threads on the same handle, and `&mut Segment` per call would alias.
-unsafe fn seg_mut<'a>(handle: u64) -> Option<&'a mut Segment> {
-    if handle == 0 {
-        None
-    } else {
-        Some(&mut *(handle as *mut Segment))
-    }
-}
-
-/// # Safety
-/// `handle` must be a live handle from create/attach, not yet closed. Safe to call concurrently
-/// with other `seg()` calls on the same handle.
+/// `handle` must be a live handle from create/attach and must stay alive during the call.
+/// The writer lock protects process-local staging; mapped slot and header accesses use atomics.
 unsafe fn seg<'a>(handle: u64) -> Option<&'a Segment> {
     if handle == 0 {
         None
@@ -598,7 +385,7 @@ pub extern "C" fn mindie_wl_schema_version() -> u32 {
     SCHEMA_VERSION as u32
 }
 
-/// Shared create implementation. Always writes SCHEMA_VERSION (4).
+/// Shared create implementation. Always writes SCHEMA_VERSION (7).
 ///
 /// Orphan recovery: unlink and recreate only when `shm_open(O_EXCL)` fails with `EEXIST`.
 /// Other errno values (EACCES, EMFILE, …) must not unlink a segment another process still holds.
@@ -606,8 +393,15 @@ pub extern "C" fn mindie_wl_schema_version() -> u32 {
 /// # Safety
 /// `name` must be a valid NUL-terminated C string; `out_handle` a valid, writable pointer.
 unsafe fn create_segment(name: *const c_char, max_entries: u32, out_handle: *mut u64) -> ShmStatus {
-    if name.is_null() || out_handle.is_null() || max_entries == 0 {
+    if name.is_null()
+        || out_handle.is_null()
+        || max_entries == 0
+        || max_entries > layout::DEFAULT_MAX_ENTRIES
+    {
         return error::BAD_ARG;
+    }
+    if !AtomicU128::is_lock_free() {
+        return error::UNSUPPORTED_ATOMICS;
     }
     let name_str = match CStr::from_ptr(name).to_str() {
         Ok(s) => s,
@@ -651,26 +445,45 @@ unsafe fn create_segment(name: *const c_char, max_entries: u32, out_handle: *mut
         base,
         size,
         max_entries,
-        entry_count: 0,
-        instance_version: 0,
-        heartbeat: 0,
-        role_seq: [0; 3],
-        sequence: 0,
         schema: SCHEMA_VERSION,
         name: cn,
         created: true,
+        writer: Mutex::default(),
+        #[cfg(test)]
+        test_commit_sync: Mutex::new(None),
     };
+    use std::io::Read;
+    let mut epoch = [0u8; 16];
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut epoch))
+        .is_err()
+        || epoch == [0; 16]
+        || base as usize & 63 != 0
+    {
+        libc::shm_unlink(seg.name.as_ptr().cast());
+        return error::SYSCALL;
+    }
+    for (i, chunk) in [&epoch[..8], &epoch[8..]].into_iter().enumerate() {
+        seg.atomic_u64(layout::OFF_EPOCH + 8 * i).store(
+            u64::from_le_bytes(chunk.try_into().unwrap()),
+            Ordering::Relaxed,
+        );
+    }
+    seg.atomic_u64(layout::OFF_STRIDES)
+        .store(layout::STRIDES, Ordering::Relaxed);
+    seg.atomic_u64(layout::OFF_MODE)
+        .store(layout::F128, Ordering::Relaxed);
     seg.write_static_header();
     *out_handle = boxed_handle(seg);
     error::OK
 }
 
-/// Create (and own) a schema-4 (per-slot CAS) segment.
+/// Create (and own) a schema-7 (F128) segment.
 ///
 /// # Safety
 /// `name` must be a valid NUL-terminated C string; `out_handle` a valid, writable pointer.
 #[no_mangle]
-pub unsafe extern "C" fn mindie_wl_create_v4(
+pub unsafe extern "C" fn mindie_wl_create_v7(
     name: *const c_char,
     max_entries: u32,
     out_handle: *mut u64,
@@ -687,6 +500,9 @@ pub unsafe extern "C" fn mindie_wl_attach(name: *const c_char, out_handle: *mut 
     if name.is_null() || out_handle.is_null() {
         return error::BAD_ARG;
     }
+    if !AtomicU128::is_lock_free() {
+        return error::UNSUPPORTED_ATOMICS;
+    }
     let name_str = match CStr::from_ptr(name).to_str() {
         Ok(s) => s,
         Err(_) => return error::BAD_ARG,
@@ -702,6 +518,10 @@ pub unsafe extern "C" fn mindie_wl_attach(name: *const c_char, out_handle: *mut 
         return error::SYSCALL;
     }
     let size = st.st_size as usize;
+    if size > layout::total_size(layout::DEFAULT_MAX_ENTRIES) {
+        libc::close(fd);
+        return error::SCHEMA_MISMATCH;
+    }
     let base = map_fd(fd, size);
     libc::close(fd);
     if base.is_null() {
@@ -722,33 +542,53 @@ pub unsafe extern "C" fn mindie_wl_attach(name: *const c_char, out_handle: *mut 
     }
     let max_entries =
         (*(base.add(layout::OFF_MAX_ENTRIES) as *const AtomicU32)).load(Ordering::Acquire);
+    let word = |offset: usize| (&*base.add(offset).cast::<AtomicU64>()).load(Ordering::Acquire);
+    if max_entries == 0
+        || max_entries > layout::DEFAULT_MAX_ENTRIES
+        || layout::total_size(max_entries) > size
+        || base as usize & 63 != 0
+        || word(layout::OFF_STRIDES) != layout::STRIDES
+        || word(layout::OFF_MODE) != layout::F128
+        || (word(layout::OFF_EPOCH) | word(layout::OFF_EPOCH + 8)) == 0
+    {
+        libc::munmap(base.cast(), size);
+        return error::SCHEMA_MISMATCH;
+    }
     let seg = Segment {
         base,
         size,
         max_entries,
-        entry_count: (*(base.add(layout::OFF_ENTRY_COUNT) as *const AtomicU32))
-            .load(Ordering::Acquire),
-        instance_version: (*(base.add(layout::OFF_INSTANCE_VERSION) as *const AtomicU64))
-            .load(Ordering::Acquire),
-        heartbeat: (*(base.add(layout::OFF_HEARTBEAT) as *const AtomicU64)).load(Ordering::Acquire),
-        role_seq: [
-            (*(base.add(layout::OFF_PREFILL_SEQ) as *const AtomicU64)).load(Ordering::Acquire),
-            (*(base.add(layout::OFF_DECODE_SEQ) as *const AtomicU64)).load(Ordering::Acquire),
-            (*(base.add(layout::OFF_HYBRID_SEQ) as *const AtomicU64)).load(Ordering::Acquire),
-        ],
-        sequence: (*(base.add(layout::OFF_SEQUENCE) as *const AtomicI64)).load(Ordering::Acquire),
         schema,
         name: cn,
         created: false,
+        writer: Mutex::new(WriterState {
+            heartbeat: word(layout::OFF_HEARTBEAT),
+            ..WriterState::default()
+        }),
+        #[cfg(test)]
+        test_commit_sync: Mutex::new(None),
     };
     *out_handle = boxed_handle(seg);
     error::OK
 }
 
+/// Immutable random identity of this mapping, even if its POSIX name is reused.
+/// `high != 0` selects the high half.
+///
+/// # Safety
+/// `handle` must be a live handle from create/attach.
+#[no_mangle]
+pub unsafe extern "C" fn mindie_wl_epoch(handle: u64, high: c_int) -> u64 {
+    seg(handle).map_or(0, |s| {
+        s.atomic_u64(layout::OFF_EPOCH + 8 * usize::from(high != 0))
+            .load(Ordering::Acquire)
+    })
+}
+
 /// Close a handle. `unlink != 0` also removes the shm object (only the creator should unlink).
 ///
 /// # Safety
-/// `handle` must be a live handle from create/attach; it must not be used afterwards.
+/// `handle` must be live and have no in-flight calls. It must not be used afterwards.
 #[no_mangle]
 pub unsafe extern "C" fn mindie_wl_close(handle: u64, unlink: c_int) -> ShmStatus {
     if handle == 0 {
@@ -762,13 +602,18 @@ pub unsafe extern "C" fn mindie_wl_close(handle: u64, unlink: c_int) -> ShmStatu
     error::OK
 }
 
+/// Start a snapshot. The owner serializes complete begin/write/commit transactions.
+///
 /// # Safety
 /// `handle` must be a live handle from create/attach.
 #[no_mangle]
 pub unsafe extern "C" fn mindie_wl_snapshot_begin(handle: u64) -> ShmStatus {
-    match seg_mut(handle) {
+    match seg(handle) {
+        Some(seg) if !seg.created => error::BAD_ARG,
         Some(seg) => {
-            seg.snapshot_begin();
+            let mut writer = seg.writer.lock().unwrap();
+            writer.pending.clear();
+            writer.staging = true;
             error::OK
         }
         None => error::NOT_ATTACHED,
@@ -783,11 +628,9 @@ pub unsafe extern "C" fn mindie_wl_snapshot_commit(
     entry_count: u32,
     bump_instance_version: c_int,
 ) -> ShmStatus {
-    match seg_mut(handle) {
-        Some(seg) => {
-            seg.snapshot_commit(entry_count, bump_instance_version != 0);
-            error::OK
-        }
+    match seg(handle) {
+        Some(seg) if !seg.created => error::BAD_ARG,
+        Some(seg) => seg.snapshot_commit(entry_count, bump_instance_version != 0),
         None => error::NOT_ATTACHED,
     }
 }
@@ -796,9 +639,12 @@ pub unsafe extern "C" fn mindie_wl_snapshot_commit(
 /// `handle` must be a live handle from create/attach.
 #[no_mangle]
 pub unsafe extern "C" fn mindie_wl_heartbeat(handle: u64) -> ShmStatus {
-    match seg_mut(handle) {
+    match seg(handle) {
         Some(seg) => {
-            seg.heartbeat();
+            let mut writer = seg.writer.lock().unwrap();
+            writer.heartbeat = writer.heartbeat.wrapping_add(1);
+            seg.atomic_u64(layout::OFF_HEARTBEAT)
+                .store(writer.heartbeat, Ordering::Release);
             error::OK
         }
         None => error::NOT_ATTACHED,
@@ -825,6 +671,7 @@ pub unsafe extern "C" fn mindie_wl_read_header(
     if !out_schema.is_null() {
         *out_schema = seg.atomic_u32(layout::OFF_SCHEMA).load(Ordering::Acquire) & 0xFFFF;
     }
+    fence(Ordering::Acquire);
     if !out_sequence.is_null() {
         *out_sequence = seg.atomic_i64(layout::OFF_SEQUENCE).load(Ordering::Acquire);
     }
@@ -847,13 +694,13 @@ pub unsafe extern "C" fn mindie_wl_read_header(
 }
 
 // ---------------------------------------------------------------------------
-// C ABI: schema 4 per-slot CAS data plane
+// C ABI: schema 7 per-slot data plane
 // ---------------------------------------------------------------------------
 
-/// Snapshot-write one schema-4 entry (call between snapshot_begin/commit); sets VALID.
+/// Snapshot-write one schema-7 entry (call between snapshot_begin/commit); sets VALID.
 ///
 /// # Safety
-/// `handle` must be a live handle from create_v4/attach.
+/// `handle` must be a live handle from create_v7/attach.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn mindie_wl_snapshot_write_entry_v4(
@@ -862,82 +709,86 @@ pub unsafe extern "C" fn mindie_wl_snapshot_write_entry_v4(
     instance_id: i32,
     endpoint_id: i32,
     role: u8,
-    generation: u16,
+    generation: u32,
     flags: u8,
     active_tokens: f64,
 ) -> ShmStatus {
-    match seg(handle) {
-        Some(seg) => seg.write_entry_v4(
-            slot,
-            instance_id,
-            endpoint_id,
-            role,
-            generation,
-            flags,
-            active_tokens,
-        ),
-        None => error::NOT_ATTACHED,
+    let Some(seg) = seg(handle) else {
+        return error::NOT_ATTACHED;
+    };
+    if !seg.created {
+        return error::BAD_ARG;
     }
+    let mut writer = seg.writer.lock().unwrap();
+    if !writer.staging || writer.pending.len() != slot as usize {
+        return error::BAD_ARG;
+    }
+    if slot >= seg.max_entries {
+        writer.pending.clear();
+        writer.staging = false;
+        return error::NO_SPACE;
+    }
+    writer.pending.push(Member {
+        iid: instance_id,
+        eid: endpoint_id,
+        role,
+        generation,
+        flags,
+        seed: active_tokens,
+    });
+    error::OK
 }
 
-/// CAS-add on the (instance_id, endpoint_id) slot. `slot_hint` is the known slot (`SLOT_HINT_NONE`
-/// to scan). `out_actual` receives the new value on Ok, or the current value on Changed/Blocked.
-///
+/// Commit a tagged allocation. expected_count = -1 disables the scoring guard.
 /// # Safety
-/// `handle` must be a live handle from create_v4/attach; `out_actual` may be null.
+/// The handle must be live. A non-null output must be writable.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn mindie_wl_cas_add(
+pub unsafe extern "C" fn mindie_wl_cas_add_v7(
     handle: u64,
-    slot_hint: u32,
-    instance_id: i32,
-    endpoint_id: i32,
-    generation: u16,
+    slot: u32,
+    iid: i32,
+    eid: i32,
+    tag: u32,
     expected: f64,
     delta: f64,
+    expected_count: i64,
     out_actual: *mut f64,
 ) -> ShmStatus {
-    let seg = match seg(handle) {
-        Some(seg) => seg,
-        None => return error::NOT_ATTACHED,
+    let Some(seg) = seg(handle) else {
+        return error::NOT_ATTACHED;
     };
-    let (status, actual_bits) = seg.cas_add(
-        slot_hint,
-        instance_id,
-        endpoint_id,
-        generation,
-        expected,
-        delta,
-    );
+    let count = match expected_count {
+        -1 => None,
+        n if u32::try_from(n).is_ok() => Some(n as u32),
+        _ => return error::BAD_ARG,
+    };
+    let (status, bits) = seg.update_slot(slot, (iid, eid), tag, Some(expected), count, delta);
     if !out_actual.is_null() {
-        *out_actual = f64::from_bits(actual_bits);
+        *out_actual = f64::from_bits(bits);
     }
     status
 }
 
-/// CAS-subtract on the (instance_id, endpoint_id) slot, flooring at 0. `slot_hint` is the known
-/// slot (`SLOT_HINT_NONE` to scan). `out_actual` receives the new value on Ok.
-///
+/// Release only from the original slot lifetime. BLOCKED still permits release.
 /// # Safety
-/// `handle` must be a live handle from create_v4/attach; `out_actual` may be null.
+/// The handle must be live. A non-null output must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn mindie_wl_cas_sub_floor0(
     handle: u64,
-    slot_hint: u32,
-    instance_id: i32,
-    endpoint_id: i32,
-    generation: u16,
+    slot: u32,
+    iid: i32,
+    eid: i32,
+    tag: u32,
     delta: f64,
     out_actual: *mut f64,
 ) -> ShmStatus {
-    let seg = match seg(handle) {
-        Some(seg) => seg,
-        None => return error::NOT_ATTACHED,
+    let Some(seg) = seg(handle) else {
+        return error::NOT_ATTACHED;
     };
-    let (status, actual_bits) =
-        seg.cas_sub_floor0(slot_hint, instance_id, endpoint_id, generation, delta);
+    let (status, bits) = seg.update_slot(slot, (iid, eid), tag, None, None, delta);
     if !out_actual.is_null() {
-        *out_actual = f64::from_bits(actual_bits);
+        *out_actual = f64::from_bits(bits);
     }
     status
 }
@@ -945,7 +796,7 @@ pub unsafe extern "C" fn mindie_wl_cas_sub_floor0(
 /// Set/clear the BLOCKED flag on all VALID slots of an instance. `out_touched` gets the slot count.
 ///
 /// # Safety
-/// `handle` must be a live handle from create_v4/attach; `out_touched` may be null.
+/// `handle` must be a live handle from create_v7/attach; `out_touched` may be null.
 #[no_mangle]
 pub unsafe extern "C" fn mindie_wl_set_blocked(
     handle: u64,
@@ -957,96 +808,85 @@ pub unsafe extern "C" fn mindie_wl_set_blocked(
         Some(seg) => seg,
         None => return error::NOT_ATTACHED,
     };
-    let touched = seg.set_blocked(instance_id, blocked != 0);
+    let touched = match seg.set_blocked(instance_id, blocked != 0) {
+        Ok(n) => n,
+        Err(status) => return status,
+    };
     if !out_touched.is_null() {
         *out_touched = touched;
     }
     error::OK
 }
 
-/// Copy `entry_count` schema-5 slots into `out` (one FFI for a scoring refresh).
-///
-/// Each slot uses atomic loads for flags/tokens. `cap` is the number of `LoadedEntry`s the
-/// caller allocated; `out_n` receives how many were written (`min(entry_count, cap)`).
-///
-/// # Safety
-/// `handle` must be live; `out` must point at `cap` writable `LoadedEntry`s (or be null
-/// only when `cap == 0`); `out_n` may be null.
-#[no_mangle]
-pub unsafe extern "C" fn mindie_wl_load_entries(
+/// Decode in physical slot order. Never let a short buffer silently truncate the pool.
+unsafe fn load_rows<T>(
     handle: u64,
-    out: *mut LoadedEntry,
+    out: *mut T,
     cap: u32,
     out_n: *mut u32,
+    read: impl Fn(&Slot) -> T,
 ) -> ShmStatus {
-    let seg = match seg(handle) {
-        Some(seg) => seg,
-        None => return error::NOT_ATTACHED,
+    let Some(s) = seg(handle) else {
+        return error::NOT_ATTACHED;
     };
-    if cap > 0 && out.is_null() {
+    let n = s.current_entry_count();
+    if n > cap {
+        return error::NO_SPACE;
+    }
+    if n > 0 && out.is_null() {
         return error::BAD_ARG;
     }
-    let n = if cap == 0 || out.is_null() {
-        0
-    } else {
-        let slice = std::slice::from_raw_parts_mut(out, cap as usize);
-        seg.load_entries_into(slice)
-    };
+    for i in 0..n {
+        out.add(i as usize).write(read(s.slot(i)));
+    }
     if !out_n.is_null() {
         *out_n = n;
     }
     error::OK
 }
 
-/// Read one schema-5 entry's fields. Any out-pointer may be null.
-///
 /// # Safety
-/// `handle` must be a live handle from create_v4/attach; non-null out-pointers must be writable.
+/// The handle must be live, out must hold cap writable rows, and out_n must be null or writable.
 #[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn mindie_wl_load_entry(
+pub unsafe extern "C" fn mindie_wl_load_scores_v7(
+    handle: u64,
+    out: *mut ScoreEntry,
+    cap: u32,
+    out_n: *mut u32,
+) -> ShmStatus {
+    load_rows(handle, out, cap, out_n, Slot::score)
+}
+
+/// # Safety
+/// The handle must be live, out must hold cap writable rows, and out_n must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn mindie_wl_load_metrics_v7(
+    handle: u64,
+    out: *mut LoadedEntry,
+    cap: u32,
+    out_n: *mut u32,
+) -> ShmStatus {
+    load_rows(handle, out, cap, out_n, Slot::read)
+}
+
+/// # Safety
+/// The handle must be live and out must point to a writable row.
+#[no_mangle]
+pub unsafe extern "C" fn mindie_wl_load_entry_v7(
     handle: u64,
     slot: u32,
-    out_instance_id: *mut i32,
-    out_endpoint_id: *mut i32,
-    out_role: *mut u8,
-    out_flags: *mut u8,
-    out_generation: *mut u16,
-    out_request_count: *mut u32,
-    out_active_tokens: *mut f64,
-    out_total_requests: *mut u64,
+    out: *mut LoadedEntry,
 ) -> ShmStatus {
-    let seg = match seg(handle) {
-        Some(seg) => seg,
-        None => return error::NOT_ATTACHED,
+    let Some(s) = seg(handle) else {
+        return error::NOT_ATTACHED;
     };
-    if slot >= seg.max_entries {
-        return error::NO_SPACE;
+    if slot >= s.current_entry_count() {
+        return error::SLOT_INVALID;
     }
-    if !out_instance_id.is_null() {
-        *out_instance_id = seg.v4_read_i32(slot, layout::ENTRY_V4_OFF_INSTANCE_ID);
+    if out.is_null() {
+        return error::BAD_ARG;
     }
-    if !out_endpoint_id.is_null() {
-        *out_endpoint_id = seg.v4_read_i32(slot, layout::ENTRY_V4_OFF_ENDPOINT_ID);
-    }
-    if !out_role.is_null() {
-        *out_role = seg.v4_role(slot);
-    }
-    if !out_flags.is_null() {
-        *out_flags = seg.v4_flags(slot).load(Ordering::Acquire);
-    }
-    if !out_generation.is_null() {
-        *out_generation = seg.v4_generation(slot);
-    }
-    if !out_request_count.is_null() {
-        *out_request_count = seg.v4_request_count(slot).load(Ordering::Acquire);
-    }
-    if !out_active_tokens.is_null() {
-        *out_active_tokens = f64::from_bits(seg.v4_tokens(slot).load(Ordering::Acquire));
-    }
-    if !out_total_requests.is_null() {
-        *out_total_requests = seg.v4_total_requests(slot).load(Ordering::Acquire);
-    }
+    out.write(s.slot(slot).read());
     error::OK
 }
 
@@ -1066,7 +906,7 @@ mod tests {
         let cn = CString::new(name.clone()).unwrap();
         unsafe {
             let mut h: u64 = 0;
-            assert_eq!(mindie_wl_create_v4(cn.as_ptr(), 16, &mut h), error::OK);
+            assert_eq!(mindie_wl_create_v7(cn.as_ptr(), 16, &mut h), error::OK);
             assert_eq!(mindie_wl_snapshot_begin(h), error::OK);
             assert_eq!(
                 mindie_wl_snapshot_write_entry_v4(
@@ -1115,29 +955,10 @@ mod tests {
             assert_eq!(ver, 1);
             assert_eq!(hb, 1);
 
-            let mut iid = 0i32;
-            let mut eid = 0i32;
-            let mut role = 0u8;
-            let mut flags = 0u8;
-            let mut gen = 0u16;
-            let mut tokens = 0.0f64;
-            assert_eq!(
-                mindie_wl_load_entry(
-                    h2,
-                    0,
-                    &mut iid,
-                    &mut eid,
-                    &mut role,
-                    &mut flags,
-                    &mut gen,
-                    std::ptr::null_mut(),
-                    &mut tokens,
-                    std::ptr::null_mut()
-                ),
-                error::OK
-            );
-            assert_eq!(iid, 1);
-            assert_eq!(tokens, 7.0);
+            let mut row = LoadedEntry::default();
+            assert_eq!(mindie_wl_load_entry_v7(h2, 0, &mut row), error::OK);
+            assert_eq!(row.score.instance_id, 1);
+            assert_eq!(row.score.active_tokens, 7.0);
 
             assert_eq!(mindie_wl_close(h2, 0), error::OK);
             assert_eq!(mindie_wl_close(h, 1), error::OK); // creator unlinks
@@ -1145,24 +966,175 @@ mod tests {
     }
 
     #[test]
-    fn odd_sequence_visible_during_write() {
+    fn snapshot_commit_exposes_odd_sequence_then_even() {
+        use std::sync::mpsc::channel;
+
         let name = unique_name("odd");
         let cn = CString::new(name).unwrap();
         unsafe {
             let mut h: u64 = 0;
-            assert_eq!(mindie_wl_create_v4(cn.as_ptr(), 4, &mut h), error::OK);
+            assert_eq!(mindie_wl_create_v7(cn.as_ptr(), 4, &mut h), error::OK);
             assert_eq!(mindie_wl_snapshot_begin(h), error::OK);
-            let seq = seg(h)
+            assert_eq!(
+                mindie_wl_snapshot_write_entry_v4(
+                    h,
+                    0,
+                    1,
+                    10,
+                    layout::ROLE_PREFILL,
+                    0,
+                    layout::FLAG_VALID,
+                    0.0
+                ),
+                error::OK
+            );
+            let (reached_tx, reached_rx) = channel();
+            let (resume_tx, resume_rx) = channel();
+            seg(h).unwrap().set_test_commit_sync(TestCommitSync {
+                reached: reached_tx,
+                resume: resume_rx,
+            });
+            let commit = std::thread::spawn(move || mindie_wl_snapshot_commit(h, 1, 1));
+            if reached_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_err()
+            {
+                let _ = resume_tx.send(());
+                let _ = commit.join();
+                panic!("snapshot_commit did not expose its odd sequence");
+            }
+            assert_eq!(
+                seg(h)
+                    .unwrap()
+                    .atomic_i64(layout::OFF_SEQUENCE)
+                    .load(Ordering::Acquire)
+                    % 2,
+                1,
+                "snapshot_commit must expose an odd sequence while publishing"
+            );
+            resume_tx.send(()).unwrap();
+            assert_eq!(commit.join().unwrap(), error::OK);
+            assert_eq!(
+                seg(h)
+                    .unwrap()
+                    .atomic_i64(layout::OFF_SEQUENCE)
+                    .load(Ordering::Acquire)
+                    % 2,
+                0,
+                "snapshot_commit must publish an even sequence after commit"
+            );
+            assert_eq!(mindie_wl_close(h, 1), error::OK);
+        }
+    }
+
+    #[test]
+    fn create_rejects_zero_and_over_capacity() {
+        let name = unique_name("bound");
+        let cn = CString::new(name).unwrap();
+        unsafe {
+            let mut h = 0;
+            assert_eq!(mindie_wl_create_v7(cn.as_ptr(), 0, &mut h), error::BAD_ARG);
+            assert_eq!(
+                mindie_wl_create_v7(cn.as_ptr(), layout::DEFAULT_MAX_ENTRIES + 1, &mut h),
+                error::BAD_ARG
+            );
+            assert_eq!(h, 0);
+        }
+    }
+
+    #[test]
+    fn staging_and_failed_snapshot_do_not_perturb_seqlock() {
+        unsafe {
+            let (h, _cn) = v4_single_entry("stage_seq");
+            let before = seg(h)
                 .unwrap()
                 .atomic_i64(layout::OFF_SEQUENCE)
                 .load(Ordering::Acquire);
-            assert_eq!(seq % 2, 1, "sequence must be odd mid-write");
-            assert_eq!(mindie_wl_snapshot_commit(h, 0, 0), error::OK);
-            let seq2 = seg(h)
-                .unwrap()
-                .atomic_i64(layout::OFF_SEQUENCE)
-                .load(Ordering::Acquire);
-            assert_eq!(seq2 % 2, 0, "sequence must be even after commit");
+            assert_eq!(before % 2, 0);
+
+            // Staging alone (or a Python exception before commit) must never leave sequence odd.
+            assert_eq!(mindie_wl_snapshot_begin(h), error::OK);
+            assert_eq!(
+                seg(h)
+                    .unwrap()
+                    .atomic_i64(layout::OFF_SEQUENCE)
+                    .load(Ordering::Acquire),
+                before
+            );
+
+            // Non-contiguous slot fails with BAD_ARG without perturbing the seqlock.
+            assert_eq!(
+                mindie_wl_snapshot_write_entry_v4(
+                    h,
+                    2,
+                    1,
+                    10,
+                    layout::ROLE_PREFILL,
+                    0,
+                    layout::FLAG_VALID,
+                    0.0
+                ),
+                error::BAD_ARG
+            );
+            assert_eq!(
+                seg(h)
+                    .unwrap()
+                    .atomic_i64(layout::OFF_SEQUENCE)
+                    .load(Ordering::Acquire),
+                before
+            );
+
+            // A failing validate_plan (live migration) must also leave the seqlock untouched.
+            assert_eq!(mindie_wl_snapshot_begin(h), error::OK);
+            assert_eq!(
+                mindie_wl_snapshot_write_entry_v4(h, 0, 0, 0, 0, 0, 0, 0.0),
+                error::OK
+            );
+            assert_eq!(
+                mindie_wl_snapshot_write_entry_v4(
+                    h,
+                    1,
+                    1,
+                    10,
+                    layout::ROLE_PREFILL,
+                    0,
+                    layout::FLAG_VALID,
+                    0.0
+                ),
+                error::OK
+            );
+            assert_eq!(mindie_wl_snapshot_commit(h, 2, 1), error::BAD_ARG);
+            assert_eq!(
+                seg(h)
+                    .unwrap()
+                    .atomic_i64(layout::OFF_SEQUENCE)
+                    .load(Ordering::Acquire),
+                before
+            );
+
+            // A valid commit advances the seqlock by 2 (odd during publish, even after).
+            assert_eq!(mindie_wl_snapshot_begin(h), error::OK);
+            assert_eq!(
+                mindie_wl_snapshot_write_entry_v4(
+                    h,
+                    0,
+                    1,
+                    10,
+                    layout::ROLE_PREFILL,
+                    0,
+                    layout::FLAG_VALID,
+                    0.0
+                ),
+                error::OK
+            );
+            assert_eq!(mindie_wl_snapshot_commit(h, 1, 1), error::OK);
+            assert_eq!(
+                seg(h)
+                    .unwrap()
+                    .atomic_i64(layout::OFF_SEQUENCE)
+                    .load(Ordering::Acquire),
+                before + 2
+            );
             assert_eq!(mindie_wl_close(h, 1), error::OK);
         }
     }
@@ -1173,22 +1145,22 @@ mod tests {
         let cn = CString::new(name).unwrap();
         unsafe {
             let mut h1: u64 = 0;
-            assert_eq!(mindie_wl_create_v4(cn.as_ptr(), 4, &mut h1), error::OK);
+            assert_eq!(mindie_wl_create_v7(cn.as_ptr(), 4, &mut h1), error::OK);
             // Leak the mapping (simulate a crashed writer that never unlinked).
             std::mem::forget(Box::from_raw(h1 as *mut Segment));
             // A fresh create over the orphan must succeed (unlink + recreate).
             let mut h2: u64 = 0;
-            assert_eq!(mindie_wl_create_v4(cn.as_ptr(), 4, &mut h2), error::OK);
+            assert_eq!(mindie_wl_create_v7(cn.as_ptr(), 4, &mut h2), error::OK);
             assert_eq!(mindie_wl_close(h2, 1), error::OK);
         }
     }
 
-    // --- schema 4 CAS ---
+    // --- schema 7 ledger ---
 
     unsafe fn v4_single_entry(tag: &str) -> (u64, CString) {
         let cn = CString::new(unique_name(tag)).unwrap();
         let mut h: u64 = 0;
-        assert_eq!(mindie_wl_create_v4(cn.as_ptr(), 8, &mut h), error::OK);
+        assert_eq!(mindie_wl_create_v7(cn.as_ptr(), 8, &mut h), error::OK);
         assert_eq!(mindie_wl_snapshot_begin(h), error::OK);
         // slot 0: instance 1, endpoint 10, generation 0, tokens 0.0
         assert_eq!(
@@ -1206,13 +1178,13 @@ mod tests {
             let mut actual = -1.0f64;
             // expected matches current (0.0) -> Ok, tokens become 3.0
             assert_eq!(
-                mindie_wl_cas_add(h, SLOT_HINT_NONE, 1, 10, 0, 0.0, 3.0, &mut actual),
+                mindie_wl_cas_add_v7(h, 0, 1, 10, 1, 0.0, 3.0, -1, &mut actual),
                 error::OK
             );
             assert_eq!(actual, 3.0);
             // stale expected (0.0 != 3.0) -> Changed, returns current 3.0, no add
             assert_eq!(
-                mindie_wl_cas_add(h, SLOT_HINT_NONE, 1, 10, 0, 0.0, 100.0, &mut actual),
+                mindie_wl_cas_add_v7(h, 0, 1, 10, 1, 0.0, 100.0, -1, &mut actual),
                 error::CHANGED
             );
             assert_eq!(actual, 3.0);
@@ -1226,12 +1198,12 @@ mod tests {
             let (h, _cn) = v4_single_entry("floor0");
             let mut actual = -1.0f64;
             assert_eq!(
-                mindie_wl_cas_add(h, SLOT_HINT_NONE, 1, 10, 0, 0.0, 5.0, &mut actual),
+                mindie_wl_cas_add_v7(h, 0, 1, 10, 1, 0.0, 5.0, -1, &mut actual),
                 error::OK
             );
             // subtract more than present -> floors at 0
             assert_eq!(
-                mindie_wl_cas_sub_floor0(h, SLOT_HINT_NONE, 1, 10, 0, 9.0, &mut actual),
+                mindie_wl_cas_sub_floor0(h, 0, 1, 10, 1, 9.0, &mut actual),
                 error::OK
             );
             assert_eq!(actual, 0.0);
@@ -1245,56 +1217,29 @@ mod tests {
         // endpoint's slot lives; release must not decrement it.
         unsafe {
             let (h, _cn) = v4_single_entry("total");
-            let mut total: u64 = 0;
             let mut actual = -1.0f64;
             for _ in 0..3 {
                 assert_eq!(
-                    mindie_wl_cas_add(h, SLOT_HINT_NONE, 1, 10, 0, 0.0, 1.0, &mut actual),
+                    mindie_wl_cas_add_v7(h, 0, 1, 10, 1, 0.0, 1.0, -1, &mut actual),
                     error::OK
                 );
                 // Reset tokens so the next allocation's expected matches again.
                 assert_eq!(
-                    mindie_wl_cas_sub_floor0(h, SLOT_HINT_NONE, 1, 10, 0, 1.0, &mut actual),
+                    mindie_wl_cas_sub_floor0(h, 0, 1, 10, 1, 1.0, &mut actual),
                     error::OK
                 );
             }
-            assert_eq!(
-                mindie_wl_load_entry(
-                    h,
-                    0,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    &mut total
-                ),
-                error::OK
-            );
-            assert_eq!(total, 3);
+            let mut row = LoadedEntry::default();
+            assert_eq!(mindie_wl_load_entry_v7(h, 0, &mut row), error::OK);
+            assert_eq!(row.total_requests, 3);
             // One more release: total must stay 3 (in-flight hits 0, cumulative untouched).
             assert_eq!(
-                mindie_wl_cas_sub_floor0(h, SLOT_HINT_NONE, 1, 10, 0, 1.0, &mut actual),
-                error::OK
+                mindie_wl_cas_sub_floor0(h, 0, 1, 10, 1, 1.0, &mut actual),
+                error::BAD_ARG
             );
-            assert_eq!(
-                mindie_wl_load_entry(
-                    h,
-                    0,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    &mut total
-                ),
-                error::OK
-            );
-            assert_eq!(total, 3);
+            let mut row = LoadedEntry::default();
+            assert_eq!(mindie_wl_load_entry_v7(h, 0, &mut row), error::OK);
+            assert_eq!(row.total_requests, 3);
             assert_eq!(mindie_wl_close(h, 1), error::OK);
         }
     }
@@ -1302,12 +1247,12 @@ mod tests {
     #[test]
     fn attach_refuses_foreign_schema() {
         // A segment written by a different schema version must be refused at attach:
-        // mixed old/new processes over one segment would corrupt the wider schema-5 stride.
+        // mixed old/new processes over one segment would corrupt the wider schema-7 stride.
         unsafe {
             let name = unique_name("schemagate");
             let cn = CString::new(name).unwrap();
             let mut h: u64 = 0;
-            assert_eq!(mindie_wl_create_v4(cn.as_ptr(), 4, &mut h), error::OK);
+            assert_eq!(mindie_wl_create_v7(cn.as_ptr(), 4, &mut h), error::OK);
             // Overwrite the on-wire schema_version (offset 4, u16) to a foreign value.
             let seg = seg(h).unwrap();
             let schema_word = 4u32; // schema 4 low half, padding 0
@@ -1331,14 +1276,14 @@ mod tests {
             assert_eq!(touched, 1);
             let mut actual = -1.0f64;
             assert_eq!(
-                mindie_wl_cas_add(h, SLOT_HINT_NONE, 1, 10, 0, 0.0, 1.0, &mut actual),
+                mindie_wl_cas_add_v7(h, 0, 1, 10, 1, 0.0, 1.0, -1, &mut actual),
                 error::BLOCKED
             );
             assert_eq!(actual, 0.0); // unchanged
                                      // clearing the flag re-enables allocation
             assert_eq!(mindie_wl_set_blocked(h, 1, 0, &mut touched), error::OK);
             assert_eq!(
-                mindie_wl_cas_add(h, SLOT_HINT_NONE, 1, 10, 0, 0.0, 1.0, &mut actual),
+                mindie_wl_cas_add_v7(h, 0, 1, 10, 1, 0.0, 1.0, -1, &mut actual),
                 error::OK
             );
             assert_eq!(actual, 1.0);
@@ -1347,13 +1292,13 @@ mod tests {
     }
 
     #[test]
-    fn generation_mismatch_is_slot_invalid() {
+    fn tag_mismatch_is_slot_invalid() {
         unsafe {
             let (h, _cn) = v4_single_entry("gen");
             let mut actual = -1.0f64;
-            // slot generation is 0; caller remembers 1 -> SlotInvalid (ABA guard)
+            // slot tag is 1; caller remembers 2 -> SlotInvalid (ABA guard)
             assert_eq!(
-                mindie_wl_cas_add(h, SLOT_HINT_NONE, 1, 10, 1, 0.0, 1.0, &mut actual),
+                mindie_wl_cas_add_v7(h, 0, 1, 10, 2, 0.0, 1.0, -1, &mut actual),
                 error::SLOT_INVALID
             );
             assert_eq!(mindie_wl_close(h, 1), error::OK);
@@ -1366,7 +1311,7 @@ mod tests {
             let (h, _cn) = v4_single_entry("missing");
             let mut actual = -1.0f64;
             assert_eq!(
-                mindie_wl_cas_add(h, SLOT_HINT_NONE, 999, 999, 0, 0.0, 1.0, &mut actual),
+                mindie_wl_cas_add_v7(h, 0, 999, 999, 1, 0.0, 1.0, -1, &mut actual),
                 error::SLOT_INVALID
             );
             assert_eq!(mindie_wl_close(h, 1), error::OK);
@@ -1374,13 +1319,14 @@ mod tests {
     }
 
     #[test]
-    fn multithread_cas_add_conserves_total() {
-        // R1 core: N threads each add 1.0 M times with a CAS-expected retry loop; the final value
-        // must equal N*M exactly (no lost updates), proving hardware-atomic multi-writer accounting.
+    fn concurrent_snapshot_and_cas_on_same_handle_conserve_total() {
+        use std::sync::{Arc, Barrier};
+
+        // Publishing the unchanged slot must preserve concurrent allocations on the same handle.
         unsafe {
             let cn = CString::new(unique_name("conserve")).unwrap();
             let mut h: u64 = 0;
-            assert_eq!(mindie_wl_create_v4(cn.as_ptr(), 8, &mut h), error::OK);
+            assert_eq!(mindie_wl_create_v7(cn.as_ptr(), 8, &mut h), error::OK);
             assert_eq!(mindie_wl_snapshot_begin(h), error::OK);
             assert_eq!(
                 mindie_wl_snapshot_write_entry_v4(h, 0, 1, 10, layout::ROLE_PREFILL, 0, 0, 0.0),
@@ -1390,68 +1336,58 @@ mod tests {
 
             let n_threads = 8usize;
             let per_thread = 2000usize;
-            let handle_val = h;
+            let start = Arc::new(Barrier::new(n_threads + 1));
             let mut joins = Vec::new();
             for _ in 0..n_threads {
-                let hv = handle_val;
+                let start = Arc::clone(&start);
                 joins.push(std::thread::spawn(move || {
+                    start.wait();
                     for _ in 0..per_thread {
                         loop {
                             let mut actual = 0.0f64;
-                            let status = mindie_wl_cas_add(
-                                hv,
-                                SLOT_HINT_NONE,
+                            let mut row = ScoreEntry::default();
+                            let mut count = 0;
+                            assert_eq!(
+                                mindie_wl_load_scores_v7(h, &mut row, 1, &mut count),
+                                error::OK
+                            );
+                            assert_eq!(count, 1);
+                            assert_eq!(row.flags, layout::FLAG_VALID);
+                            let status = mindie_wl_cas_add_v7(
+                                h,
+                                0,
                                 1,
                                 10,
-                                0,
-                                {
-                                    // read current value as expected
-                                    let mut cur = 0.0f64;
-                                    mindie_wl_load_entry(
-                                        hv,
-                                        0,
-                                        std::ptr::null_mut(),
-                                        std::ptr::null_mut(),
-                                        std::ptr::null_mut(),
-                                        std::ptr::null_mut(),
-                                        std::ptr::null_mut(),
-                                        std::ptr::null_mut(),
-                                        &mut cur,
-                                        std::ptr::null_mut(),
-                                    );
-                                    cur
-                                },
+                                row.slot_tag,
+                                row.active_tokens,
                                 1.0,
+                                -1,
                                 &mut actual,
                             );
                             if status == error::OK {
                                 break;
                             }
-                            // Changed: retry with the fresh value.
+                            assert_eq!(status, error::CHANGED);
                         }
                     }
                 }));
             }
+            start.wait();
+            for _ in 0..1_000 {
+                assert_eq!(mindie_wl_snapshot_begin(h), error::OK);
+                assert_eq!(
+                    mindie_wl_snapshot_write_entry_v4(h, 0, 1, 10, layout::ROLE_PREFILL, 0, 0, 0.0),
+                    error::OK
+                );
+                assert_eq!(mindie_wl_snapshot_commit(h, 1, 1), error::OK);
+            }
             for j in joins {
                 j.join().unwrap();
             }
-            let mut total = 0.0f64;
-            assert_eq!(
-                mindie_wl_load_entry(
-                    h,
-                    0,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    &mut total,
-                    std::ptr::null_mut(),
-                ),
-                error::OK
-            );
-            assert_eq!(total, (n_threads * per_thread) as f64);
+            let mut row = LoadedEntry::default();
+            assert_eq!(mindie_wl_load_entry_v7(h, 0, &mut row), error::OK);
+            assert_eq!(row.score.active_tokens, (n_threads * per_thread) as f64);
+            assert_eq!(row.total_requests, (n_threads * per_thread) as u64);
             assert_eq!(mindie_wl_close(h, 1), error::OK);
         }
     }
@@ -1462,34 +1398,20 @@ mod tests {
             let (h, _cn) = v4_single_entry("bad_add");
             let mut actual = -1.0f64;
             assert_eq!(
-                mindie_wl_cas_add(h, SLOT_HINT_NONE, 1, 10, 0, 0.0, f64::NAN, &mut actual),
+                mindie_wl_cas_add_v7(h, 0, 1, 10, 1, 0.0, f64::NAN, -1, &mut actual),
                 error::BAD_ARG
             );
             assert_eq!(
-                mindie_wl_cas_add(h, SLOT_HINT_NONE, 1, 10, 0, 0.0, -1.0, &mut actual),
+                mindie_wl_cas_add_v7(h, 0, 1, 10, 1, 0.0, -1.0, -1, &mut actual),
                 error::BAD_ARG
             );
             assert_eq!(
-                mindie_wl_cas_add(h, SLOT_HINT_NONE, 1, 10, 0, 0.0, f64::INFINITY, &mut actual),
+                mindie_wl_cas_add_v7(h, 0, 1, 10, 1, 0.0, f64::INFINITY, -1, &mut actual),
                 error::BAD_ARG
             );
-            let mut tokens = -1.0f64;
-            assert_eq!(
-                mindie_wl_load_entry(
-                    h,
-                    0,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    &mut tokens,
-                    std::ptr::null_mut()
-                ),
-                error::OK
-            );
-            assert_eq!(tokens, 0.0);
+            let mut row = LoadedEntry::default();
+            assert_eq!(mindie_wl_load_entry_v7(h, 0, &mut row), error::OK);
+            assert_eq!(row.score.active_tokens, 0.0);
             assert_eq!(mindie_wl_close(h, 1), error::OK);
         }
     }
@@ -1500,34 +1422,20 @@ mod tests {
             let (h, _cn) = v4_single_entry("bad_sub");
             let mut actual = -1.0f64;
             assert_eq!(
-                mindie_wl_cas_add(h, SLOT_HINT_NONE, 1, 10, 0, 0.0, 5.0, &mut actual),
+                mindie_wl_cas_add_v7(h, 0, 1, 10, 1, 0.0, 5.0, -1, &mut actual),
                 error::OK
             );
             assert_eq!(
-                mindie_wl_cas_sub_floor0(h, SLOT_HINT_NONE, 1, 10, 0, f64::NAN, &mut actual),
+                mindie_wl_cas_sub_floor0(h, 0, 1, 10, 1, f64::NAN, &mut actual),
                 error::BAD_ARG
             );
             assert_eq!(
-                mindie_wl_cas_sub_floor0(h, SLOT_HINT_NONE, 1, 10, 0, -1.0, &mut actual),
+                mindie_wl_cas_sub_floor0(h, 0, 1, 10, 1, -1.0, &mut actual),
                 error::BAD_ARG
             );
-            let mut tokens = -1.0f64;
-            assert_eq!(
-                mindie_wl_load_entry(
-                    h,
-                    0,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    &mut tokens,
-                    std::ptr::null_mut()
-                ),
-                error::OK
-            );
-            assert_eq!(tokens, 5.0);
+            let mut row = LoadedEntry::default();
+            assert_eq!(mindie_wl_load_entry_v7(h, 0, &mut row), error::OK);
+            assert_eq!(row.score.active_tokens, 5.0);
             assert_eq!(mindie_wl_close(h, 1), error::OK);
         }
     }
@@ -1538,7 +1446,7 @@ mod tests {
             let (h, _cn) = v4_single_entry("noclobber");
             let mut actual = -1.0f64;
             assert_eq!(
-                mindie_wl_cas_add(h, SLOT_HINT_NONE, 1, 10, 0, 0.0, 11.0, &mut actual),
+                mindie_wl_cas_add_v7(h, 0, 1, 10, 1, 0.0, 11.0, -1, &mut actual),
                 error::OK
             );
             assert_eq!(mindie_wl_snapshot_begin(h), error::OK);
@@ -1557,83 +1465,28 @@ mod tests {
                 error::OK
             );
             assert_eq!(mindie_wl_snapshot_commit(h, 1, 1), error::OK);
-            let mut tokens = 0.0f64;
-            assert_eq!(
-                mindie_wl_load_entry(
-                    h,
-                    0,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    &mut tokens,
-                    std::ptr::null_mut()
-                ),
-                error::OK
-            );
-            assert_eq!(tokens, 11.0);
+            let mut row = LoadedEntry::default();
+            assert_eq!(mindie_wl_load_entry_v7(h, 0, &mut row), error::OK);
+            assert_eq!(row.score.active_tokens, 11.0);
             assert_eq!(mindie_wl_close(h, 1), error::OK);
         }
     }
 
     #[test]
-    fn snapshot_copies_tokens_when_pair_moves_slot() {
+    fn snapshot_refuses_live_migration_without_clobbering_receipts() {
         unsafe {
-            let cn = CString::new(unique_name("move")).unwrap();
-            let mut h: u64 = 0;
-            assert_eq!(mindie_wl_create_v4(cn.as_ptr(), 8, &mut h), error::OK);
+            let (h, _cn) = v4_single_entry("move");
             assert_eq!(mindie_wl_snapshot_begin(h), error::OK);
             assert_eq!(
-                mindie_wl_snapshot_write_entry_v4(h, 0, 1, 10, layout::ROLE_PREFILL, 0, 0, 0.0),
+                mindie_wl_snapshot_write_entry_v4(h, 0, 0, 0, 0, 0, 0, 0.0),
                 error::OK
             );
             assert_eq!(
-                mindie_wl_snapshot_write_entry_v4(h, 1, 2, 20, layout::ROLE_PREFILL, 0, 0, 0.0),
+                mindie_wl_snapshot_write_entry_v4(h, 1, 1, 10, 0, 0, layout::FLAG_VALID, 0.0),
                 error::OK
             );
-            assert_eq!(mindie_wl_snapshot_commit(h, 2, 1), error::OK);
-            let mut actual = -1.0f64;
-            assert_eq!(
-                mindie_wl_cas_add(h, SLOT_HINT_NONE, 2, 20, 0, 0.0, 7.0, &mut actual),
-                error::OK
-            );
-            // Compact: pair (2,20) moves from slot 1 to slot 0 with stale tokens=0.
-            assert_eq!(mindie_wl_snapshot_begin(h), error::OK);
-            assert_eq!(
-                mindie_wl_snapshot_write_entry_v4(
-                    h,
-                    0,
-                    2,
-                    20,
-                    layout::ROLE_PREFILL,
-                    0,
-                    layout::FLAG_VALID,
-                    0.0
-                ),
-                error::OK
-            );
-            assert_eq!(mindie_wl_snapshot_commit(h, 1, 1), error::OK);
-            let mut iid = 0i32;
-            let mut tokens = 0.0f64;
-            assert_eq!(
-                mindie_wl_load_entry(
-                    h,
-                    0,
-                    &mut iid,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    &mut tokens,
-                    std::ptr::null_mut()
-                ),
-                error::OK
-            );
-            assert_eq!(iid, 2);
-            assert_eq!(tokens, 7.0);
+            assert_eq!(mindie_wl_snapshot_commit(h, 2, 1), error::BAD_ARG);
+            assert_eq!(seg(h).unwrap().slot(0).score().slot_tag, 1);
             assert_eq!(mindie_wl_close(h, 1), error::OK);
         }
     }
@@ -1642,19 +1495,10 @@ mod tests {
     fn load_entries_batches_and_slot_hint_cas_is_o1() {
         unsafe {
             let (h, _cn) = v4_single_entry("batch");
-            let mut buf = [LoadedEntry {
-                instance_id: 0,
-                endpoint_id: 0,
-                role: 0,
-                flags: 0,
-                generation: 0,
-                request_count: 0,
-                active_tokens: 0.0,
-                total_requests: 0,
-            }; 4];
+            let mut buf = [ScoreEntry::default(); 4];
             let mut n = 0u32;
             assert_eq!(
-                mindie_wl_load_entries(h, buf.as_mut_ptr(), 4, &mut n),
+                mindie_wl_load_scores_v7(h, buf.as_mut_ptr(), 4, &mut n),
                 error::OK
             );
             assert_eq!(n, 1);
@@ -1662,12 +1506,12 @@ mod tests {
             assert_eq!(buf[0].endpoint_id, 10);
             let mut actual = -1.0f64;
             assert_eq!(
-                mindie_wl_cas_add(h, 0, 1, 10, 0, 0.0, 3.0, &mut actual),
+                mindie_wl_cas_add_v7(h, 0, 1, 10, 1, 0.0, 3.0, -1, &mut actual),
                 error::OK
             );
             assert_eq!(actual, 3.0);
             assert_eq!(
-                mindie_wl_cas_add(h, 3, 1, 10, 0, 3.0, 1.0, &mut actual),
+                mindie_wl_cas_add_v7(h, 3, 1, 10, 1, 3.0, 1.0, -1, &mut actual),
                 error::SLOT_INVALID
             );
             assert_eq!(mindie_wl_close(h, 1), error::OK);

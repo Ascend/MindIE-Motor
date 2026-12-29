@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Iterable, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from motor.common.resources.dispatch import is_decode_colocation_instance
 from motor.common.resources.endpoint import Endpoint, Workload, WorkloadAction
@@ -131,6 +131,28 @@ class ScheduledResource(BaseModel):
     endpoint: Endpoint | None = None
 
 
+class DecodeAllocationContention(RuntimeError):
+    """Engine-bound decode ran out of CAS attempts without committing a charge."""
+
+
+@dataclass(frozen=True)
+class AllocationTicket:
+    """Identity and exact charge accepted by the native ledger."""
+
+    shm_epoch: str
+    instance_id: int
+    endpoint_id: int
+    slot_tag: int
+    slot: int
+    active_tokens: float
+
+
+class AllocatedWorkload(Workload):
+    """Worker-local receipt kept by RequestManager, never sent to engines."""
+
+    ticket: AllocationTicket = Field(exclude=True)
+
+
 @dataclass(frozen=True)
 class UpdateWorkloadParams:
     """
@@ -166,6 +188,7 @@ class SchedulingFacade(Protocol):
         Atomic: select instance + one workload allocation (ALLOCATION).
         When target_instance_id is set, pin to that instance (skip policy selection).
         Engine type and dispatch capability constraints filter eligible instances before selection.
+        Engine-bound decode raises DecodeAllocationContention on a final CAS conflict.
         Returns (instance, endpoint, allocation_workload). Caller records allocation_workload for release.
         """
         ...

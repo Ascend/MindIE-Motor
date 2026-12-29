@@ -10,7 +10,7 @@
 
 //! Stable integer status codes returned across the C ABI.
 //!
-//! The numbering matches `docs/zh/design/coordinator_scheduler_rust.md` §8.4. Schema-4 CAS
+//! The numbering matches `docs/zh/design/coordinator_scheduler_rust.md`. Schema-7 commit
 //! returns Changed / Blocked / SlotInvalid on the allocate/release hot path.
 
 /// C ABI status code (`shm_status`).
@@ -25,3 +25,5 @@ pub const NOT_ATTACHED: ShmStatus = 5;
 pub const NO_SPACE: ShmStatus = 6;
 pub const SYSCALL: ShmStatus = 7;
 pub const BAD_ARG: ShmStatus = 8;
+pub const OVERFLOW: ShmStatus = 9;
+pub const UNSUPPORTED_ATOMICS: ShmStatus = 10;

@@ -9,9 +9,9 @@
 # See the Mulan PSL v2 for more details.
 
 """
-WorkloadSharedMemoryOwner: Mgmt-side schema-4 membership snapshot via the Rust .so.
+WorkloadSharedMemoryOwner: Mgmt-side schema-7 membership snapshot via the Rust .so.
 
-Token allocate/release is done by Infer Workers with per-slot CAS; this owner only
+Token allocate/release is done by Infer Workers with tagged CAS; this owner only
 creates the segment, snapshots membership (preserving in-flight tokens), heartbeats,
 and sets BLOCKED flags for the circuit breaker.
 """
@@ -84,7 +84,7 @@ def _lowest_free_slot(used: set[int], max_entries: int) -> int | None:
 
 
 class WorkloadSharedMemoryOwner:
-    """Mgmt-side schema-4 SHM owner. Membership snapshot + heartbeat + BLOCKED flags."""
+    """Mgmt-side schema-7 SHM owner. Membership snapshot + heartbeat + BLOCKED flags."""
 
     def __init__(
         self,
@@ -102,6 +102,7 @@ class WorkloadSharedMemoryOwner:
         self._native = native if native is not None else WorkloadShm.create_v4(name, max_entries)
         self._slot_map: dict[tuple[int, int], int] = {}
         self._generation: dict[tuple[int, int], int] = {}
+        self._identities: dict[tuple[int, int], tuple] = {}
         self._circuit_blocked: set[int] = set()
         self._recovery_blocked: set[int] = set()
 
@@ -112,8 +113,13 @@ class WorkloadSharedMemoryOwner:
 
     @property
     def native(self) -> WorkloadShm:
-        """Underlying schema-4 native handle (CAS / set_blocked)."""
+        """Underlying schema-7 native handle (commit / set_blocked)."""
         return self._native
+
+    @property
+    def epoch(self) -> str:
+        """Immutable mapping ID advertised alongside the reusable POSIX name."""
+        return self._native.epoch
 
     @property
     def instance_version(self) -> int:
@@ -156,6 +162,17 @@ class WorkloadSharedMemoryOwner:
             return
         entries = _collect_entries_and_slot_map(self._im, self._max_entries)[0]
         existing = self._load_existing_pairs()
+        for pair, (_slot, gen, _flags) in existing.items():
+            if gen > self._generation.get(pair, -1):
+                self._generation[pair] = gen
+        # A SET can replace the serving address without publishing an intervening
+        # deletion. Track immutable routing identity, never mutable endpoint objects.
+        identities = {
+            (instance.id, ep.id): (instance.job_name, instance.role, ep.ip, ep.business_port)
+            for instance in self._im.get_available_instances().values()
+            for pod in (instance.endpoints or {}).values()
+            for ep in (pod or {}).values()
+        }
         recovery_blocked = {
             instance.id for instance in self._im.get_available_instances().values() if instance.recovery_paused
         }
@@ -167,6 +184,10 @@ class WorkloadSharedMemoryOwner:
         assignments: dict[tuple[int, int], int] = {}
         for pair, slot in self._slot_map.items():
             if pair in live:
+                assignments[pair] = slot
+                used.add(slot)
+        for pair, (slot, _gen, _flags) in existing.items():
+            if pair in live and pair not in assignments and slot not in used:
                 assignments[pair] = slot
                 used.add(slot)
 
@@ -188,13 +209,19 @@ class WorkloadSharedMemoryOwner:
         for pair, slot in assignments.items():
             iid, eid = pair
             role, im_tokens = live[pair]
-            if pair in existing:
-                gen, flags = existing[pair]
+            # Only compare routing identity for pairs already recorded by this owner;
+            # adopting an external native handle must preserve existing live slots.
+            identity_unchanged = pair not in self._identities or self._identities[pair] == identities.get(pair)
+            if pair in existing and identity_unchanged:
+                _existing_slot, gen, flags = existing[pair]
                 self._generation[pair] = gen
                 # Tokens are Worker-owned; native write_entry_v4 leaves them in place.
                 v4[slot] = (iid, eid, role, gen, flags | FLAG_VALID, 0.0)
             else:
-                gen = self._generation.get(pair, -1) + 1
+                existing_gen = existing[pair][1] if pair in existing else -1
+                gen = max(self._generation.get(pair, -1), existing_gen) + 1
+                if gen >= 1 << 32:
+                    raise OverflowError("Workload generation exhausted; recreate the segment")
                 self._generation[pair] = gen
                 v4[slot] = (iid, eid, role, gen, FLAG_VALID, im_tokens)
             iid, eid, role, gen, flags, tokens = v4[slot]
@@ -203,28 +230,26 @@ class WorkloadSharedMemoryOwner:
             elif iid in self._recovery_blocked:
                 flags &= ~FLAG_BLOCKED
             v4[slot] = (iid, eid, role, gen, flags, tokens)
-        self._slot_map = assignments
         self._native.write_snapshot_v4(v4, bump_instance_version=True)
+        self._slot_map = assignments
+        self._identities = identities
         self._recovery_blocked = recovery_blocked
 
-    def _load_existing_pairs(self) -> dict[tuple[int, int], tuple[int, int]]:
-        """Read current VALID slots: (iid, eid) -> (generation, flags)."""
-        out: dict[tuple[int, int], tuple[int, int]] = {}
+    def _load_existing_pairs(self) -> dict[tuple[int, int], tuple[int, int, int]]:
+        """Read current VALID slots: (iid, eid) -> (slot, generation, flags)."""
+        out: dict[tuple[int, int], tuple[int, int, int]] = {}
         if self._native is None:
             return out
-        try:
-            header = self._native.read_header()
-        except (NativeWorkloadShmError, OSError, ValueError):
-            return out
-        count = int(header.get("entry_count", 0) or 0)
+        # A read error cannot establish retirement. Let the server retry the snapshot
+        # instead of seeding a still-live generation with zero tokens.
+        header = self._native.read_header()
+        count = int(header["entry_count"])
         for slot in range(count):
-            try:
-                entry = self._native.load_entry(slot)
-            except NativeWorkloadShmError:
-                continue
+            entry = self._native.load_entry(slot)
             if not (int(entry.get("flags", 0)) & FLAG_VALID):
                 continue
             out[(int(entry["instance_id"]), int(entry["endpoint_id"]))] = (
+                slot,
                 int(entry["generation"]),
                 int(entry["flags"]),
             )
@@ -233,7 +258,7 @@ class WorkloadSharedMemoryOwner:
     def read_endpoint_workload(self) -> dict[tuple[int, int], tuple[float, int, int]]:
         """Read current per-(iid, eid) workload from the workload SHM.
 
-        Infer Workers own the per-slot token counter and request tallies (CAS
+        Infer Workers own the per-slot token counter and request tallies (atomic
         allocate/release); Mgmt's ``endpoint.workload`` ledger is never updated
         from SHM, so metrics that need live load must read it here.
 

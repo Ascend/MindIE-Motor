@@ -4187,3 +4187,45 @@ async def test_runtime_guard_probe_does_not_retry_failed_decode_request(monkeypa
     assert outcome.failures == 1
     assert len(decode.requests) == 1
     assert config.exception_config.transport_retry_limit == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["recover", "persistent", "no_match", "cancel"])
+async def test_decode_retries_only_uncommitted_cas_contention(outcome):
+    from motor.coordinator.domain.scheduling import DecodeAllocationContention
+
+    config = _config()
+    req = RequestInfo(req_id="busy", req_data={"model": "m"}, api="v1/completions", req_len=3)
+    scheduler = _Scheduler()
+    router = UnifiedPDRouter(req, config, scheduler=scheduler, request_manager=RequestManager(config))
+    router.is_meta = True
+    record = AsyncMock(return_value=True)
+    router._request_manager.add_req_attempt_workload = record
+    success = await scheduler.select_and_allocate(PDRole.ROLE_D, req)
+    busy = DecodeAllocationContention("CAS contention")
+    responses = {"recover": [busy, success], "persistent": [busy, busy], "no_match": [None], "cancel": [busy]}
+    allocate = AsyncMock(side_effect=responses[outcome])
+    scheduler.select_and_allocate = allocate
+
+    async def prepare():
+        return await router._prepare_attempt_resource(PDRole.ROLE_D, 1, required_engine_type="sglang")
+
+    with patch("motor.coordinator.router.strategies.unified_pd.asyncio.sleep", new_callable=AsyncMock) as sleep:
+        if outcome == "recover":
+            assert (await prepare()).instance.id == scheduler.d.id
+        elif outcome == "cancel":
+            sleep.side_effect = asyncio.CancelledError()
+            with pytest.raises(asyncio.CancelledError):
+                await prepare()
+        else:
+            with pytest.raises(HTTPException) as error:
+                await prepare()
+            assert error.value.status_code == 503
+            assert ("CAS contention" in error.value.detail) == (outcome == "persistent")
+            assert req.state == ReqState.EXCEPTION
+            assert req.trace_obj.meta_error_message == error.value.detail
+        assert sleep.await_count == int(outcome != "no_match")
+    assert allocate.await_count == (2 if outcome in ("recover", "persistent") else 1)
+    assert all(call == allocate.await_args_list[0] for call in allocate.await_args_list)
+    assert allocate.await_args.kwargs["required_engine_type"] == "sglang"
+    assert record.await_count == int(outcome == "recover")

@@ -19,6 +19,7 @@ from motor.coordinator.domain.workload_calculator import (
 )
 from motor.coordinator.router.workload import WorkloadActionHandler
 from motor.coordinator.domain import ScheduledResource
+from motor.coordinator.domain.scheduling import AllocatedWorkload, AllocationTicket
 from motor.common.resources.endpoint import Endpoint, EndpointStatus
 
 
@@ -173,6 +174,21 @@ class TestWorkloadActionHandler:
             status=EndpointStatus.NORMAL,
         )
         return ScheduledResource(instance=instance, endpoint=endpoint)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("attempt_seq", [None, 2])
+    async def test_release_preserves_allocation_identity(self, mock_request_manager, valid_resource, attempt_seq):
+        ticket = AllocationTicket(43, 1, 1, 27, 0, 12)
+        receipt = AllocatedWorkload(active_tokens=12, ticket=ticket)
+        mock_request_manager.get_req_workload = AsyncMock(return_value=receipt)
+        mock_request_manager.get_req_attempt_workload = AsyncMock(return_value=receipt)
+        change, _ = await WorkloadActionHandler(mock_request_manager).compute_and_update(
+            valid_resource, "req-1", WorkloadAction.RELEASE_TOKENS, MagicMock(), attempt_seq=attempt_seq
+        )
+        assert change.ticket == ticket
+        assert change.active_tokens == -12
+        assert change.model_dump() == {"active_tokens": -12}
+        assert receipt.active_tokens == 12
 
     @pytest.mark.asyncio
     async def test_compute_and_update_allocation_success(self, mock_request_manager, valid_resource):

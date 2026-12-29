@@ -24,7 +24,7 @@ from motor.common.resources.endpoint import Endpoint, Workload, EndpointStatus, 
 from motor.config.coordinator import CoordinatorConfig
 from motor.coordinator.domain import InstanceReadiness
 from motor.coordinator.domain.instance_manager import InstanceManager
-from motor.coordinator.domain.scheduling import UpdateWorkloadParams
+from motor.coordinator.domain.scheduling import DecodeAllocationContention, UpdateWorkloadParams
 from motor.coordinator.domain.scheduling_constraint import SchedulingConstraint
 from motor.coordinator.domain.agent_hint import PriorityControl, PriorityHint
 from motor.coordinator.models.request import RequestInfo
@@ -1023,7 +1023,7 @@ def _seed_shm_tokens(writer: WorkloadSharedMemoryOwner, instance_id: int, endpoi
     for slot in range(int(header.get("entry_count", 0) or 0)):
         entry = writer.native.load_entry(slot)
         if int(entry["instance_id"]) == instance_id and int(entry["endpoint_id"]) == endpoint_id:
-            status, actual = writer.native.cas_add(instance_id, endpoint_id, int(entry["generation"]), 0.0, tokens)
+            status, actual = writer.native.cas_add(instance_id, endpoint_id, entry["slot_tag"], 0.0, tokens, slot=slot)
             assert status == STATUS_OK
             assert actual == tokens
             return
@@ -1583,7 +1583,7 @@ class TestSelectAndAllocateCas:
                     role=PDRole.ROLE_P,
                     req_id="req-rel",
                     workload_action=WorkloadAction.RELEASE_TOKENS,
-                    workload_change=Workload(active_tokens=-committed.active_tokens),
+                    workload_change=committed.model_copy(update={"active_tokens": -committed.active_tokens}),
                 )
             )
             assert ok is True
@@ -1629,7 +1629,7 @@ class TestSelectAndAllocateCas:
                         role=PDRole.ROLE_P,
                         req_id="req-relp",
                         workload_action=WorkloadAction.RELEASE_TOKENS,
-                        workload_change=Workload(active_tokens=-committed.active_tokens),
+                        workload_change=committed.model_copy(update={"active_tokens": -committed.active_tokens}),
                     )
                 )
                 assert ok is True
@@ -2460,7 +2460,7 @@ async def test_manage_request_keeps_pin_on_load_gated_instance():
     native = Mock()
     native.cas_add.side_effect = lambda *args, **kwargs: (STATUS_OK, args[3] + args[4])
     client._workload_reader = Mock(native=native)
-    client._workload_reader.entry_meta.return_value = {"generation": 1, "slot": 0, "flags": 2}
+    client._workload_reader.entry_meta.return_value = {"slot_tag": 1, "slot": 0, "flags": 2}
     await client._cache.replace_all(PDRole.ROLE_P, [instance_one, instance_two])
     request = RequestInfo(
         req_id="req-manage-pin",
@@ -2589,3 +2589,113 @@ async def test_concurrent_repin_to_other_instance_re_resolves_affinity():
     assert runtime.resolve.call_count == 3
     assert runtime.drop_session_if_instance.call_count == 1
     client._select_endpoint_candidates_with_policy.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace", ["readd", "address", "segment"])
+async def test_delayed_release_cannot_debit_replacement(native_lib, replace):
+    """A refreshed reader must never lend the new generation to an old request."""
+    im = InstanceManager(CoordinatorConfig())
+    inst = _make_cas_instance(1, 10)
+    await im.refresh_instances(EventType.ADD, [inst])
+    client, writer = await _client_with_shm(im, _cas_shm_name("ticket"))
+    try:
+        req = RequestInfo(req_id="old", req_data={}, req_len=4, api="completions", token_ids=[1, 2, 3, 4])
+        _, _, committed = await client.select_and_allocate(PDRole.ROLE_P, req)
+        assert committed.active_tokens > 0
+        if replace == "readd":
+            await im.refresh_instances(EventType.DEL, [inst])
+            writer.write_snapshot()
+            await im.refresh_instances(EventType.ADD, [_make_cas_instance(1, 10)])
+        elif replace == "address":
+            replacement = _make_cas_instance(1, 10)
+            replacement.get_all_endpoints(True)[0].ip = "10.0.0.2"
+            await im.refresh_instances(EventType.SET, [replacement])
+        else:
+            name = writer.shm_name
+            writer.release()
+            im = InstanceManager(CoordinatorConfig())
+            await im.refresh_instances(EventType.ADD, [_make_cas_instance(1, 10)])
+            writer = WorkloadSharedMemoryOwner(im, max_entries=8, shm_name=name)
+            client._transport.send_request = AsyncMock(
+                return_value=_build_mock_scheduler_response(
+                    data={"workload_shm_name": name, "workload_shm_epoch": writer.epoch}
+                )
+            )
+            await client.get_available_instances()
+            assert client._workload_reader.native.epoch == writer.epoch != committed.ticket.shm_epoch
+        writer.write_snapshot()
+        _seed_shm_tokens(writer, 1, 10, 100.0)
+        client._workload_reader.read_and_patch_cache(client._cache)
+        before = writer.native.load_entry(0)
+        assert await client.update_workload(
+            UpdateWorkloadParams(1, 10, PDRole.ROLE_P, "old", WorkloadAction.RELEASE_TOKENS, committed)
+        )
+        assert writer.native.load_entry(0) == before
+    finally:
+        client._workload_reader.detach()
+        writer.release()
+
+
+@pytest.mark.asyncio
+async def test_cache_failure_after_commit_keeps_original_release_ticket(native_lib, monkeypatch):
+    del native_lib
+    im = InstanceManager(CoordinatorConfig())
+    await im.refresh_instances(EventType.ADD, [_make_cas_instance(1, 10)])
+    client, writer = await _client_with_shm(im, _cas_shm_name("ack"))
+    try:
+        native = client._workload_reader.native
+        allocate = native.cas_add
+
+        def commit_then_break_cache(*args, **kwargs):
+            result = allocate(*args, **kwargs)
+            monkeypatch.setattr(client._cache, "patch_workload_from_shm", Mock(side_effect=RuntimeError("cache")))
+            return result
+
+        monkeypatch.setattr(native, "cas_add", commit_then_break_cache)
+        req = RequestInfo(req_id="ack", req_data={}, req_len=1, api="completions", token_ids=[1])
+        _, _, committed = await client.select_and_allocate(PDRole.ROLE_P, req)
+        assert writer.native.load_entry(0)["request_count"] == 1
+        assert await client.update_workload(
+            UpdateWorkloadParams(1, 10, PDRole.ROLE_P, "ack", WorkloadAction.RELEASE_TOKENS, committed)
+        )
+        row = writer.native.load_entry(0)
+        assert (row["active_tokens"], row["request_count"], row["total_requests"]) == (0.0, 0, 1)
+    finally:
+        client._workload_reader.detach()
+        writer.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("constraint", ["engine", "capability"])
+async def test_constrained_decode_distinguishes_contention_from_no_match(native_lib, monkeypatch, constraint):
+    from motor.coordinator.scheduler.runtime import scheduler_client
+    from motor.coordinator.scheduler.runtime.workload_shm.native import STATUS_CHANGED
+
+    del native_lib
+    im = InstanceManager(CoordinatorConfig())
+    instance = _make_cas_instance(1, 10)
+    instance.role = PDRole.ROLE_D
+    instance.engine_type = "vllm"
+    instance.dispatch_capabilities = ["decode_colocation"]
+    if constraint == "engine":
+        key, match, missing = "required_engine_type", "vllm", "sglang"
+    else:
+        key, match, missing = "required_dispatch_capability", "decode_colocation", "unknown"
+    await im.refresh_instances(EventType.ADD, [instance])
+    client, writer = await _client_with_shm(im, _cas_shm_name("busy"))
+    try:
+        await client._cache.replace_all(PDRole.ROLE_D, [instance])
+        req = RequestInfo(req_id="busy", req_data={}, req_len=4, api="completions", token_ids=[1, 2, 3, 4])
+        commit = Mock(return_value=(STATUS_CHANGED, 0.0))
+        monkeypatch.setattr(client._workload_reader.native, "cas_add", commit)
+        monkeypatch.setattr(scheduler_client, "_MAX_CAS_ALLOCATE_ATTEMPTS", 2)
+        with pytest.raises(DecodeAllocationContention):
+            await client.select_and_allocate(PDRole.ROLE_D, req, **{key: match})
+        assert commit.call_count == 2
+        assert writer.native.load_entry(0)["request_count"] == 0
+        assert await client.select_and_allocate(PDRole.ROLE_D, req, **{key: missing}) is None
+        assert commit.call_count == 2
+    finally:
+        client._workload_reader.detach()
+        writer.release()

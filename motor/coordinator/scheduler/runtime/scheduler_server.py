@@ -221,6 +221,7 @@ class _SchedulerRequestDispatcher:
         }
         if self._workload_writer:
             data["workload_shm_name"] = self._workload_writer.shm_name
+            data["workload_shm_epoch"] = self._workload_writer.epoch
         if self._kv_usage_writer:
             data["kv_usage_shm_name"] = self._kv_usage_writer.shm_name
         if self._sched_metrics_writer:

@@ -764,7 +764,7 @@ async def test_dynamic_bucket_allocation_preserves_role_specific_workload(role, 
         req_data={"messages": [{"role": "user", "content": content}]},
     )
     reader = Mock()
-    reader.entry_meta.return_value = {"generation": 1, "flags": 0}
+    reader.entry_meta.return_value = {"slot_tag": 1, "slot": 0, "flags": 0}
     reader.native.cas_add.return_value = (STATUS_OK, 100.0 + expected_tokens)
     with (
         _open_bucket_client([instance]) as client,
@@ -796,7 +796,7 @@ async def test_dynamic_bucket_prepares_local_token_ids_when_render_disabled():
     tokenizer = Mock()
     tokenizer.encode.return_value = [1] * _SHORT_LENGTH
     reader = Mock()
-    reader.entry_meta.return_value = {"generation": 1, "flags": 0}
+    reader.entry_meta.return_value = {"slot_tag": 1, "slot": 0, "flags": 0}
     reader.native.cas_add.return_value = (STATUS_OK, 100.0 + _SHORT_LENGTH)
 
     with (
@@ -834,7 +834,7 @@ async def test_dynamic_bucket_explicit_target_prepares_local_token_ids_when_rend
     tokenizer = Mock()
     tokenizer.encode.return_value = [1] * _SHORT_LENGTH
     reader = Mock()
-    reader.entry_meta.return_value = {"generation": 1, "flags": 0}
+    reader.entry_meta.return_value = {"slot_tag": 1, "slot": 0, "flags": 0}
     reader.native.cas_add.return_value = (STATUS_OK, 100.0 + _SHORT_LENGTH)
 
     with (
@@ -892,7 +892,7 @@ async def test_dynamic_bucket_request_full_chain():
     ]
     request = _request(length=3072, token_ids=[1] * 3072)
     reader = Mock()
-    reader.entry_meta.return_value = {"generation": 1, "flags": 0}
+    reader.entry_meta.return_value = {"slot_tag": 1, "slot": 0, "flags": 0}
     reader.native.cas_add.return_value = (STATUS_OK, 3072.0)
 
     with _open_bucket_client(

@@ -135,7 +135,8 @@ class WorkloadActionHandler:
                     "Request %s attempt %s not allocated for role %s, tokens release ignored", req_id, attempt_seq, role
                 )
                 return (None, None)
-            workload_change = Workload(active_tokens=-current_workload.active_tokens)
+            # Preserve the scheduler's immutable allocation ticket across normal and PD releases.
+            workload_change = current_workload.model_copy(update={"active_tokens": -current_workload.active_tokens})
             # Keep the local record until the scheduler ACKs the release (finalize_release), so a
             # failed/cancelled RPC can recompute and resend. The caller must mark the release done
             # atomically with the CAS ACK (before finalize_release) so this path is only reachable

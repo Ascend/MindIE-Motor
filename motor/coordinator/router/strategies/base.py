@@ -324,7 +324,7 @@ class BaseRouter(ABC):
                 role=key[-1],
                 req_id=self.req_info.req_id,
                 workload_action=WorkloadAction.RELEASE_TOKENS,
-                workload_change=Workload(active_tokens=-workload.active_tokens),
+                workload_change=workload.model_copy(update={"active_tokens": -workload.active_tokens}),
             )
             t_rel = time.perf_counter()
             try:
@@ -551,9 +551,7 @@ class BaseRouter(ABC):
         allocate_workload: Workload,
     ) -> bool:
         """Undo a scheduler allocation if local request workload bookkeeping fails."""
-        rollback_workload = Workload(
-            active_tokens=-allocate_workload.active_tokens,
-        )
+        rollback_workload = allocate_workload.model_copy(update={"active_tokens": -allocate_workload.active_tokens})
         params = UpdateWorkloadParams(
             instance_id=instance.id,
             endpoint_id=endpoint.id,

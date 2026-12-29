@@ -470,11 +470,49 @@ async def scheduler_with_pool(spec=None, scheduler_type="load_balance", role=PDR
     native = Mock()
     native.cas_add.side_effect = lambda *args, **kwargs: (STATUS_OK, args[3] + args[4])
     client._workload_reader = Mock(native=native)
-    client._workload_reader.entry_meta.return_value = {"generation": 1, "slot": 0, "flags": 2}
+    client._workload_reader.entry_meta.return_value = {"slot_tag": 1, "slot": 0, "flags": 2}
     request = RequestInfo(
         req_id="test", req_data={"model": "model"}, req_len=10, api="v1/chat/completions", token_ids=list(range(10))
     )
     return client, native, request
+
+
+@pytest.mark.asyncio
+async def test_rank_external_policy_falls_back_when_reader_is_detached(plugin_distribution, monkeypatch):
+    client, _, request = await scheduler_with_pool(plugin_distribution)
+    runner = client._policy_runners["prefill"]
+    rank = AsyncMock()
+    monkeypatch.setattr(runner, "rank", rank)
+    client._workload_reader = None
+    try:
+        assert await client._rank_external_policy(PDRole.ROLE_P, request, None, None, set(), 1) is None
+        assert runner._fallback_reasons["snapshot_error"] == 1
+        rank.assert_not_awaited()
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_allocation_retry_records_failure_when_mapping_changes(monkeypatch):
+    client, native, request = await scheduler_with_pool()
+    replacement = Mock()
+    obs = Mock()
+    monkeypatch.setattr("motor.coordinator.scheduler.runtime.scheduler_client.get_scheduling_obs_metrics", lambda: obs)
+    native.cas_add.side_effect = None
+    native.cas_add.return_value = (STATUS_CHANGED, 0.0)
+
+    async def refresh(_role):
+        if native.cas_add.called:
+            client._workload_reader.native = replacement
+
+    client._refresh_cache_from_workload_reader.side_effect = refresh
+    try:
+        assert await client.select_and_allocate(PDRole.ROLE_P, request) is None
+        native.cas_add.assert_called_once()
+        replacement.cas_add.assert_not_called()
+        assert obs.record_allocate.call_args.args[:2] == (PDRole.ROLE_P, "failed")
+    finally:
+        await client.disconnect()
 
 
 @pytest.mark.asyncio
@@ -877,20 +915,27 @@ async def test_shutdown_interrupts_busy_plugin_and_cooldown_recovers(plugin_dist
 
 
 @pytest.mark.asyncio
-async def test_membership_change_while_ranking_falls_back(plugin_distribution):
+@pytest.mark.parametrize("reattach", [False, True])
+async def test_membership_change_while_ranking_falls_back(plugin_distribution, reattach):
     from motor.coordinator.scheduler.policy.api import RankedCandidate
 
     client, native, request = await scheduler_with_pool(plugin_distribution)
 
     async def rank_and_replace_slot(snapshot):
-        client._workload_reader.entry_meta.return_value = {"generation": 2, "slot": 0, "flags": 2}
+        if reattach:
+            client._workload_reader.native = Mock()
+            client._workload_reader.native.cas_add.side_effect = native.cas_add.side_effect
+        else:
+            client._workload_reader.entry_meta.return_value = {"slot_tag": 2, "slot": 0, "flags": 2}
         return (RankedCandidate(CandidateId(2, 0), 0.0),)
 
     client._policy_runners["prefill"].rank = AsyncMock(side_effect=rank_and_replace_slot)
     try:
         result = await client.select_and_allocate(PDRole.ROLE_P, request)
         assert result[0].id == 1
-        assert native.cas_add.call_args.args[2] == 2
+        if reattach:
+            native.cas_add.assert_not_called()
+        assert client._workload_reader.native.cas_add.call_args.args[2] == (1 if reattach else 2)
         assert client._policy_runners["prefill"]._counts["fallbacks"] == 1
     finally:
         await client.disconnect()
@@ -924,7 +969,7 @@ async def test_real_plugin_with_native_shm_allocation_and_release(plugin_distrib
         for slot in range(owner.native.read_header()["entry_count"]):
             meta = owner.native.load_entry(slot)
             if meta["instance_id"] == 2:
-                assert owner.native.cas_add(2, 0, meta["generation"], 0.0, 50.0)[0] == STATUS_OK
+                assert owner.native.cas_add(2, 0, meta["slot_tag"], 0.0, 50.0, slot=slot)[0] == STATUS_OK
         reader.read_and_patch_cache(client._cache, role=PDRole.ROLE_P)
         await client._policy_runners["prefill"].start()
         result = await client.select_and_allocate(PDRole.ROLE_P, request)

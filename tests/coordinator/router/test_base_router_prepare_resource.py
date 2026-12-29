@@ -22,6 +22,7 @@ from motor.common.resources.endpoint import Endpoint, EndpointStatus, Workload, 
 from motor.common.resources.instance import Instance, InsStatus, PDRole, ParallelConfig
 from motor.config.coordinator import CoordinatorConfig
 from motor.coordinator.domain import ScheduledResource
+from motor.coordinator.domain.scheduling import AllocatedWorkload, AllocationTicket
 from motor.coordinator.models.request import ReqState, RequestInfo
 from motor.coordinator.router.strategies.base import BaseRouter
 
@@ -143,7 +144,8 @@ async def test_prepare_resource_rolls_back_when_bookkeeping_cancelled():
     config.exception_config.max_retry = 1
     req_info = _make_req_info()
     resource = _make_resource(PDRole.ROLE_E)
-    allocated_workload = Workload(active_tokens=12)
+    ticket = AllocationTicket(98, 1, 10, 4, 2, 12)
+    allocated_workload = AllocatedWorkload(active_tokens=12, ticket=ticket)
 
     scheduler = MagicMock()
     scheduler.select_and_allocate = AsyncMock(return_value=(resource.instance, resource.endpoint, allocated_workload))
@@ -157,15 +159,17 @@ async def test_prepare_resource_rolls_back_when_bookkeeping_cancelled():
 
     scheduler.update_workload.assert_called_once()
     params = scheduler.update_workload.call_args.args[0]
-    assert params.workload_change == Workload(active_tokens=-12)
+    assert params.workload_change.active_tokens == -12
+    assert params.workload_change.ticket == ticket
 
 
 @pytest.mark.asyncio
 async def test_reclaim_residual_workloads_releases_and_logs(caplog):
     caplog.set_level(logging.ERROR, logger=_ROUTER_LOGGER)
     router = _make_router()
+    ticket = AllocationTicket(98, 1, 10, 4, 2, 7)
     router._request_manager.pop_residual_workloads = AsyncMock(
-        return_value=[(("req-1", PDRole.ROLE_P), Workload(active_tokens=7), (1, 10))]
+        return_value=[(("req-1", PDRole.ROLE_P), AllocatedWorkload(active_tokens=7, ticket=ticket), (1, 10))]
     )
     router._scheduler.update_workload = AsyncMock(return_value=True)
 
@@ -177,7 +181,8 @@ async def test_reclaim_residual_workloads_releases_and_logs(caplog):
     assert params.endpoint_id == 10
     assert params.role == PDRole.ROLE_P
     assert params.workload_action == WorkloadAction.RELEASE_TOKENS
-    assert params.workload_change == Workload(active_tokens=-7)
+    assert params.workload_change.active_tokens == -7
+    assert params.workload_change.ticket == ticket
     assert any(
         rec.levelno >= logging.ERROR and "Reclaiming orphan workload" in rec.getMessage() for rec in caplog.records
     )
