@@ -1185,14 +1185,11 @@ class MetricsCollector(ThreadSafeSingleton):
 
         # Step 2: parse metrics text to format data for all instances/endpoints.
         if not self._parse_metrics(collects):
+            self._motor_computer.reset_planner_baselines()
             logger.error("[Metrics] Parse vllm server metrics failed.")
             return None
 
-        # Step 3: compute Motor-specific DP-level metrics (e.g. TPS) and
-        # inject them into each endpoint's metrics list.
-        self._motor_computer.compute_pre_aggregation(collects)
-
-        # Step 4: feed the CapacityPlanner on the collection cycle so its
+        # Step 3: feed raw counters to the planner before restart compensation. Its
         # signals advance even when no full view is scraped.  The full /
         # role views only render the planner's cached output.  A planner
         # failure must not kill the collection loop: log and keep the last
@@ -1200,10 +1197,15 @@ class MetricsCollector(ThreadSafeSingleton):
         with self._config_lock:
             metrics_config = self._prometheus_metrics_config
         try:
-            self._motor_computer.update_planner(collects, metrics_config)
+            # Keep missing roles in the demand baseline check without counting them as supply.
+            missing = {i: {"role": available_instances[i].role} for i in available_instances.keys() - collects.keys()}
+            self._motor_computer.update_planner(collects | missing, metrics_config)
         except Exception as e:
+            self._motor_computer.reset_planner_baselines()
             logger.error("[Metrics] CapacityPlanner update failed, keeping last output: %s", e)
 
+        # Step 4: keep restart compensation and exported TPS independent of planning.
+        self._motor_computer.compute_pre_aggregation(collects)
         return collects
 
     def _aggregate_collects_by_instance(

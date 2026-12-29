@@ -24,13 +24,14 @@ points:
 
 The HPA CapacityPlanner is fed on the collection path
 (``update_planner``, called from ``MetricsCollector._collect_metrics``
-right after ``compute_pre_aggregation``), so its snapshot interval
+before ``compute_pre_aggregation``), so its snapshot interval
 follows the collection cycle rather than any particular view's scrape
 cadence.  The full view (``compute_post_aggregation``) and the role
 view (``compute_role_utilization``) only render the planner's cached
 output.
 """
 
+import math
 import re
 import time
 from collections import Counter
@@ -223,6 +224,9 @@ _CUMULATIVE_COUNTERS: frozenset[str] = frozenset(
 # ---------------------------------------------------------------------------
 
 
+_PlannerCounters = dict[tuple[int, str, int, str], tuple[float, float, float]]
+
+
 class MotorMetricComputer:
     """Centralised computation of Motor-specific metrics.
 
@@ -254,6 +258,7 @@ class MotorMetricComputer:
         self._planner: CapacityPlanner | None = None
         self._planner_config: PlannerConfig | None = None
         self._last_planner_ts: float | None = None
+        self._planner_baselines: dict[str, _PlannerCounters] = {}
         self._planner_output: dict[str, float] = {}
         # One-shot WARNING flag: decode instances without usable
         # vllm:cache_config_info (KV constraint degraded).  Reset when K
@@ -291,6 +296,11 @@ class MotorMetricComputer:
             elif defn.compute_type == "pd_ratio":
                 self._compute_pd_ratio(aggregate, collects, defn, metrics_config)
 
+    def reset_planner_baselines(self) -> None:
+        """Do not sample across a missed collection cycle."""
+        self._planner_baselines.clear()
+        self._last_planner_ts = None
+
     def update_planner(
         self,
         collects: dict[int, dict[str, Any]],
@@ -298,7 +308,7 @@ class MotorMetricComputer:
     ) -> None:
         """Feed one collection-cycle snapshot into the CapacityPlanner.
 
-        Called from ``MetricsCollector._collect_metrics`` right after
+        Called from ``MetricsCollector._collect_metrics`` before
         ``compute_pre_aggregation``, so the snapshot interval ``dt``
         (``time.monotonic()`` delta) follows the collection cycle; the
         first snapshot only establishes counter baselines inside the
@@ -308,6 +318,7 @@ class MotorMetricComputer:
         """
         planning_config = getattr(metrics_config, "capacity_planning", None)
         if planning_config is None:
+            self.reset_planner_baselines()
             return
 
         planner_config = PlannerConfig(
@@ -322,7 +333,7 @@ class MotorMetricComputer:
         if self._planner is None or planner_config != self._planner_config:
             self._planner = CapacityPlanner(planner_config)
             self._planner_config = planner_config
-            self._last_planner_ts = None
+            self.reset_planner_baselines()
             self._planner_output = {}
             self._pd_ratio_smoothed = None
 
@@ -330,7 +341,7 @@ class MotorMetricComputer:
         dt = 0.0 if self._last_planner_ts is None else max(now - self._last_planner_ts, 0.0)
         self._last_planner_ts = now
 
-        snapshot = _build_snapshot(collects, dt)
+        snapshot = _build_snapshot(collects, dt, self._planner_baselines)
         self._planner.update(snapshot)
         self._planner_output = self._planner.compute()
         self._warn_if_kv_info_missing(snapshot)
@@ -345,7 +356,7 @@ class MotorMetricComputer:
         available again (e.g. after an engine upgrade).
         """
         decode = snapshot.decode
-        if decode is None:
+        if decode is None or not decode.active_instances:
             return
         if decode.kv_tokens_per_instance_decode > 0.0:
             self._kv_info_missing_warned = False
@@ -635,13 +646,9 @@ class MotorMetricComputer:
 # Planner snapshot construction
 # ---------------------------------------------------------------------------
 
-# Role → (tokens counter, per-instance TPS gauge)
-_ROLE_COUNTERS: dict[str, tuple[str, str]] = {
-    PDRole.ROLE_P: ("vllm:prompt_tokens_total", "motor:prompt_tokens_per_second"),
-    PDRole.ROLE_D: (
-        "vllm:generation_tokens_total",
-        "motor:generation_tokens_per_second",
-    ),
+_ROLE_COUNTERS = {
+    PDRole.ROLE_P: "vllm:prompt_tokens_total",
+    PDRole.ROLE_D: "vllm:generation_tokens_total",
 }
 
 _NUM_GPU_BLOCKS_RE = re.compile(r'num_gpu_blocks="(\d+)"')
@@ -663,27 +670,24 @@ def _parse_kv_tokens_per_instance(label: str) -> float:
 def _build_snapshot(
     collects: dict[int, dict[str, Any]],
     dt: float,
+    previous: dict[str, _PlannerCounters],
 ) -> PlannerSnapshot:
-    """Aggregate the collects counters into a PlannerSnapshot.
-
-    All counter fields are role-level sums of the cumulative counters.  The
-    plain counters (request_success_total / tokens_total) are already
-    baseline-corrected by the counter_rate pass; the histogram ``_sum`` /
-    ``_count`` label rows are consumed raw and negative deltas caused by
-    engine restarts or scale-in are absorbed by the planner's hold-on-bad-
-    delta semantics.  A role without instances yields a None snapshot.
-    """
+    """Compare raw endpoint counters only across consecutive collections."""
     accumulators: dict[str, dict[str, Any]] = {}
-    for ins_data in collects.values():
+    current: dict[str, _PlannerCounters] = {}
+    for ins_id, ins_data in collects.items():
         role = ins_data.get("role", "")
-        counters = _ROLE_COUNTERS.get(role)
-        if counters is None:
+        tokens_name = _ROLE_COUNTERS.get(role)
+        if tokens_name is None:
             continue
-        tokens_name, tps_name = counters
+        baseline = previous.get(role, {})
+        samples = current.setdefault(role, {})
         acc = accumulators.setdefault(
             role,
             {
                 "instances": 0,
+                "continuous": True,
+                "has_pending_requests": False,
                 "instance_tps": [],
                 "request_success_total": 0.0,
                 "tokens_total": 0.0,
@@ -695,32 +699,62 @@ def _build_snapshot(
                 "kv_tokens_per_instance_decode": 0.0,
             },
         )
+        endpoints = ins_data.get("endpoints", {})
+        if not endpoints:
+            # A missed scrape interrupts demand sampling but contributes no observed supply.
+            acc["continuous"] = False
+            continue
         acc["instances"] += 1
         instance_tps = 0.0
-        for pod_info in ins_data.get("endpoints", {}).values():
+        complete = dt > 0
+        for ep_id, pod_info in endpoints.items():
             metrics: list[Metric] = pod_info.get("metrics", [])
-            acc["request_success_total"] += _get_counter_sum(metrics, "vllm:request_success_total") or 0.0
-            acc["tokens_total"] += _get_counter_sum(metrics, tokens_name) or 0.0
-            instance_tps += _get_counter_sum(metrics, tps_name) or 0.0
-            if role == PDRole.ROLE_P:
-                acc["prefill_time_sum"] += _histogram_row_sum(metrics, "vllm:request_prefill_time_seconds_sum")
-            else:
+            if role == PDRole.ROLE_D:
+                # Static KV capacity remains valid when dynamic counters are missing.
+                kv_tokens = _parse_cache_config_info(metrics)
+                if kv_tokens > 0.0:
+                    capacity = acc["kv_tokens_per_instance_decode"]
+                    acc["kv_tokens_per_instance_decode"] = kv_tokens if capacity <= 0.0 else min(capacity, kv_tokens)
+            key = (ins_id, ins_data.get("job_name", ""), ep_id, pod_info.get("pod_ip", ""))
+            sample = _endpoint_counters(metrics, tokens_name, role)
+            if sample is None:
+                complete = False
+                continue
+            samples[key] = sample
+            if not acc["has_pending_requests"]:
+                acc["has_pending_requests"] = any(
+                    value > 0
+                    for metric in metrics
+                    if metric.name in ("vllm:num_requests_running", "vllm:num_requests_waiting")
+                    for value in metric.value
+                )
+            requests, tokens, prefill_time = sample
+            acc["request_success_total"] += requests
+            acc["tokens_total"] += tokens
+            acc["prefill_time_sum"] += prefill_time
+            last = baseline.get(key)
+            if last is None or any(value < old for value, old in zip(sample, last)):
+                complete = False
+            elif dt > 0:
+                instance_tps += (tokens - last[1]) / dt
+            if role == PDRole.ROLE_D:
                 acc["queue_time_sum"] += _histogram_row_sum(metrics, "vllm:request_queue_time_seconds_sum")
                 acc["queue_time_count"] += _histogram_row_sum(metrics, "vllm:request_queue_time_seconds_count")
                 acc["decode_time_sum"] += _histogram_row_sum(metrics, "vllm:request_decode_time_seconds_sum")
                 acc["decode_time_count"] += _histogram_row_sum(metrics, "vllm:request_decode_time_seconds_count")
-                # Heterogeneous decode fleets: keep the minimum reported
-                # capacity so the KV constraint stays conservative.
-                kv_tokens = _parse_cache_config_info(metrics)
-                if kv_tokens > 0.0:
-                    current = acc["kv_tokens_per_instance_decode"]
-                    acc["kv_tokens_per_instance_decode"] = kv_tokens if current <= 0.0 else min(current, kv_tokens)
-        acc["instance_tps"].append(instance_tps)
+        if complete:
+            acc["instance_tps"].append(instance_tps)
+        else:
+            acc["continuous"] = False
 
     snapshots: dict[str, RoleSnapshot | None] = {"prefill": None, "decode": None}
     for role, acc in accumulators.items():
+        continuous = acc["continuous"] and current[role].keys() == previous.get(role, {}).keys()
         snapshots[role] = RoleSnapshot(
+            continuous=continuous,
+            has_pending_requests=acc["has_pending_requests"],
             active_instances=acc["instances"],
+            # A missing peer invalidates role totals, not the throughput of complete instances.
             instance_tps=acc["instance_tps"],
             request_success_total=acc["request_success_total"],
             tokens_total=acc["tokens_total"],
@@ -731,6 +765,8 @@ def _build_snapshot(
             decode_time_count=acc["decode_time_count"],
             kv_tokens_per_instance_decode=acc["kv_tokens_per_instance_decode"],
         )
+    previous.clear()
+    previous.update(current)
     return PlannerSnapshot(dt=dt, prefill=snapshots["prefill"], decode=snapshots["decode"])
 
 
@@ -756,14 +792,19 @@ def _get_defs_by_phase(phase: str) -> list[ComputedMetricDef]:
     return [d for d in _MOTOR_COMPUTED_METRICS if d.phase == phase]
 
 
-def _get_counter_sum(metrics: list[Metric], name: str) -> float | None:
-    """Return the sum of all label values for counter *name* in *metrics*,
-    or None if the counter is not present.
-    """
-    for m in metrics:
-        if m.name == name:
-            return float(sum(m.value))
-    return None
+def _endpoint_counters(metrics: list[Metric], tokens_name: str, role: str) -> tuple[float, float, float] | None:
+    requests = _find_metric(metrics, "vllm:request_success_total")
+    tokens = _find_metric(metrics, tokens_name)
+    if not requests or not requests.value or not tokens or not tokens.value:
+        return None
+    prefill_time = 0.0
+    if role == PDRole.ROLE_P:
+        prefill_time = _histogram_row_sum(metrics, "vllm:request_prefill_time_seconds_sum", math.nan)
+    # Missing timing invalidates capacity calibration, not the request and token deltas.
+    counters = (sum(requests.value), sum(tokens.value))
+    if not all(math.isfinite(value) and value >= 0 for value in counters):
+        return None
+    return (*counters, prefill_time if math.isfinite(prefill_time) and prefill_time >= 0 else math.nan)
 
 
 def _find_metric(metrics: list[Metric], name: str) -> Metric | None:
@@ -797,17 +838,16 @@ def _histogram_base_name(row_name: str) -> str | None:
     return None
 
 
-def _histogram_row_sum(metrics: list[Metric], row_name: str) -> float:
-    """Sum of the label rows named *row_name* (e.g. ``..._sum``) across the
-    base histogram metric, or 0.0 when the metric/rows are absent.
-    """
+def _histogram_row_sum(metrics: list[Metric], row_name: str, default: float = 0.0) -> float:
+    """Sum the label rows named *row_name* or return the default if absent."""
     base_name = _histogram_base_name(row_name)
     if base_name is None:
         return 0.0
     histogram = _find_metric(metrics, base_name)
     if histogram is None:
-        return 0.0
-    return float(sum(value for label, value in zip(histogram.label, histogram.value) if _label_base(label) == row_name))
+        return default
+    values = [value for label, value in zip(histogram.label, histogram.value) if _label_base(label) == row_name]
+    return float(sum(values)) if values else default
 
 
 # ---------------------------------------------------------------------------

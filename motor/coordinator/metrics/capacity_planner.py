@@ -24,9 +24,9 @@ Semantics:
 
 * The first valid sample initializes the corresponding EMA; afterwards
   ``value += alpha * (sample - value)``.
-* Ratio-like signals hold on zero counter increments: when a counter delta is
-  <= 0 (no progress, or a counter drop caused by scale-in), the affected EMAs
-  are not updated.
+* Continuous samples with zero request and token deltas decay the arrival
+  rate unless running or queued requests are reported. Mean length holds.
+  Discontinuous samples only rebuild the demand baseline.
 * Capacity estimates start from the configured prior (if any); a role counts as
   calibrated when its prior is positive or at least one valid sample was seen.
 * The decode capacity decay is bounded below by a floor:
@@ -83,9 +83,9 @@ class PlannerConfig:
 class RoleSnapshot:
     """Role-level counter and metadata snapshot for one planning interval."""
 
-    active_instances: int
+    active_instances: int  # Instances with endpoints scraped this cycle, even without a prior sample.
     instance_tps: list[float]  # prompt TPS (P) / generation TPS (D) per instance
-    request_success_total: float  # 角色级计数器和（baseline 已修正）
+    request_success_total: float  # 角色级原始计数器和
     tokens_total: float  # prompt (P) / generation (D) 计数器和
     prefill_time_sum: float = 0.0  # 仅 P
     queue_time_sum: float = 0.0  # 仅 D：排队时间累计计数器
@@ -93,6 +93,8 @@ class RoleSnapshot:
     decode_time_sum: float = 0.0  # 仅 D：decode 时间累计计数器
     decode_time_count: float = 0.0  # 仅 D：decode 时间样本数累计计数器
     kv_tokens_per_instance_decode: float = 0.0  # 仅 D：num_gpu_blocks × block_size，0=未知（P 侧暂不统计）
+    continuous: bool = True  # All expected endpoints have comparable counters across both cycles.
+    has_pending_requests: bool = False  # Running or queued requests can make no progress in one interval.
 
 
 @dataclass
@@ -137,18 +139,18 @@ class _DemandTracker:
     def update(self, snapshot: RoleSnapshot, dt: float) -> None:
         """Consume one role snapshot and update the EMAs from counter deltas.
 
-        Each counter delta is judged independently: a req delta <= 0 holds the
-        λ EMA, and a token delta <= 0 holds the L̄ EMA (zero increments, or
-        counter drops caused by scale-in, never feed negative samples into
-        the EMAs).
+        A confirmed idle interval decays arrival rate without changing mean
+        length. A discontinuity only establishes the next baseline.
         """
         lambda_sample = length_sample = None
-        if self._last_req is not None and self._last_tokens is not None and dt > 0.0:
+        if snapshot.continuous and self._last_req is not None and self._last_tokens is not None and dt > 0.0:
             lambda_sample, length_sample = self._rate_and_mean(
                 snapshot.request_success_total - self._last_req,
                 snapshot.tokens_total - self._last_tokens,
                 dt,
             )
+            if lambda_sample == 0.0 and snapshot.has_pending_requests:
+                lambda_sample = None
         self._seen = True
         self._last_req = snapshot.request_success_total
         self._last_tokens = snapshot.tokens_total
@@ -161,11 +163,11 @@ class _DemandTracker:
     def _rate_and_mean(req_delta: float, token_delta: float, dt: float) -> tuple[float | None, float | None]:
         """Derive (λ sample, L̄ sample) from counter deltas.
 
-        The λ sample depends only on req_delta and is produced when
-        req_delta > 0; the L̄ sample depends on both deltas and is produced
-        only when both are > 0.  A None entry signals that the corresponding
-        EMA holds its previous value.
+        Zero completed requests with ongoing token generation is not idle.
+        A None entry holds the corresponding EMA.
         """
+        if req_delta == 0 and token_delta == 0:
+            return 0.0, None
         lambda_sample = req_delta / dt if req_delta > 0.0 else None
         length_sample = token_delta / req_delta if req_delta > 0.0 and token_delta > 0.0 else None
         return lambda_sample, length_sample
@@ -243,8 +245,11 @@ class _CapacityEstimator:
             self._update_decode(snapshot)
 
     def _update_prefill(self, snapshot: RoleSnapshot) -> None:
+        if not math.isfinite(snapshot.prefill_time_sum):
+            self._last_prefill_time = None
+            return
         sample = None
-        if self._last_tokens is not None and self._last_prefill_time is not None:
+        if snapshot.continuous and self._last_tokens is not None and self._last_prefill_time is not None:
             token_delta = snapshot.tokens_total - self._last_tokens
             time_delta = snapshot.prefill_time_sum - self._last_prefill_time
             if token_delta > 0.0 and time_delta > 0.0:
@@ -313,7 +318,7 @@ class _KvWaitTracker:
     def update(self, snapshot: RoleSnapshot) -> None:
         """Consume one decode snapshot and update the W_kv EMA from counter deltas."""
         sampled = False
-        if self._last_queue_sum is not None and self._last_queue_count is not None:
+        if snapshot.continuous and self._last_queue_sum is not None and self._last_queue_count is not None:
             queue_mean = self._component_sample(
                 snapshot.queue_time_sum - self._last_queue_sum,
                 snapshot.queue_time_count - self._last_queue_count,
@@ -321,7 +326,7 @@ class _KvWaitTracker:
             if queue_mean is not None:
                 self._mean_queue = queue_mean
                 sampled = True
-        if self._last_decode_sum is not None and self._last_decode_count is not None:
+        if snapshot.continuous and self._last_decode_sum is not None and self._last_decode_count is not None:
             decode_mean = self._component_sample(
                 snapshot.decode_time_sum - self._last_decode_sum,
                 snapshot.decode_time_count - self._last_decode_count,
@@ -371,6 +376,7 @@ class CapacityPlanner:
         )
         self._prefill_instances = 0
         self._decode_instances = 0
+        self._decode_capacity_at_demand = self._decode_capacity.capacity_tps()
         self._decode_kv_tokens_per_instance = 0.0
         self._kv_wait = _KvWaitTracker(config.ema_alpha)
 
@@ -391,11 +397,19 @@ class CapacityPlanner:
             self._decode_tracker.update(snapshot.decode, snapshot.dt)
             self._decode_capacity.update(snapshot.decode)
             self._decode_instances = snapshot.decode.active_instances
+            # Healthy peers still calibrate capacity. Pair it with demand for
+            # scaling only when the whole role has comparable counters again.
+            if snapshot.decode.continuous:
+                self._decode_capacity_at_demand = self._decode_capacity.capacity_tps()
             # Sticky K: it is static per instance (num_gpu_blocks × block_size),
             # so a cycle where no decode instance exposes cache_config_info must
             # not drop the last known value (would flicker the KV constraint).
-            if snapshot.decode.kv_tokens_per_instance_decode > 0.0:
-                self._decode_kv_tokens_per_instance = snapshot.decode.kv_tokens_per_instance_decode
+            kv_tokens = snapshot.decode.kv_tokens_per_instance_decode
+            if kv_tokens > 0.0:
+                # A missing smaller instance must not raise the minimum K.
+                if not snapshot.decode.continuous and self._decode_kv_tokens_per_instance > 0.0:
+                    kv_tokens = min(kv_tokens, self._decode_kv_tokens_per_instance)
+                self._decode_kv_tokens_per_instance = kv_tokens
             self._kv_wait.update(snapshot.decode)
         else:
             self._decode_instances = 0
@@ -421,6 +435,9 @@ class CapacityPlanner:
         ``kv_demand_tokens`` is
         emitted only when K > 0.  ``*_utilization`` = D / (N_current · C) is
         emitted only when C > 0 and the role has active instances.
+        During a Decode sampling gap, replicas and utilization use the capacity
+        paired with the last continuous demand sample. The reported capacity
+        still reflects throughput observed on healthy instances.
         """
         out: dict[str, float] = {}
         prefill_demand = self._prefill_tracker.demand_tps()
@@ -439,7 +456,7 @@ class CapacityPlanner:
             out["capacity_calibrated_decode"] = self._decode_capacity.calibrated()
 
         prefill_required = self._required_by_throughput(prefill_demand, prefill_capacity)
-        decode_required_tp = self._required_by_throughput(decode_demand, decode_capacity)
+        decode_required_tp = self._required_by_throughput(decode_demand, self._decode_capacity_at_demand)
         decode_required_kv = 0
         if self._decode_kv_tokens_per_instance > 0.0:
             kv_demand = self._kv_demand_tokens()
@@ -460,7 +477,7 @@ class CapacityPlanner:
         prefill_utilization = self._utilization(prefill_demand, prefill_capacity, self._prefill_instances)
         if prefill_utilization is not None:
             out["prefill_utilization"] = prefill_utilization
-        decode_utilization = self._utilization(decode_demand, decode_capacity, self._decode_instances)
+        decode_utilization = self._utilization(decode_demand, self._decode_capacity_at_demand, self._decode_instances)
         if decode_utilization is not None:
             out["decode_utilization"] = decode_utilization
         return out

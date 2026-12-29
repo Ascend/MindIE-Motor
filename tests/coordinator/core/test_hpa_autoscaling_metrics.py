@@ -27,6 +27,7 @@ from motor.coordinator.metrics.aggregation_engine import SemanticAggregationEngi
 from motor.coordinator.metrics.hpa_contract import get_hpa_alias
 from motor.coordinator.metrics.metric_computer import (
     MotorMetricComputer,
+    _build_snapshot,
     _parse_kv_tokens_per_instance,
 )
 from motor.coordinator.metrics.metric_registry import MetricRegistry, MetricSemantic
@@ -202,11 +203,11 @@ def _two_cycle_collects():
 
 
 def _run_cycles(computer, collects_cycles, config):
-    """Run the collector flow per cycle: pre-aggregation → planner feed → post."""
+    """Run the collector flow per cycle: raw planner feed → pre-aggregation → post."""
     out = {}
     for collects in collects_cycles:
-        computer.compute_pre_aggregation(collects)
         computer.update_planner(collects, config)
+        computer.compute_pre_aggregation(collects)
         computer, out = _run_post_aggregation(collects, config, computer)
     return out
 
@@ -217,6 +218,119 @@ def _run_cycles(computer, collects_cycles, config):
 
 
 class TestPlannerPipeline:
+    def test_rejoin_and_missing_samples_do_not_contaminate_demand(self):
+        computer = MotorMetricComputer()
+        config = _make_config(decode_tps_capacity_prior=0.0)
+
+        def sample(ins_id, requests, tokens):
+            clock.monotonic.return_value += 1
+            # Reuse the same job name even when the instance id changes.
+            instance = _planner_instance("decode", requests, tokens, 1)
+            return _run_cycles(computer, [{ins_id: instance}], config)
+
+        with patch("motor.coordinator.metrics.metric_computer.time") as clock:
+            clock.monotonic.return_value = 0
+            sample(1, 10, 100)
+            active = sample(1, 12, 300)
+            assert active["motor:decode_capacity_tps"].value == [200]
+            for ins_id, requests, tokens in [(2, 9000, 900000), (2, 0, 0), (2, 1, float("nan")), (2, 4, 400)]:
+                held = sample(ins_id, requests, tokens)
+                assert held["motor:decode_capacity_tps"].value == [200]
+                assert held["motor:decode_demand_tps"].value == [200]
+            for state in ("running", "waiting"):
+                busy = _planner_instance("decode", 4, 400, 1)
+                busy["endpoints"][0]["metrics"].append(_gauge(f"vllm:num_requests_{state}", 1))
+                clock.monotonic.return_value += 1
+                held = _run_cycles(computer, [{2: busy}], config)
+                assert held["motor:decode_demand_tps"].value == [200]
+            idle = sample(2, 4, 400)
+            assert idle["motor:decode_demand_tps"].value == [140]
+
+    def test_missing_prefill_time_holds_capacity_but_not_demand(self):
+        computer = MotorMetricComputer()
+        config = _make_config()
+        with patch("motor.coordinator.metrics.metric_computer.time") as clock:
+            for tick, (requests, running) in enumerate([(0, 0), (1, 0), (1, 1), (1, 1)]):
+                clock.monotonic.return_value = tick
+                instance = _planner_instance("prefill", requests, requests * 100, 1)
+                instance["endpoints"][0]["metrics"].append(_gauge("vllm:num_requests_running", running))
+                out = _run_cycles(computer, [{1: instance}], config)
+                if tick:
+                    assert out["motor:prefill_demand_tps"].value == [100]
+                    assert out["motor:prefill_replicas_required"].value == [1]
+                    assert out["motor:prefill_capacity_tps"].value == [5000]
+
+    def test_collector_excludes_failed_scrapes_from_supply(self, monkeypatch):
+        collector = MetricsCollector()
+        computer = MotorMetricComputer()
+        available = {i: SimpleNamespace(role="decode") for i in (1, 2)}
+        monkeypatch.setattr(collector, "_motor_computer", computer)
+        monkeypatch.setattr(collector, "_prometheus_metrics_config", _make_config())
+        monkeypatch.setattr(collector, "_get_available_instances", lambda: (available, {}))
+        monkeypatch.setattr(collector, "_parse_metrics", lambda _: True)
+
+        with patch("motor.coordinator.metrics.metric_computer.time") as clock:
+            # Cumulative requests per responding instance, utilization, required replicas.
+            cycles = [
+                ((0, 0), 0.0, 0),
+                ((10, 10), 0.5, 2),
+                ((50,), 1.0, 2),
+                ((90,), 1.0, 2),
+                ((), None, 2),
+                ((100, 50), 0.5, 2),
+                ((110, 60), 0.25, 1),
+            ]
+            for tick, (requests, utilization, replicas) in enumerate(cycles):
+                clock.monotonic.return_value = tick
+                data = {i: _planner_instance("decode", n, n * 100, i) for i, n in enumerate(requests, 1)}
+                monkeypatch.setattr(collector, "_fetch_instance_metrics", lambda _, data=data: data)
+                assert collector._collect_metrics() == data
+                assert computer._planner_output["decode_demand_tps"] == (2000 if tick else 0)
+                assert computer._planner_output["decode_capacity_tps"] == (4000 if tick >= 2 else 2000)
+                assert computer._planner_output["decode_replicas_required"] == replicas
+                assert computer._planner_output.get("decode_utilization") == utilization
+
+        with patch.object(computer, "update_planner", side_effect=RuntimeError):
+            collector._collect_metrics()
+        assert not computer._planner_baselines
+        collector._collect_metrics()
+        assert computer._planner_baselines
+        monkeypatch.setattr(collector, "_parse_metrics", lambda _: False)
+        assert collector._collect_metrics() is None
+        assert not computer._planner_baselines
+
+    def test_missing_decode_counter_keeps_smallest_kv_capacity(self):
+        small = _planner_instance("decode", 1, 100, 1, cache_config_label=_CACHE_CONFIG_LABEL)
+        small["endpoints"][0]["metrics"].pop(0)
+        large = _planner_instance("decode", 1, 100, 2, cache_config_label=_CACHE_CONFIG_LABEL.replace("1000", "4000"))
+        snapshot = _build_snapshot({1: small, 2: large}, 1.0, {})
+        assert snapshot.decode.kv_tokens_per_instance_decode == 128000
+
+    def test_pod_change_resets_only_its_own_capacity_baseline(self):
+        computer = MotorMetricComputer()
+        config = _make_config(decode_tps_capacity_prior=0.0)
+        with patch("motor.coordinator.metrics.metric_computer.time") as clock:
+            for i, (ip, tokens, expected) in enumerate(
+                [("10.0.0.1", 100, 0), ("10.0.0.1", 300, 200), ("10.0.0.2", 900000, 200), ("10.0.0.2", 900300, 300)]
+            ):
+                clock.monotonic.return_value = i
+                instance = _planner_instance("decode", i, tokens, 1)
+                instance["endpoints"][0]["pod_ip"] = ip
+                peer = _planner_instance("decode", i, 900000, 2) if i == 3 else {"role": "decode", "endpoints": {}}
+                out = _run_cycles(computer, [{1: instance, 2: peer}], config)
+                assert out["motor:decode_capacity_tps"].value == [expected]
+
+    def test_incomplete_dp_samples_never_set_capacity(self):
+        computer = MotorMetricComputer()
+        config = _make_config(decode_tps_capacity_prior=0.0)
+        # One DP loses a sample and must rebuild its baseline on recovery.
+        for tokens in (100, None, 900000):
+            instance = _planner_instance("decode", 1, tokens or 0, 1)
+            other = _planner_instance("decode", 1, tokens or 200, 1)
+            instance["endpoints"][1] = other["endpoints"][0] if tokens else {"metrics": []}
+            out = _run_cycles(computer, [{1: instance}], config)
+            assert out["motor:decode_capacity_tps"].value == [0]
+
     def test_full_pipeline_emits_planner_metrics(self):
         """collects → compute_post_aggregation → aggregate 含新指标。"""
         computer = MotorMetricComputer()
@@ -355,8 +469,8 @@ class TestPlannerPipeline:
             ]
         )
         for collects in (cycle1, cycle2):
-            computer.compute_pre_aggregation(collects)
             computer.update_planner(collects, cfg)
+            computer.compute_pre_aggregation(collects)
         histogram = cycle2[2]["endpoints"][0]["metrics"][2]
         row = {lbl.split("{")[0]: v for lbl, v in zip(histogram.label, histogram.value)}
         # raw values pass through untouched (no baseline carry-over)
@@ -616,10 +730,10 @@ class TestRoleViewUtilization:
         cfg = _make_config()
         collects = None
         for collects in _two_cycle_collects():
-            # 模拟两次 _collect_metrics：pre-aggregation + planner 喂数，
+            # 模拟两次 _collect_metrics：planner 喂数 + pre-aggregation，
             # 全程不调用 compute_post_aggregation（full 视图从未生成）
-            computer.compute_pre_aggregation(collects)
             computer.update_planner(collects, cfg)
+            computer.compute_pre_aggregation(collects)
         prefill = computer.compute_role_utilization(collects, "prefill")
         decode = computer.compute_role_utilization(collects, "decode")
         assert [m.name for m in prefill] == ["motor:prefill_utilization"]

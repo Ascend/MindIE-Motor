@@ -37,13 +37,13 @@ def test_lambda_and_avg_length_from_deltas():
     assert abs(out["prefill_demand_tps"] - 5000.0) < 1e-6
 
 
-def test_zero_delta_holds_previous_values():
-    p = CapacityPlanner(PlannerConfig())
+def test_zero_delta_decays_arrival_rate():
+    p = CapacityPlanner(PlannerConfig(ema_alpha=0.3))
     p.update(PlannerSnapshot(dt=3.0, prefill=_role(req=100, tokens=50000), decode=None))
     p.update(PlannerSnapshot(dt=3.0, prefill=_role(req=130, tokens=65000), decode=None))
     p.update(PlannerSnapshot(dt=3.0, prefill=_role(req=130, tokens=65000), decode=None))  # 零增量
     out = p.compute()
-    assert abs(out["prefill_demand_tps"] - 5000.0) < 1e-6  # 保持，不归零
+    assert abs(out["prefill_demand_tps"] - 3500.0) < 1e-6
 
 
 def test_negative_delta_clamped_on_scale_in():
@@ -235,10 +235,10 @@ def test_kv_constraint_binding():
     p.update(
         PlannerSnapshot(
             dt=1.0,
-            prefill=_role(req=10, tokens=5000, prefill_time_sum=1.0, instances=1),
+            prefill=_role(req=20, tokens=10000, prefill_time_sum=2.0, instances=1),
             decode=_role(
-                req=10,
-                tokens=2000,
+                req=20,
+                tokens=4000,
                 tps=[2000.0],
                 instances=1,
                 queue_time_sum=0.0,
@@ -257,10 +257,10 @@ def test_kv_constraint_binding():
     p.update(
         PlannerSnapshot(
             dt=1.0,
-            prefill=_role(req=10, tokens=5000, prefill_time_sum=1.0, instances=1),
+            prefill=_role(req=30, tokens=15000, prefill_time_sum=3.0, instances=1),
             decode=_role(
-                req=10,
-                tokens=2000,
+                req=30,
+                tokens=6000,
                 tps=[2000.0],
                 instances=1,
                 queue_time_sum=0.0,
