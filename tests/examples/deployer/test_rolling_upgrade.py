@@ -1293,3 +1293,63 @@ def test_infer_service_set_recreates_controller_after_cr_sync(monkeypatch, image
         "deployment.apps/controller",
         f"mindie-motor-controller={image}",
     )
+
+
+def test_infer_service_set_workload_image_reads_cr_role_image(monkeypatch):
+    kube = InferServiceSetClient("test", {}, None)
+    workload = InferEngineWorkload(
+        "StatefulSet",
+        "decode",
+        "engine",
+        ("decode-0",),
+        image="motor:old",
+        job_name="motor-test-d1",
+        role="decode",
+        instance_set="d-set",
+        instance_set_uid="d-uid",
+    )
+    current = {
+        "spec": {
+            "template": {
+                "roles": [
+                    {
+                        "name": "decode",
+                        "spec": {"template": {"spec": {"containers": [{"name": "engine", "image": "motor:old"}]}}},
+                    }
+                ]
+            }
+        }
+    }
+    monkeypatch.setattr(kube, "_current_set", lambda: current)
+    monkeypatch.setattr(kube, "json", Mock(side_effect=AssertionError("must not read Deployment")))
+
+    assert kube.workload_image(workload) == "motor:old"
+
+
+def test_infer_service_set_rollback_skips_replace_when_cr_image_unchanged():
+    instance = _instance(1, C.ROLE_DECODE, pool="paused", status="paused")
+    job_name = instance["job_name"]
+    workload = InferEngineWorkload(
+        "StatefulSet",
+        "decode",
+        "engine",
+        ("decode-0",),
+        image="motor:old",
+        job_name=job_name,
+        role=C.ROLE_DECODE,
+        instance_set="d-set",
+        instance_set_uid="d-uid",
+    )
+    kube = Mock()
+    kube.workload_image.return_value = "motor:old"
+    kube.start_replace.side_effect = AssertionError("unchanged StatefulSet image must not be replaced")
+    kube.pod_uids.return_value = {"decode-old"}
+    management = Mock()
+    management.list_instances.side_effect = lambda: [instance]
+    management.resume.side_effect = lambda _iid: instance.update(pool="available", status="active")
+    engine = EngineUpgrade(kube, management, _config(), 1, lambda *_args: None, lambda: None)
+
+    engine._rollback_role([instance], {job_name: workload}, {1}, {job_name}, {})
+
+    management.resume.assert_called_once_with(1)
+    kube.start_replace.assert_not_called()

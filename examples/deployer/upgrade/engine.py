@@ -332,9 +332,7 @@ class EngineUpgrade:
         for job, workload in workloads.items():
             old_id = original.get(job)
             replacement = current.get(job)
-            if job not in started_jobs or (
-                workload.kind == "Deployment" and self.kube.workload_image(workload) == workload.image
-            ):
+            if job not in started_jobs or self.kube.workload_image(workload) == workload.image:
                 if old_id in quiesced_ids and (replacement is None or int(replacement["id"]) == old_id):
                     self.management.resume(old_id)
                 continue

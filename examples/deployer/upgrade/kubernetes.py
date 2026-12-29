@@ -419,6 +419,13 @@ class InferServiceSetClient(KubectlClient):
         self._infer_set: dict = {}
         self._replacements: dict[str, tuple[str, str]] = {}
 
+    def workload_image(self, workload: EngineWorkload) -> str:
+        if workload.kind == "Deployment":
+            return super().workload_image(workload)
+        current = self._current_set()
+        _, image = self._role_image(current, workload.role, workload.container)
+        return image
+
     @staticmethod
     def _owner(resource: dict, kind: str) -> dict:
         owners = [ref for ref in resource["metadata"].get("ownerReferences", []) if ref["kind"] == kind]
