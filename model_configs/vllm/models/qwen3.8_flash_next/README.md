@@ -4,16 +4,16 @@
 
 ## 选择配置
 
-A2、A3 分别对应 Atlas 800I A2 推理服务器、Atlas 800I A3 超节点服务器，A5 对应 Ascend 950DT。并行度按 TP × PP × DP 排列。最后一列依次为 `max-model-len`、`max-num-seqs`、`max-num-batched-tokens`，P 和 D 取值相同。
+A2、A3 分别对应 Atlas 800I A2推理服务器、Atlas 800I A3超节点服务器，A5 对应 Ascend 950PR&950DT系列产品。并行度按 TP × PP × DP 排列。最后一列依次为 `max-model-len`、`max-num-seqs`、`max-num-batched-tokens`，P 和 D 取值相同。
 
 | 目录 | 权重（ModelScope ID） | Prefill / Decode | P / D 卡数 | 上下文 / 序列 / 批 token |
 | --- | --- | --- | --- | --- |
-| A2 | `Eco-Tech/Qwen3.8-Flash-Next-w4a8` | 4×2×1 / 2×1×4 | 8 / 8 | 141312 / 32 / 8192 |
-| A3 | `Eco-Tech/Qwen3.8-Flash-Next-w4a8c8` | 2×4×1 / 2×1×4 | 8 / 8 | 143360 / 32 / 8192 |
-| A5 | `Eco-Tech/Qwen3.8-Flash-Next-w4a8c8-mxfp` | 2×1×2 / 2×1×2 | 4 / 4 | 141312 / 128 / 8192 |
-| long_context/A2 | `Eco-Tech/Qwen3.8-Flash-Next-w4a8` | 2×4×1 / 2×1×4 | 8 / 8 | 1010000 / 32 / 8192 |
-| long_context/A3 | `Eco-Tech/Qwen3.8-Flash-Next-w4a8` | 2×4×1 / 2×1×4 | 8 / 8 | 1010000 / 32 / 8192 |
-| long_context/A5 | `Eco-Tech/Qwen3.8-Flash-Next-w4a8-mxfp` | 2×1×2 / 2×1×2 | 4 / 4 | 1010000 / 64 / 4096 |
+| A2 | Eco-Tech/Qwen3.8-Flash-Next-w4a8 | 4×2×1 / 2×1×4 | 8 / 8 | 141312 / 32 / 8192 |
+| A3 | Eco-Tech/Qwen3.8-Flash-Next-w4a8c8 | 2×4×1 / 2×1×4 | 8 / 8 | 143360 / 32 / 8192 |
+| A5 | Eco-Tech/Qwen3.8-Flash-Next-w4a8c8-mxfp | 2×1×2 / 2×1×2 | 4 / 4 | 141312 / 128 / 8192 |
+| long_context/A2 | Eco-Tech/Qwen3.8-Flash-Next-w4a8 | 2×4×1 / 2×1×4 | 8 / 8 | 1010000 / 32 / 8192 |
+| long_context/A3 | Eco-Tech/Qwen3.8-Flash-Next-w4a8 | 2×4×1 / 2×1×4 | 8 / 8 | 1010000 / 32 / 8192 |
+| long_context/A5 | Eco-Tech/Qwen3.8-Flash-Next-w4a8-mxfp | 2×1×2 / 2×1×2 | 4 / 4 | 1010000 / 64 / 4096 |
 
 - 默认 A3 的前缀匹配粒度为 128。默认 A5 使用 MXFP8 KV 缓存、1792 token 的块大小，跳过第 48 层的 KV 量化，并使用 2 个 MTP 草稿 token。其余五套使用 3 个草稿 token。
 - 切换到长上下文时，A3、A5 需要同时切换权重和配置文件。两侧都要保留 `VLLM_ALLOW_LONG_MAX_MODEL_LEN=1`、`max-model-len=1010000` 和完整的 YaRN 配置（原始长度 262144，倍率 4）。输入和最大输出 token 数之和不得超过 1010000。
@@ -37,9 +37,9 @@ A2、A3 分别对应 Atlas 800I A2 推理服务器、Atlas 800I A3 超节点服�
 
 | 机型 | LocalService 模式 | 协议 | DRAM 容量 |
 | --- | --- | --- | --- |
-| A2 | inprocess | device_rdma | 每个 worker 单独预算，10GB 为示例起点 |
-| A3 | standalone | device_sdma | NodeManager 拉起独立服务，容量设在 standalone 模板，worker 的 inprocess 模板保持 0GB |
-| A5 | inprocess | device_urma | 每个 worker 单独预算，10GB 为示例起点 |
+| Atlas 800I A2推理服务器 | inprocess | device_rdma | 每个 worker 单独预算，10GB 为示例起点 |
+| Atlas 800I A3超节点服务器 | standalone | device_sdma | NodeManager 拉起独立服务，容量设在 standalone 模板，worker 的 inprocess 模板保持 0GB |
+| Ascend 950PR&950DT系列产品 | inprocess | device_urma | 每个 worker 单独预算，10GB 为示例起点 |
 
 A5 若使用 Device UB 独立池，切换到 standalone 模式，由独立 LocalService 提供 DRAM，各 worker 贡献 0GB。主机内存预算还需包括 Engram CPU 卸载、vLLM、操作系统和共享内存。A2、A3 的 `dshm_size` 为 128Gi，A5 为 500Gi。
 

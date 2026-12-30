@@ -50,7 +50,7 @@ MindIE Motor 是面向大语言模型分布式推理的请求调度框架，提�
 
 推荐的部署方案如下表所示，如需了解全量部署方案（PD 混部、云平台、Slurm等场景）见 [全量部署方式说明](./docs/zh/user_guide/deployment/README.md)。
 
-<p style="font-size:0;line-height:0"><img alt="部署方案对比表" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-label.svg" width="8.86%"><img alt="k8s集群部署" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-k8s.svg" width="30.36%"><img alt="docker only部署，包含云平台场景" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-docker.svg" width="30.36%"><img alt="coordinator only部署" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-coordinator.svg" width="30.36%"><img alt="部署教程" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-doc-label.svg" width="8.86%"><a href="./docs/zh/user_guide/deployment/README.md#k8s-pd-disaggregation"><img alt="查看 k8s集群部署教程" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-doc-k8s.svg" width="30.36%"></a><a href="./docs/zh/user_guide/deployment/docker/host/pd_disaggregation_deployment.md"><img alt="查看 docker only 部署教程" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-doc-docker.svg" width="30.36%"></a><a href="./docs/zh/user_guide/deployment/standalone.md"><img alt="查看 coordinator only 部署教程" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-doc-coordinator.svg" width="30.36%"></a></p>
+<p style="font-size:0;line-height:0"><img alt="部署方案对比表" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-label.svg" width="8.86%"><img alt="K8s集群部署" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-k8s.svg" width="30.36%"><img alt="Docker only部署，包含云平台场景" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-docker.svg" width="30.36%"><img alt="coordinator only部署" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-coordinator.svg" width="30.36%"><img alt="部署教程" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-doc-label.svg" width="8.86%"><a href="./docs/zh/user_guide/deployment/README.md#k8s-pd-disaggregation"><img alt="查看 K8s集群部署教程" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-doc-k8s.svg" width="30.36%"></a><a href="./docs/zh/user_guide/deployment/docker/host/pd_disaggregation_deployment.md"><img alt="查看 Docker only 部署教程" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-doc-docker.svg" width="30.36%"></a><a href="./docs/zh/user_guide/deployment/standalone.md"><img alt="查看 Coordinator only 部署教程" style="vertical-align:top" src="./docs/zh/imgs/deploy/deploy-doc-coordinator.svg" width="30.36%"></a></p>
 
 <table>
          <tr><th id="常用模型" style="font-size:18px" align="center" colspan="5">🤖 常用模型</th></tr>
@@ -249,7 +249,7 @@ MindIE Motor 是面向大语言模型分布式推理的请求调度框架，提�
 
 ## 🤝 联系我们
 
-如有任何社区贡献想法（代码合入、Bug 反馈、Issue进展跟踪、议题讨论等），欢迎加入社区交流群，或私聊社区管理员，我们将全程协助您完成贡献。
+如有任何社区贡献想法（代码合入、Bug 反馈、Issue进展跟踪、议题讨论等），欢迎加入社区交流群，或私聊社区管理员，我们将全程协助完成贡献。
 
 <table>
   <tr>

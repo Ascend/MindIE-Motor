@@ -61,7 +61,7 @@
         镜像内路径为`/tmp/motor/examples`，可执行以下命令获取：
 
         ```bash
-        # 自定义一个存镜像名或镜像ID的变量IMAGE
+        # 自定义一个存放镜像名或镜像ID的变量IMAGE
         IMAGE="<镜像名或镜像ID>"
         # 创建一个未启动的临时容器，并记录容器ID
         cid=$(docker create "$IMAGE")
@@ -158,7 +158,7 @@ vim ./config/env.json
 
     实例序号从 0 计，个数分别对应 `p_instances_num`、`d_instances_num`；Pod 序号从 0 计，个数分别对应 `single_p_instance_pod_num`、`single_d_instance_pod_num`。打开 `enable_multi_service` 时，上述名称前会增加 `serviceN-` 前缀。本拓扑默认没有独立的 KV Store Pod；仅当配置了需要单独 Store 进程的 KV 池化后端时，才会出现形如 `vllm-0-kv-store-0-<hash>` 的 Pod。
 
-    Pod状态为`Running`仅表示已成功调度并启动，是否业务就绪仍需结合日志进一步确认。
+    Pod状态为`Running`仅表示已成功调度并启动，业务是否就绪仍需结合日志进一步确认。
 
 3. 使用以下命令查看日志。
 
@@ -301,11 +301,11 @@ vim ./config/env.json
       | single_d_instance_pod_num | int | ≥1 | 1 个 D 实例拆成几个 Pod。 |
       | p_pod_npu_num | int | ≥1，单 Pod 最大 16 卡 | 每个 P Pod 使用的 NPU 卡数。 |
       | d_pod_npu_num | int | ≥1，单 Pod 最大 16 卡 | 每个 D Pod 使用的 NPU 卡数。 |
-      | data_parallel_size | int | ≥1 | 数据并行（DP）数 |
-      | tensor_parallel_size | int | ≥1 | 张量并行（TP）数 |
-      | pipeline_parallel_size | int | ≥1 | 流水线并行（PP）数 |
-      | prefill_context_parallel_size | int | ≥1 | 预填充上下文并行度（PCP） |
-      | decode_context_parallel_size | int | ≥1 | 解码上下文并行度（DCP） |
+      | data_parallel_size | int | ≥1 | 数据并行（DP）数。 |
+      | tensor_parallel_size | int | ≥1 | 张量并行（TP）数。 |
+      | pipeline_parallel_size | int | ≥1 | 流水线并行（PP）数。 |
+      | prefill_context_parallel_size | int | ≥1 | 预填充上下文并行度（PCP）。 |
+      | decode_context_parallel_size | int | ≥1 | 解码上下文并行度（DCP）。 |
 
    **说明**：如需启用 Render、KV Cache 亲和性调度或 KV 池化，请参照对应功能文档完成配置，确保满足镜像、端口等部署要求。部署脚本会根据配置启动相应组件。
 
@@ -321,7 +321,7 @@ vim ./config/env.json
 
 1. 获取服务启动命令
 
-    在任意一台服务器，执行如下命令：
+    在任意一台服务器上，执行如下命令：
 
     ```bash
     python3 /home/examples/deployer/docker_deploy.py --config_dir /home/examples/config --show-commands

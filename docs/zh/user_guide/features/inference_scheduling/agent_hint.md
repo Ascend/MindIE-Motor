@@ -6,7 +6,7 @@ Agent Hint特性让Coordinator识别Agent框架在请求体 `agent_hint` JSON �
 
 **收益**：
 
-- 多轮对话、多 Agent 协作场景下同一会话/父子会话复用同一实例的 KV Cache，减少重复 prefill，降低 TTFT。
+- 多轮对话、多 Agent 协作场景下同一会话/父子会话复用同一实例的 KV Cache，减少重复 Prefill，降低 TTFT。
 - 并发新建会话 burst 按“钉扎会话数 + 在途负载 + 单调计数”摊匀落点，避免请求在少数实例上聚集被粘滞放大。
 - 服务过载时，高优先级请求仍能穿透限流预留、豁免软负载门槛，保障关键链路。
 - 会话生命周期（`session.state`：start/append/pause/resume/stop/compact）随推理请求带内传递，可驱动亲和 pin 的释放，长连接场景不再依赖 LRU 兜底。
