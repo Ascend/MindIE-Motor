@@ -13,7 +13,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 
 - LocalService 部署模式：支持inprocess（同进程，vLLM 内集成）和standalone（独立进程，NodeManager 自动拉起）两种模式，可根据硬件场景和隔离需求灵活选择。
 - KV events 广播（缓存感知调度）：MetaService 在 KV 块元数据写入/删除后通过 ZMQ PUB 广播事件，kv-conductor 订阅后计算 KV 亲和度，实现基于缓存的请求路由，提升 prefill 效率。
-- UBSIO/SSD 三级缓存：支持通过 UBSIO 引擎接入本地 NVMe SSD 作为第三级缓存，实现 HBM → DRAM → SSD 三级缓存架构，扩展缓存容量。Kubernetes 块设备准备见 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM+%20SSD%20多级池化%20Kubernetes%20配置示例.md)。生产环境仍需独占块设备，暂不直接按默认模板上线。
+- UBSIO/SSD 三级缓存：支持通过 UBSIO 引擎接入本地 NVMe SSD 作为第三级缓存，实现 HBM → DRAM → SSD 三级缓存架构，扩展缓存容量。Kubernetes 块设备准备见 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM%20+%20SSD%20多级池化%20Kubernetes%20配置示例.md)。生产环境仍需独占块设备，暂不直接按默认模板上线。
 - 多服务 kv_store 共享：支持跨推理服务复用 kv_store，通过target_job_id配置指向目标服务的 kv_store，减少重复缓存开销。
 
 ### 约束与限制
@@ -87,7 +87,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
     - `inprocess`：vLLM 进程内分配 DRAM，部署简单，资源占用少。
     - `standalone`：独立 LocalService 进程，NodeManager 自动拉起并监控，内存隔离更好，LocalService 崩溃不影响 vLLM。
 
-    Atlas 800I A3 使用 standalone。如需覆盖 A2/A5 以外的默认值，在 `user_config.json` 中显式配置 `local_service_mode`。两种模式的差异和部署示例详见 [MemCache 分离部署方案](https://gitcode.com/Ascend/memcache/wiki/MemCache+vLLM+A3分离部署方案.md)。
+    Atlas 800I A3 使用 standalone。如需覆盖 A2/A5 以外的默认值，在 `user_config.json` 中显式配置 `local_service_mode`。两种模式的差异和部署示例详见 [MemCache 分离部署方案](https://gitcode.com/Ascend/memcache/wiki/MemCache+vLLM+A3独立部署案例.md)。
 
 4. （可选）开启 KV events 广播。<a id="kv-events-affinity"></a>
 
@@ -108,7 +108,7 @@ MemCache 在每个 P/D 引擎节点上通过 LocalService 进程管理 DRAM 池�
 
 5. （可选）启用 SSD 三级缓存。
 
-    块设备准备以 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM+%20SSD%20多级池化%20Kubernetes%20配置示例.md) 为准。下面是按该示例，用 `examples/deployer/deploy.py` 启用 MemCache SSD 的步骤。`kv_cache_store_config.backend` 为 `memcache`。Atlas 800I A2 与 Ascend 950PR 使用 `inprocess`，Atlas 800I A3 使用 `standalone`。
+    块设备准备以 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM%20+%20SSD%20多级池化%20Kubernetes%20配置示例.md) 为准。下面是按该示例，用 `examples/deployer/deploy.py` 启用 MemCache SSD 的步骤。`kv_cache_store_config.backend` 为 `memcache`。Atlas 800I A2 与 Ascend 950PR 使用 `inprocess`，Atlas 800I A3 使用 `standalone`。
 
     >[!NOTE] 说明
     >- 标准 attention 的 `connectors[0]` 使用 `MooncakeConnectorV1` 或 `MooncakeConnectorV2`，`connectors[1]` 使用 `AscendStoreConnector` 且 `"backend": "memcache"`。混合 attention 的 `connectors[0]` 使用 `MooncakeHybridConnector`。选型见 [P/D传输Connector选型](../README.md#table_Connector)。
@@ -246,7 +246,7 @@ conf 中填写了 `/dev/nvme0n1` 或 `/dev/loop0`，容器内 LocalService 找�
 1. PV 使用 `volumeMode: Block`，`volumeDevices.devicePath` 与 standalone 文件中的 `ubsio.disk.path` 都设为 `/dev/memcache-ubsio0`。
 2. A2 的 `ock.mmc.local_service.protocol` 设为 `device_rdma`，并由 `dram.size > 0` 的进程打开 SSD。A3 只在 `mmc-local-standalone.conf` 中把 `dram.size` 设为大于 0、`storage.enabled` 设为 `true`。
 3. `deploy_mode` 使用 `multi_deployment`，避免 InferServiceSet 丢掉 `volumeDevices`。
-4. 块设备准备方式见 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM+%20SSD%20多级池化%20Kubernetes%20配置示例.md)。
+4. 块设备准备方式见 [DRAM + SSD 多级池化 Kubernetes 配置示例](https://gitcode.com/Ascend/memcache/wiki/DRAM%20+%20SSD%20多级池化%20Kubernetes%20配置示例.md)。
 
 ### 开启 MemCache 池化后，长序列请求把 Decode 实例打挂，报错 shm_crash
 

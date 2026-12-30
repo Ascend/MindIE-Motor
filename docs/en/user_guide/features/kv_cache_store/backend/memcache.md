@@ -14,7 +14,7 @@ In addition, MemCache supports connecting to local NVMe SSDs through the UBSIO e
 
 - LocalService deployment modes: supports inprocess (in-process, integrated in vLLM) and standalone (standalone process, automatically started by NodeManager), which can be flexibly selected based on hardware scenarios and isolation requirements.
 - KV events broadcast (cache-aware scheduling): MetaService broadcasts events through ZMQ PUB after KV block metadata is written or deleted. The kv-conductor subscribes to the events and calculates the KV affinity, implementing cache-based request routing and improving prefill efficiency.
-- UBSIO/SSD three-level cache: supports connecting to local NVMe SSDs through the UBSIO engine as the third-level cache, implementing the HBM → DRAM → SSD three-level cache architecture and expanding the cache capacity. For Kubernetes block device preparation, see [DRAM + SSD Multi-level Pooling Kubernetes Configuration Example](https://gitcode.com/Ascend/memcache/wiki/DRAM+%20SSD%20%E5%A4%9A%E7%BA%A7%E6%B1%A0%E5%8C%96%20Kubernetes%20%E9%85%8D%E7%BD%AE%E7%A4%BA%E4%BE%8B.md). Production environments still require exclusive block devices, so the default template cannot be used directly for going live at present.
+- UBSIO/SSD three-level cache: supports connecting to local NVMe SSDs through the UBSIO engine as the third-level cache, implementing the HBM → DRAM → SSD three-level cache architecture and expanding the cache capacity. For Kubernetes block device preparation, see [DRAM + SSD Multi-level Pooling Kubernetes Configuration Example](https://gitcode.com/Ascend/memcache/wiki/DRAM%20+%20SSD%20%E5%A4%9A%E7%BA%A7%E6%B1%A0%E5%8C%96%20Kubernetes%20%E9%85%8D%E7%BD%AE%E7%A4%BA%E4%BE%8B.md). Production environments still require exclusive block devices, so the default template cannot be used directly for going live at present.
 - Multi-service kv_store sharing: supports reusing kv_store across inference services. Configure target_job_id to point to the kv_store of the target service, reducing repeated cache overhead.
 
 ### Constraints and Limitations
@@ -88,7 +88,7 @@ The following steps show how to configure and use the MemCache backend.
     - `inprocess`: DRAM is allocated in the vLLM process. The deployment is simple and resource usage is low.
     - `standalone`: A standalone LocalService process is automatically started and monitored by NodeManager. Memory isolation is better, and a LocalService crash does not affect vLLM.
 
-    Atlas 800I A3 uses standalone. To override the default value for hardware other than A2/A5, explicitly configure `local_service_mode` in `user_config.json`. For the differences between the two modes and deployment examples, see [MemCache Disaggregated Deployment Solution](https://gitcode.com/Ascend/memcache/wiki/MemCache+vLLM+A3%E5%88%86%E7%A6%BB%E9%83%A8%E7%BD%B2%E6%96%B9%E6%A1%88.md).
+    Atlas 800I A3 uses standalone. To override the default value for hardware other than A2/A5, explicitly configure `local_service_mode` in `user_config.json`. For the differences between the two modes and deployment examples, see [MemCache Disaggregated Deployment Solution](https://gitcode.com/Ascend/memcache/wiki/MemCache+vLLM+A3独立部署案例.md).
 
 4. (Optional) Enable KV events broadcast.<a id="kv-events-affinity"></a>
 
@@ -109,7 +109,7 @@ The following steps show how to configure and use the MemCache backend.
 
 5. (Optional) Enable the SSD three-level cache.
 
-    For block device preparation, refer to [DRAM + SSD Multi-level Pooling Kubernetes Configuration Example](https://gitcode.com/Ascend/memcache/wiki/DRAM+%20SSD%20%E5%A4%9A%E7%BA%A7%E6%B1%A0%E5%8C%96%20Kubernetes%20%E9%85%8D%E7%BD%AE%E7%A4%BA%E4%BE%8B.md). The following steps enable MemCache SSD with `examples/deployer/deploy.py` according to that example. `kv_cache_store_config.backend` is `memcache`. Atlas 800I A2 and Ascend 950PR use `inprocess`, and Atlas 800I A3 uses `standalone`.
+    For block device preparation, refer to [DRAM + SSD Multi-level Pooling Kubernetes Configuration Example](https://gitcode.com/Ascend/memcache/wiki/DRAM%20+%20SSD%20%E5%A4%9A%E7%BA%A7%E6%B1%A0%E5%8C%96%20Kubernetes%20%E9%85%8D%E7%BD%AE%E7%A4%BA%E4%BE%8B.md). The following steps enable MemCache SSD with `examples/deployer/deploy.py` according to that example. `kv_cache_store_config.backend` is `memcache`. Atlas 800I A2 and Ascend 950PR use `inprocess`, and Atlas 800I A3 uses `standalone`.
 
     >[!NOTE] Note
     >- For standard attention, `connectors[0]` uses `MooncakeConnectorV1` or `MooncakeConnectorV2`, and `connectors[1]` uses `AscendStoreConnector` with `"backend": "memcache"`. For hybrid attention, `connectors[0]` uses `MooncakeHybridConnector`. For selection, see [P/D Transfer Connector Selection](../README.md#table_Connector).
@@ -247,7 +247,7 @@ The vLLM upstream does not implement `MultiConnector.get_kv_connector_kv_cache_e
 1. Set the PV to `volumeMode: Block`, and set both `volumeDevices.devicePath` and `ubsio.disk.path` in the standalone file to `/dev/memcache-ubsio0`.
 2. For A2, set `ock.mmc.local_service.protocol` to `device_rdma`, and let the process with `dram.size > 0` enable SSD. For A3, set `dram.size` to a value greater than 0 and `storage.enabled` to `true` only in `mmc-local-standalone.conf`.
 3. Set `deploy_mode` to `multi_deployment` to prevent InferServiceSet from dropping `volumeDevices`.
-4. For the block device preparation method, see [DRAM + SSD Multi-level Pooling Kubernetes Configuration Example](https://gitcode.com/Ascend/memcache/wiki/DRAM+%20SSD%20%E5%A4%9A%E7%BA%A7%E6%B1%A0%E5%8C%96%20Kubernetes%20%E9%85%8D%E7%BD%AE%E7%A4%BA%E4%BE%8B.md).
+4. For the block device preparation method, see [DRAM + SSD Multi-level Pooling Kubernetes Configuration Example](https://gitcode.com/Ascend/memcache/wiki/DRAM%20+%20SSD%20%E5%A4%9A%E7%BA%A7%E6%B1%A0%E5%8C%96%20Kubernetes%20%E9%85%8D%E7%BD%AE%E7%A4%BA%E4%BE%8B.md).
 
 ### After MemCache Pooling Is Enabled, Long-Sequence Requests Crash the Decode Instance with the shm_crash Error
 
