@@ -36,7 +36,7 @@ ModelArts 多角色分离当前只支持通过**增加同角色推理单元**实
 
 ### 3.2 分开部署 Coordinator 与 Controller（可选）
 
-默认两者合并在一个单元中（`--role coordinator,controller`），共用该单元 IP。也可以拆成 Coordinator 和 Controller 两个独立单元（共 7 个单元）：Coordinator 单元用 `--role coordinator --required controller,kv_store,kv_conductor,render`，Controller 单元用 `--role controller --required coordinator`；其它单元的 `--required` 仍写 `coordinator,controller`。分开后两者各占一个 IP、端口互不冲突。
+默认两者合并在一个单元中（`--role coordinator,controller`），共用该单元 IP。也可以拆成 Coordinator 和 Controller 两个独立单元（共 7 个单元）：Coordinator 单元用 `--role coordinator --required controller,kv_store,kv_conductor,render`，Controller 单元用 `--role controller --required coordinator`；其它单元的 `--required` 仍写 `coordinator,controller`（`kv_store` / `kv_conductor` 单元按主文档 1.4 节还要互相列出对方）。分开后两者各占一个 IP、端口互不冲突。
 
 ### 3.3 按需裁剪单元
 
@@ -55,7 +55,7 @@ PD 分离是必需的，池化、亲和、分词都是可选的。裁剪时需�
 | PD + 亲和 | Coordinator + Controller（合并）、Prefill、Decode、`kv_conductor`、`render`（5 个） |
 | 全部能力（本文档） | Coordinator + Controller（合并）、Prefill、Decode、`kv_conductor`、`kv_store`、`render`（6 个） |
 
-配置已关闭但 `--required` 里仍列着对应角色时，发现进程会一直等待该角色出现，最终超时退出。此时请把该角色从 `--required` 中去掉。
+配置已关闭但 `--required` 里仍列着对应角色时，发现进程会一直等待该角色出现，最终超时退出。此时请把该角色从 `--required` 中去掉。`kv_store` 与 `kv_conductor` 单元互相依赖：两者同时部署时必须互相写进 `--required`，只保留其中一个时要从另一个单元的 `--required` 中去掉对方。
 
 三处容易出错的地方：
 
@@ -189,7 +189,10 @@ curl -s http://127.0.0.1:1025/v1/chat/completions -H "Content-Type: application/
 - `--required` 中不需要写本单元自己的角色，写了也会被忽略。
 - `render` 只能出现在 **Coordinator**（或 Coordinator + Controller 合并单元）的 `--required` 中。`docker_deploy.py` 规定，只有带 Coordinator 的角色可以使用 Render 的地址，Controller 或其它单元写了会报 `--render-ip is only valid on the management role that calls Render.` 而启动失败。
 - 分开部署时，`controller` 只需要等 `coordinator` 就绪，不需要等 KV 存储、KV 调度或分词。
-- KV 存储和分词两个单元不依赖其它角色，会和 Coordinator 同时启动。Coordinator 会等待它们就绪。
+- 除本单元自身角色外，`coordinator` 与 `controller` 对**每个单元**都是必需角色（`render` 分词单元除外，它无需 `--required`；分开部署时 Coordinator 单元只写 `controller`、Controller 单元只写 `coordinator`）：未配置 `motor_deploy_config.service_discovery_config.probe_ips` 时，`docker_deploy.py` 会对 `--coordinator-ip` 和 `--controller-ip` 分别做非空校验，两者都无法从本机推断。合并部署时两个角色在同一个单元，但发现进程按角色逐个补地址，`--required` 里少写一个就缺一个参数。
+- `kv_store` 单元还需要 `kv_conductor`（配置开启 KV 调度时）：本方案的 `--start` 路径不会为它推断 KV 调度地址，缺少时 `docker_deploy.py` 报 `--kv-conductor-ip is required when KV Conductor is enabled ...`。
+- `kv_conductor` 单元还需要 `kv_store`（配置开启池化时）：同理，缺少时报 `--kv-store-ip is required.`。
+- 分词单元不依赖其它角色，会和 Coordinator 同时启动。Coordinator 会等待它就绪。
 - 裁剪单元时，需要从其它单元的 `--required` 中去掉对应的角色（见 3.3 节）。
 
 发现进程在拉起 `docker_deploy.py` 之前，会补齐以下参数：
@@ -342,8 +345,9 @@ MOTOR_DISCOVERY_HOSTS_ALIAS=kv_store=kvs
 | 容器日志出现 `No NIC owns POD_IP=...` | 拥有该 Pod IP 的网卡在本容器内不存在 | 在容器内执行 `ip addr`，确认存在地址等于 `POD_IP` 的网卡 |
 | 容器日志出现 `cannot listen on discovery port 18000` | 18000 端口被占用 | 查找占用 18000 端口的进程，或为全部单元统一设置 `MOTOR_DISCOVERY_PORT` |
 | 日志持续出现 `still waiting for ...`，最后出现 `timeout waiting for ...` | `--required` 中的角色没有出现 | 见本节末尾的超时排查表 |
-| `docker_deploy.py` 报 `--kv-store-ip is required.` | 配置开启了池化，但没有 KV 存储单元 | 部署 KV 存储单元，或按 3.3 节关闭池化 |
-| `docker_deploy.py` 报 `--kv-conductor-ip is required when KV Conductor is enabled` | 配置开启了 KV 调度，但没有 KV 调度单元 | 部署 KV 调度单元，或按 3.3 节关闭亲和 |
+| `docker_deploy.py` 报 `--kv-store-ip is required.` | 配置开启了池化，但 `kv_conductor` 单元的 `--required` 没写 `kv_store`（或没有 KV 存储单元） | 在 `kv_conductor` 单元的 `--required` 中补上 `kv_store`；或部署 KV 存储单元，或按 3.3 节关闭池化 |
+| `docker_deploy.py` 报 `--kv-conductor-ip is required when KV Conductor is enabled` | 配置开启了 KV 调度，但 `kv_store` 单元的 `--required` 没写 `kv_conductor`（或没有 KV 调度单元） | 在 `kv_store` 单元的 `--required` 中补上 `kv_conductor`；或部署 KV 调度单元，或按 3.3 节关闭亲和 |
+| `docker_deploy.py` 报 `--controller-ip is required.` 或 `--coordinator-ip is required.` | 本单元的 `--required` 没写对端的控制面角色，发现进程没有补对应地址参数 | 在该单元的 `--required` 中补上对端控制面角色：`prefill` / `decode` / `union` / `kv_store` / `kv_conductor` 单元写 `coordinator,controller`；分开部署时 Coordinator 单元写 `controller`、Controller 单元写 `coordinator`；`render` 单元不会出现该报错 |
 | `docker_deploy.py` 报 `--render-ip is required when Render is enabled` | 配置开启了 Render，但没有分词单元 | 部署分词单元，或显式写 `render_config.enable: false` |
 | 启动命令报 `--pod-ip is not accepted`、`--nic-name is not accepted` 或 `--instance-name is not accepted` | 启动命令中写了发现进程自动生成的参数 | 从启动命令中删除这些参数（见主文档 1.4 节） |
 | 启动命令报 `No such file or directory`，路径含 `ma_discover.py` | 镜像内 `/tmp/motor/examples` 中没有 `deployer/MA_adapter/ma_discover.py` | 更新到包含该文件的 Motor 镜像，或按附录 D 重新制作镜像 |
@@ -358,7 +362,8 @@ MOTOR_DISCOVERY_HOSTS_ALIAS=kv_store=kvs
 | Coordinator + Controller | KV 存储、KV 调度、分词三个单元是否已创建，且各自容器中的 `ma_discover.py` 是否已启动；分开部署时 Coordinator 还需确认 Controller 单元已启动 |
 | Controller（分开部署时） | Coordinator 单元是否已启动 |
 | Prefill / Decode | Coordinator + Controller 单元是否已启动（分开部署时为 Coordinator 和 Controller 两个单元）；`--required` 中是否列了已裁剪的角色 |
-| KV 调度 | KV 存储单元是否已创建并启动 |
+| KV 调度 | KV 存储单元、Coordinator + Controller 单元是否已创建并启动 |
+| KV 存储 | KV 调度单元、Coordinator + Controller 单元是否已创建并启动 |
 | 任何单元 | 本单元的 `--role` 是否填写正确。角色名写错时本单元启动即报错，其它单元会一直等不到它 |
 
 > [!NOTE]

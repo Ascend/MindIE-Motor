@@ -131,13 +131,13 @@ exec python3 /tmp/motor/examples/deployer/MA_adapter/ma_discover.py --config_dir
 **KV 调度单元（`kv_conductor`）**
 
 ```bash
-exec python3 /tmp/motor/examples/deployer/MA_adapter/ma_discover.py --config_dir /mnt/obs/motor/config --role kv_conductor --required kv_store
+exec python3 /tmp/motor/examples/deployer/MA_adapter/ma_discover.py --config_dir /mnt/obs/motor/config --role kv_conductor --required coordinator,controller,kv_store
 ```
 
 **KV 存储单元（`kv_store`）**
 
 ```bash
-exec python3 /tmp/motor/examples/deployer/MA_adapter/ma_discover.py --config_dir /mnt/obs/motor/config --role kv_store
+exec python3 /tmp/motor/examples/deployer/MA_adapter/ma_discover.py --config_dir /mnt/obs/motor/config --role kv_store --required coordinator,controller,kv_conductor
 ```
 
 **分词单元（`render`）**
@@ -156,6 +156,7 @@ exec python3 /tmp/motor/examples/deployer/MA_adapter/ma_discover.py --config_dir
 >
 > - **不要写** `--start`（会自动添加，写了会被去掉）、`--pod-ip`、`--nic-name`、`--instance-name`（由发现进程自动生成，写了报错退出）。
 > - 2P2D 新增的 Prefill1 / Decode1 单元复制 Prefill / Decode 单元的命令即可。
+> - `--required` 中每个角色对应一个地址参数，发现进程只补 `--required` 里列出的角色，少写一个就缺一个参数：除本单元自身角色外，`coordinator`、`controller` 对每个单元都必须写（分词单元除外，`render` 单元无需 `--required`；合并部署时两者同属一个单元，但 `docker_deploy.py` 对 `--coordinator-ip` 和 `--controller-ip` 分别做非空校验）；开启 KV 调度时 `kv_store` 单元必须写 `kv_conductor`，开启池化时 `kv_conductor` 单元必须写 `kv_store`。
 > - 其它参数与依赖规则见[详细说明](./modelarts_role_discovery_pd_deployment_details.md)。
 
 ### 1.5 部署管理配置
