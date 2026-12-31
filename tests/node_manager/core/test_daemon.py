@@ -25,7 +25,7 @@ from motor.config.node_manager import NodeManagerConfig
 from motor.common.resources.endpoint import Endpoint
 from motor.common.resources.instance import PDRole, ParallelConfig
 from motor.node_manager.core.services.native_engine.models import CommandSpec, LaunchSpec, ProbeSpec, RuntimeState
-from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.health_generate import (
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.native_generation_monitor import (
     NativeGenerationSpec,
 )
 

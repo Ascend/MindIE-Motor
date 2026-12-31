@@ -146,7 +146,7 @@ Node Manager API 默认监听 `api_config.pod_ip:api_config.node_manager_port`�
 
 - `health_check/vllm/health_check.py` 中的 `VllmHealthCheck` 使用 `GET /health` 检查心跳，快照场景使用 `GET /snapshot/health`。`enable_virtual_inference=false` 时不创建独立虚推监控。
 - 开启虚推后，默认使用 `health_check/vllm/check_generation_methods/virtual_inference/worker.py` 中的 `VirtualInferenceWorker`，结合 `POST /v1/completions`、AI Cube 采样和容量排队指标判断异常。
-- 同时开启 `use_native_health_generate` 时，使用 `health_check/vllm/check_generation_methods/health_generate.py` 中独立的 `NativeGenerationMonitor` 调用 `GET /health_generate`。每次启动引擎时都重新初始化原生监控器。若探测配置、监控器、线程或 HTTP 客户端初始化失败，NodeManager 记录 WARNING，本次启动期间该端点只执行基础心跳，不切换到旧版虚推。下次启动时仍尝试初始化。
+- 同时开启 `use_native_health_generate` 时，使用 `health_check/vllm/check_generation_methods/native_generation_monitor.py` 中独立的 `NativeGenerationMonitor` 调用 `GET /health_generate`。每次启动引擎时都重新初始化原生监控器。若探测配置、监控器、线程或 HTTP 客户端初始化失败，NodeManager 记录 WARNING，本次启动期间该端点只执行基础心跳，不切换到旧版虚推。下次启动时仍尝试初始化。
 - `health_check/sglang/health_check.py` 中的 `SGLangHealthCheck` 忽略上述两个开关。`SGLangBackend` 启动时强制设置 `SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=true`。每轮通过一次 `GET /health` 完成心跳和生成式检查，无需独立监控。
 
 `NativeEngineService` 在 pull 成功后调用 `health_check.configure()`。`VllmHealthCheck` 按本地 DP Rank 保存候选配置，原生模式为每个非 headless 端点独立维护监控。只有兼容模式维护单个监控，初始绑定 DP0，随后跟随 DP Master 迁移。目标首次就绪后，`ProcessSupervisor.runtime_state()` 调用 `check_generation()`，由 `VllmHealthCheck` 启动监控并读取异常状态。

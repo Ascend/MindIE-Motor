@@ -15,7 +15,8 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.health_generate import (
+from motor.common.generation_probe import GenerationResult, ProbeStatus, VllmGenerationProbe
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.native_generation_monitor import (
     AsyncSafeHTTPSClient,
     NativeGenerationMonitor,
     NativeGenerationSpec,
@@ -145,7 +146,7 @@ async def test_scale_down_skips_probes_until_deadline():
     monitor._abnormal.set()
     with (
         patch.object(AsyncSafeHTTPSClient, "create_client"),
-        patch.object(monitor, "_probe") as probe,
+        patch.object(VllmGenerationProbe, "probe", return_value=GenerationResult(ProbeStatus.OK)) as probe,
         patch(NativeGenerationMonitor.__module__ + ".monotonic", return_value=111) as clock,
     ):
         assert await _probe_states(monitor, 1) == [False]
@@ -166,7 +167,7 @@ async def test_inflight_timeout_across_scale_down_does_not_consume_grace(paused_
 
     with (
         patch.object(AsyncSafeHTTPSClient, "create_client"),
-        patch.object(monitor, "_probe", side_effect=timeout),
+        patch.object(VllmGenerationProbe, "probe", side_effect=timeout),
         patch(NativeGenerationMonitor.__module__ + ".monotonic", return_value=100) as clock,
     ):
         await _probe_states(monitor, 1)
@@ -277,7 +278,7 @@ async def test_native_client_initialization_failure_warns_and_skips_probe(stage)
     monitor = _make_monitor()
     with (
         patch.object(AsyncSafeHTTPSClient, "create_client") as create,
-        patch.object(monitor, "_probe") as probe,
+        patch.object(VllmGenerationProbe, "probe") as probe,
         patch(NativeGenerationMonitor.__module__ + ".logger.warning") as warning,
     ):
         target = create if stage == "factory" else create.return_value.__aenter__

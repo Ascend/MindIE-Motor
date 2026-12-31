@@ -44,28 +44,28 @@ class TestCircuitBreaker:
         assert timeout == 0
 
     def test_timeout_restarts_after_auto_recover(self):
-        """auto_recover resets trip_count: the next trip restarts from the base timeout."""
+        """auto_recover resets trip_count and current_timeout; next trip uses fixed probe_interval."""
 
         cb = CircuitBreakerManager()
         for _ in range(3):
             cb.process_failure(1)  # trip #1: 30s
         assert cb.get(1).trip_count == 1
         for _ in range(3):
-            cb.process_probe_failure(1)  # within-episode extension
+            cb.process_probe_failure(1)  # fixed 30s interval on every probe failure
         assert cb.get(1).trip_count == 4
-        assert cb.get(1).current_timeout == 240
+        assert cb.get(1).current_timeout == 30.0
 
         recovered = cb.auto_recover(1)
         assert recovered is True
         assert cb.get(1).trip_count == 0
         assert cb.get(1).current_timeout == 0
 
-        # Next trip starts fresh from the base 30s.
+        # Next trip starts fresh with the fixed 30s probe interval.
         for _ in range(2):
             cb.process_failure(1)
         should_trip, timeout = cb.process_failure(1)
         assert should_trip is True
-        assert timeout == 30
+        assert timeout == 30.0
 
     def test_success_resets_counters(self):
         """Success on a closed circuit resets failure_count and trip_count."""
@@ -88,28 +88,30 @@ class TestCircuitBreaker:
         assert cb.is_closed(1)
         assert cb.process_failure(1) == (False, 0)  # counter reset
 
-    def test_probe_failure_extends_timeout(self):
-        """Probe failure on an open circuit doubles the recovery timeout."""
+    def test_late_success_cannot_undo_probe_trip(self):
+        cb = CircuitBreakerManager()
+        cb.trip_by_probe(1)
+        assert not cb.process_success(1)
+        assert cb.is_open(1) and cb.get(1).trip_count == 1
+        assert cb.auto_recover(1)
+        for _ in range(3):
+            cb.process_failure(1)
+        assert cb.process_success(1)
+
+    def test_probe_failure_keeps_fixed_interval(self):
+        """Probe failure on an open circuit keeps the fixed 30s probe interval (no backoff)."""
         cb = CircuitBreakerManager()
         for _ in range(3):
             cb.process_failure(1)
         assert cb.is_open(1)
         assert cb.get(1).trip_count == 1
 
-        timeout = cb.process_probe_failure(1)
-
-        assert timeout == 60  # 30 * 2^1
-        assert cb.is_open(1)  # stays blocked
-        assert cb.get(1).trip_count == 2
-        assert cb.get(1).current_timeout == 60
-
-    def test_probe_failure_exponential_until_cap(self):
-        """Repeated probe failures keep doubling until capped at 300s."""
-        cb = CircuitBreakerManager()
-        for _ in range(3):
-            cb.process_failure(1)
-        timeouts = [cb.process_probe_failure(1) for _ in range(5)]
-        assert timeouts == [60, 120, 240, 300, 300]
+        for count in range(2, 7):
+            assert cb.process_probe_failure(1) == 30.0
+            assert not cb.process_success(1)
+            assert cb.is_open(1)
+            assert cb.get(1).trip_count == count
+            assert cb.get(1).current_timeout == 30.0
 
     def test_probe_failure_when_closed_returns_none(self):
         """Probe failure on a closed or unknown instance is a no-op."""
@@ -167,12 +169,11 @@ class TestCircuitBreakerConfig:
     """Configurable threshold/timeouts and the enable master switch."""
 
     def test_defaults_reproduce_builtin_behavior(self):
-        """No-arg construction keeps the historical 3 / 30s / 300s behavior."""
+        """No-arg construction uses enable=True, threshold=3, probe_interval=30s."""
         cb = CircuitBreakerManager()
         assert cb._enabled is True
         assert cb._failure_threshold == 3
-        assert cb._base_timeout == 30.0
-        assert cb._max_timeout == 300.0
+        assert cb._probe_interval == 30.0
 
     def test_custom_failure_threshold(self):
         """Circuit trips exactly on the configured threshold."""
@@ -180,7 +181,7 @@ class TestCircuitBreakerConfig:
         for _ in range(4):
             assert cb.process_failure(1) == (False, 0)
             assert cb.is_closed(1)
-        assert cb.process_failure(1) == (True, 30)
+        assert cb.process_failure(1) == (True, 30.0)
         assert cb.is_open(1)
 
     def test_threshold_one_trips_first_failure(self):
@@ -188,21 +189,13 @@ class TestCircuitBreakerConfig:
         cb = CircuitBreakerManager(CircuitConfig(failure_threshold=1))
         assert cb.process_failure(1) == (True, 30.0)
 
-    def test_custom_base_timeout(self):
-        """First trip uses the configured base; probe failure doubles it."""
-        cb = CircuitBreakerManager(CircuitConfig(base_timeout_s=7.5))
+    def test_custom_probe_interval(self):
+        """Trip and subsequent probe failures all use the configured fixed probe interval."""
+        cb = CircuitBreakerManager(CircuitConfig(probe_interval_s=7.5))
         cb.process_failure(1)
         cb.process_failure(1)
         assert cb.process_failure(1) == (True, 7.5)
-        assert cb.process_probe_failure(1) == 15.0  # 7.5 * 2^1
-
-    def test_custom_max_timeout_caps(self):
-        """Doubling stops at the configured cap."""
-        cb = CircuitBreakerManager(CircuitConfig(base_timeout_s=30.0, max_timeout_s=80.0))
-        for _ in range(3):
-            cb.process_failure(1)
-        timeouts = [cb.process_probe_failure(1) for _ in range(4)]
-        assert timeouts == [60.0, 80.0, 80.0, 80.0]
+        assert [cb.process_probe_failure(1) for _ in range(3)] == [7.5, 7.5, 7.5]
 
     def test_disabled_never_trips_and_keeps_empty_pool(self):
         """enable=False disarms counting/tripping; the pool stays untouched."""

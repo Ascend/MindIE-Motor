@@ -204,6 +204,10 @@ class InstanceManager:
             self._endpoint_id_cache.clear()
         logger.info("InstanceManager stopped.")
 
+    def get_available_instance(self, instance_id: int) -> Instance | None:
+        """Look up a single available instance without copying the role pools."""
+        return self._available_pool.get(instance_id)
+
     def get_available_instances(self, role: PDRole | None = None) -> Mapping[int, Instance]:
         """
         Return read-only view, zero-copy; caller must not mutate.
@@ -239,6 +243,10 @@ class InstanceManager:
                 *self._unavailable_pool.values(),
                 *self._paused_pool.values(),
             ]
+
+    def is_paused(self, instance_id: int) -> bool:
+        instance = self._available_pool.get(instance_id)
+        return instance_id in self._paused_pool or (instance is not None and instance.recovery_paused)
 
     def get_tracked_instance_pool(self, instance_id: int) -> str | None:
         if instance_id in self._available_pool:
@@ -417,14 +425,8 @@ class InstanceManager:
                 logger.info("Instance ID %s updated to unavailable successfully", instance_id)
 
     async def refresh_instances(self, event_type: EventType, instances: list[Instance]) -> tuple[bool, list[int]]:
-        """Apply instance refresh.
-
-        Returns:
-            (changed, set_removed_ids): ``set_removed_ids`` is non-empty only for SET — instance
-            IDs **absent from the SET payload** that were removed from pools (true delete; not
-            same-id structural refresh or unavailable/paused → available moves).
-        """
-        set_removed_ids: list[int] = []
+        """Return whether pools changed and IDs removed by SET or replaced by ADD."""
+        removed_ids: list[int] = []
         async with self._lock:
             self._validate_refresh_instances(event_type, instances)
             # Log instance change summary: event type, count, and instance ids
@@ -436,13 +438,13 @@ class InstanceManager:
                 change_summary,
             )
             if event_type == EventType.ADD:
-                result = self._add_instances(instances)
+                result = self._add_instances(instances, removed_ids)
                 # The _register_kv_instance function is called in _add_instances.
             elif event_type == EventType.DEL:
                 result = self._delete_instances(instances)
                 self._register_kv_instance(instances, False)
             elif event_type == EventType.SET:
-                result, set_removed_ids = self._apply_set_diff(instances)
+                result, removed_ids = self._apply_set_diff(instances)
                 # The _register_kv_instance function is called in _apply_set_diff / _add_instances.
             elif event_type == EventType.PAUSE:
                 result = self._pause_instances(instances)
@@ -458,7 +460,7 @@ class InstanceManager:
                 len(self._decode_pool),
                 len(self._hybrid_pool),
             )
-            return result, set_removed_ids
+            return result, removed_ids
 
     def _find_available_pool(self, instance_id: int) -> dict[int, Instance] | None:
         # This is a private method that should only be called within locked contexts
@@ -467,7 +469,7 @@ class InstanceManager:
             return None
         return self._available_role_pools.get(_role_to_pdrole(instance.role))
 
-    def _find_instance_by_id(self, instance_id: int) -> Instance | None:
+    def find_instance_by_id(self, instance_id: int) -> Instance | None:
         """Find an instance by ID across all state pools."""
         return (
             self._available_pool.get(instance_id)
@@ -495,7 +497,7 @@ class InstanceManager:
             # the old instance, so the replaced engine must not count toward the final set.
             replaced_ids: set[int] = set()
             for instance in instances:
-                existing = self._find_instance_by_id(instance.id)
+                existing = self.find_instance_by_id(instance.id)
                 if existing is not None:
                     if not _same_add_identity(existing, instance):
                         raise InstanceIdConflictError(f"instance ID {instance.id} already belongs to another instance")
@@ -533,7 +535,7 @@ class InstanceManager:
                 )
         elif event_type == EventType.DEL:
             for instance in instances:
-                existing = self._find_instance_by_id(instance.id)
+                existing = self.find_instance_by_id(instance.id)
                 if existing is None or not instance.endpoints:
                     continue
                 if not _same_delete_identity(existing, instance):
@@ -586,14 +588,14 @@ class InstanceManager:
             return True
         return False
 
-    def _add_instances(self, instances: list[Instance]) -> bool:
+    def _add_instances(self, instances: list[Instance], removed_ids: list[int] | None = None) -> bool:
         """Add instances to pool. Return True if at least one instance was actually added (pool modified)."""
         # This is a private method that should only be called within locked contexts
         modified = False
         instances_tmp = []
         replaced_instances = []
         for instance in instances:
-            existing_by_id = self._find_instance_by_id(instance.id)
+            existing_by_id = self.find_instance_by_id(instance.id)
             if existing_by_id is not None:
                 if not _same_add_identity(existing_by_id, instance):
                     raise InstanceIdConflictError(f"instance ID {instance.id} already belongs to another instance")
@@ -624,6 +626,8 @@ class InstanceManager:
                 )
                 self._remove_instance_from_all_pools(existing.id)
                 replaced_instances.append(existing)
+                if removed_ids is not None:
+                    removed_ids.append(existing.id)
 
             if not self._add_instance_to_available_pool(instance):
                 logger.warning(
@@ -817,7 +821,7 @@ class InstanceManager:
         """Apply SET as diff: delete removed, add new."""
         pause_changed = False
         for instance in instances:
-            existing = self._find_instance_by_id(instance.id)
+            existing = self.find_instance_by_id(instance.id)
             if existing is not None and _update_recovery_policy(existing, instance):
                 pause_changed = True
         to_add, to_remove = self._compute_set_diff(instances)

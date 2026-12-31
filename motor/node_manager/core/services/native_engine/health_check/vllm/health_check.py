@@ -16,7 +16,7 @@ from time import monotonic
 from motor.common.http.http_client import SafeHTTPSClient
 from motor.common.logger import get_logger
 from motor.common.resources.dispatch import classify_vllm_dispatch_profile
-from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.health_generate import (
+from motor.node_manager.core.services.native_engine.health_check.vllm.check_generation_methods.native_generation_monitor import (
     NativeGenerationMonitor,
     NativeGenerationSpec,
 )

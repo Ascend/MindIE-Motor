@@ -24,8 +24,8 @@ from typing import Awaitable, Callable
 import msgspec
 import zmq.asyncio
 
+from motor.common.generation_probe import ProbeStatus
 from motor.common.logger import get_logger
-from motor.common.resources.endpoint import Endpoint
 from motor.common.resources.http_msg_spec import EventType
 from motor.common.resources.instance import Instance, PDRole
 from motor.config.coordinator import CoordinatorConfig
@@ -36,6 +36,7 @@ from motor.coordinator.domain.instance_manager import InstanceManager
 from motor.coordinator.domain.instance_status import build_instance_status_response
 from motor.coordinator.models.constants import DEFAULT_REQUEST_ID, REQUEST_ID_KEY
 from motor.coordinator.scheduler.policy.load_balance import LoadBalancePolicy
+from motor.coordinator.scheduler.runtime.health_check import CircuitBreakerProber
 from motor.coordinator.scheduler.runtime.kv_usage import (
     DEFAULT_KV_USAGE_SHM_MAX_ENTRIES,
     KvUsageShmReader,
@@ -69,17 +70,6 @@ from motor.coordinator.scheduler.runtime.zmq_protocol import (
 from motor.coordinator.scheduler.scheduler import Scheduler
 
 logger = get_logger(__name__)
-
-# Time bound (per phase: connect + first response line) for the pre-recovery
-# HTTP health probe: an instance is only re-enabled after it proves ready
-# (see _probe_instance / _auto_recover).
-_RECOVERY_PROBE_TIMEOUT_SECS = 2.0
-
-# Health-check endpoint served by the vLLM engine on the business port: it
-# returns 200 only when the engine is ready to serve (model loaded); during
-# loading / not-ready it returns 503. So a 200 answer means the instance is
-# not merely reachable but actually usable.
-_PROBE_HEALTH_PATH = "/health"
 
 
 def _create_kv_usage_shared_memory(shm_module, shm_name: str, shm_size: int):
@@ -177,7 +167,13 @@ class _SchedulerRequestDispatcher:
         self._on_instance_refresh_done = on_instance_refresh_done
         self._cb_manager = circuit_breaker_manager or CircuitBreakerManager(self._config.circuit_config)
         self._pub_socket = pub_socket
-        self._recovery_timers: dict[int, asyncio.Task] = {}
+        self.prober = CircuitBreakerProber(
+            instance_manager,
+            self._cb_manager,
+            config.infer_tls_config,
+            self._on_probe_result,
+            probe_timeout_s=config.circuit_config.probe_timeout_s,
+        )
         self._workload_commit_lock = asyncio.Lock()
         # instance_id -> BLOCKED state that failed to apply to SHM; drained by _retry_pending_blocked.
         self._pending_blocked: dict[int, bool] = {}
@@ -235,7 +231,7 @@ class _SchedulerRequestDispatcher:
     def _clear_instance_circuit_breaker(self, instance_id: int, shm_closed_ids: list[int]) -> None:
         """Drop Mgmt CB state for a removed instance and mirror CLOSED to SHM/workers (same as DEL)."""
         self._cb_manager.clear_instance(instance_id)
-        self._cancel_recovery(instance_id)
+        self.prober.forget(instance_id)
         # PUB "closed" too — the worker-side prune is absence-based, so a reused id stays blocked.
         if self._set_blocked(instance_id, False):
             shm_closed_ids.append(instance_id)
@@ -252,9 +248,12 @@ class _SchedulerRequestDispatcher:
         """Apply an instance-list change locally: IM + SHM snapshot + PUB (no ZMQ REFRESH)."""
         shm_closed_ids: list[int] = []
         async with self._workload_commit_lock:
-            changed, set_removed_ids = await self._instance_manager.refresh_instances(event_type, instances)
-            if event_type == EventType.SET:
-                for iid in set_removed_ids:
+            targets = self.prober.snapshot_targets()
+            changed, removed_ids = await self._instance_manager.refresh_instances(event_type, instances)
+            added = {inst.id for inst in instances} if event_type == EventType.ADD else None
+            resumed = self.prober.refresh(targets, added)
+            if event_type in (EventType.SET, EventType.ADD):
+                for iid in removed_ids:
                     self._clear_instance_circuit_breaker(iid, shm_closed_ids)
             elif event_type == EventType.DEL:
                 for inst in instances:
@@ -271,6 +270,10 @@ class _SchedulerRequestDispatcher:
                         await result
                 except Exception as e:
                     logger.warning("Failed to publish instance change: %s", e)
+            # Workers prune paused instances from their local OPEN set during a full refresh.
+            for iid in resumed:
+                if self._cb_manager.is_open(iid) and not self._instance_manager.is_paused(iid):
+                    await self._sync_circuit(iid, True)
         for iid in shm_closed_ids:
             asyncio.create_task(self._publish_circuit_breaker(iid, "closed"))
         return changed
@@ -512,6 +515,37 @@ class _SchedulerRequestDispatcher:
             data={"dismissed": ok},
         )
 
+    async def _open_circuit(self, instance_id: int, timeout: float) -> None:
+        self.prober.schedule_recovery(instance_id, timeout)
+        await self._sync_circuit(instance_id, True)
+
+    async def _on_probe_result(self, instance_id: int, status: ProbeStatus | None, recovering: bool) -> None:
+        if self._instance_manager.is_paused(instance_id):
+            return
+        if status is None:
+            self._cb_manager.clear_instance(instance_id)
+            self.prober.forget(instance_id)
+        elif not recovering:
+            tripped, timeout = self._cb_manager.trip_by_probe(instance_id, reason=status)
+            if tripped:
+                await self._open_circuit(instance_id, timeout)
+            return
+        elif status != ProbeStatus.OK:
+            retry = self._cb_manager.process_probe_failure(instance_id)
+            if retry is not None:
+                self.prober.schedule_recovery(instance_id, retry)
+            return
+        elif not self._cb_manager.auto_recover(instance_id):
+            return
+        await self._sync_circuit(instance_id, False)
+
+    def start_probes(self) -> None:
+        self.prober.start()
+
+    async def stop_probes(self) -> None:
+        await self.prober.stop()
+        self._cb_manager.clear_all()
+
     async def _handle_circuit_breaker_report(self, request: SchedulerRequest) -> SchedulerResponse:
         instance_id = request.data.get("instance_id")
         event = request.data.get("event")
@@ -524,26 +558,22 @@ class _SchedulerRequestDispatcher:
             )
         instance_id = int(instance_id)
 
-        if event == "failure":
-            should_trip, timeout = self._cb_manager.process_failure(instance_id)
-            if should_trip:
-                shm_ok = self._set_blocked(instance_id, True)
-                self._schedule_recovery(instance_id, timeout)
-                if shm_ok:
-                    await self._publish_circuit_breaker(instance_id, "open")
-        elif event == "success":
-            recovered = self._cb_manager.process_success(instance_id)
-            if recovered:
-                shm_ok = self._set_blocked(instance_id, False)
-                self._cancel_recovery(instance_id)
-                if shm_ok:
-                    await self._publish_circuit_breaker(instance_id, "closed")
-        else:
+        if event not in ("failure", "success"):
             return SchedulerResponse(
                 response_type=SchedulerResponseType.ERROR,
                 request_id=request.request_id,
                 error=f"Unknown circuit breaker event: {event}",
             )
+
+        # In-flight completions during a pause must not change the circuit or its counters.
+        if not self._instance_manager.is_paused(instance_id):
+            if event == "failure":
+                should_trip, timeout = self._cb_manager.process_failure(instance_id)
+                if should_trip:
+                    await self._open_circuit(instance_id, timeout)
+            elif self._cb_manager.process_success(instance_id):
+                self.prober.cancel(instance_id)
+                await self._sync_circuit(instance_id, False)
 
         return SchedulerResponse(
             response_type=SchedulerResponseType.SUCCESS,
@@ -592,124 +622,9 @@ class _SchedulerRequestDispatcher:
     # Circuit breaker helpers
     # ------------------------------------------------------------------
 
-    def _schedule_recovery(self, instance_id: int, timeout: float) -> None:
-        """Schedule an auto-recovery timer for a tripped instance."""
-        key = instance_id
-        if key in self._recovery_timers:
-            self._recovery_timers[key].cancel()
-        task = asyncio.create_task(self._auto_recover(instance_id, timeout))
-        self._recovery_timers[key] = task
-
-    async def _auto_recover(self, instance_id: int, timeout: float) -> None:
-        """Recovery timer callback. Probes the instance, then re-closes its circuit."""
-        try:
-            await asyncio.sleep(timeout)
-        except asyncio.CancelledError:
-            return
-
-        if not await self._probe_instance(instance_id):
-            # Still unreachable (or dropped by _probe_instance): extend the recovery timeout (exponential, capped at 300s) and retry.
-            retry_timeout = self._cb_manager.process_probe_failure(instance_id)
-            if retry_timeout is None:
-                return
-            self._schedule_recovery(instance_id, retry_timeout)
-            return
-
-        try:
-            recovered = self._cb_manager.auto_recover(instance_id)
-            if recovered:
-                if self._set_blocked(instance_id, False):
-                    await self._publish_circuit_breaker(instance_id, "closed")
-        finally:
-            # Only remove our own entry: a concurrent _schedule_recovery may have
-            # already replaced _recovery_timers[instance_id] with a new task before
-            # this finally block runs (race window inside _publish_circuit_breaker).
-            if self._recovery_timers.get(instance_id) is asyncio.current_task():
-                self._recovery_timers.pop(instance_id, None)
-
-    async def _probe_instance(self, instance_id: int) -> bool:
-        """Require every endpoint to answer HTTP 200 on /health before closing a circuit; an instance outside the available pool is not probed — its recovery is dropped (circuit cleared, workers notified "closed") instead."""
-        instance = self._instance_manager.get_available_instances(None).get(instance_id)
-        if instance is None:
-            logger.warning(
-                "CircuitBreaker probe: instance_id=%d not in available pool, dropping recovery",
-                instance_id,
-            )
-            # Not schedulable: nothing to protect; _auto_recover stops on process_probe_failure() == None.
-            self._cb_manager.clear_instance(instance_id)
-            if self._set_blocked(instance_id, False):
-                await self._publish_circuit_breaker(instance_id, "closed")
-            return False
-        endpoints = instance.get_all_endpoints()
-        if not endpoints:
-            logger.warning(
-                "CircuitBreaker probe: instance_id=%d has no endpoint, keeping circuit open",
-                instance_id,
-            )
-            return False
-        results = await asyncio.gather(*(self._probe_endpoint(instance_id, endpoint) for endpoint in endpoints))
-        return all(results)
-
-    async def _probe_endpoint(self, instance_id: int, endpoint: Endpoint) -> bool:
-        """Probe one endpoint: ``GET /health`` must answer HTTP 200 (per-phase timeout, safe to run concurrently)."""
-        try:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(endpoint.ip, endpoint.business_port),
-                timeout=_RECOVERY_PROBE_TIMEOUT_SECS,
-            )
-            try:
-                request = (
-                    f"GET {_PROBE_HEALTH_PATH} HTTP/1.1\r\n"
-                    f"Host: {endpoint.ip}:{endpoint.business_port}\r\n"
-                    "Connection: close\r\n"
-                    "\r\n"
-                )
-                writer.write(request.encode("ascii"))
-                await writer.drain()
-                status_line = await asyncio.wait_for(reader.readline(), timeout=_RECOVERY_PROBE_TIMEOUT_SECS)
-                if not status_line:
-                    logger.warning(
-                        "CircuitBreaker probe empty response: instance_id=%d endpoint=%s:%s",
-                        instance_id,
-                        endpoint.ip,
-                        endpoint.business_port,
-                    )
-                    return False
-                status_code = status_line.split(b" ", 2)[1].decode("ascii", "replace")
-                if status_code != "200":
-                    logger.warning(
-                        "CircuitBreaker probe rejected: instance_id=%d endpoint=%s:%s status=%s",
-                        instance_id,
-                        endpoint.ip,
-                        endpoint.business_port,
-                        status_code,
-                    )
-                    return False
-                logger.info(
-                    "CircuitBreaker probe ok: instance_id=%d endpoint=%s:%s",
-                    instance_id,
-                    endpoint.ip,
-                    endpoint.business_port,
-                )
-                return True
-            finally:
-                writer.close()
-        except Exception as e:  # OSError (no route/refused) or asyncio.TimeoutError
-            logger.warning(
-                "CircuitBreaker probe failed: instance_id=%d endpoint=%s:%s error=%s",
-                instance_id,
-                endpoint.ip,
-                endpoint.business_port,
-                e,
-            )
-            return False
-
-    def _cancel_recovery(self, instance_id: int) -> None:
-        """Cancel a pending recovery timer for an instance."""
-        key = instance_id
-        task = self._recovery_timers.pop(key, None)
-        if task and not task.done():
-            task.cancel()
+    async def _sync_circuit(self, instance_id: int, blocked: bool) -> None:
+        if self._set_blocked(instance_id, blocked):
+            await self._publish_circuit_breaker(instance_id, "open" if blocked else "closed")
 
     async def _publish_circuit_breaker(self, instance_id: int, state: str) -> None:
         """Publish circuit breaker state change to PUB subscribers."""
@@ -952,27 +867,20 @@ class AsyncSchedulerServer:
             await asyncio.gather(*self._active_tasks, return_exceptions=True)
             self._active_tasks.clear()
 
+        if self._dispatcher is not None:
+            await self._dispatcher.stop_probes()
         if self._workload_writer:
             try:
                 self._workload_writer.release()
             except Exception as e:
                 logger.warning("Error releasing workload writer: %s", e)
             self._workload_writer = None
-        if self._dispatcher is not None:
-            for task in list(self._dispatcher._recovery_timers.values()):
-                if not task.done():
-                    task.cancel()
-            self._dispatcher._recovery_timers.clear()
         if self._pub_socket:
             try:
                 self._pub_socket.close()
             except Exception as e:
                 logger.warning("Error closing instance PUB socket: %s", e)
             self._pub_socket = None
-        if self._cb_manager:
-            count = self._cb_manager.clear_all()
-            if count:
-                logger.info("Circuit breaker pool cleared on shutdown: count=%d", count)
         if self._transport:
             await self._transport.disconnect()
         if self.context:
@@ -1071,6 +979,8 @@ class AsyncSchedulerServer:
             on_publish=self._sched_metrics_writer.write_snapshot,
         )
         self._sched_metrics_collector.start()
+
+        self._dispatcher.start_probes()
 
         logger.info("Control plane started, frontend: %s", self.frontend_address)
 

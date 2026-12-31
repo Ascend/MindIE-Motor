@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 from dataclasses import dataclass
+
 from motor.common.logger import get_logger
 from motor.config.coordinator import CircuitConfig
 
@@ -33,6 +34,7 @@ class CircuitBreakerState:
     trip_count: int = 0
     failure_count: int = 0  # consecutive failures; reset on success or auto-recovery
     current_timeout: float = 0.0
+    requires_probe_success: bool = False
 
     def is_open(self) -> bool:
         return self.state == _CB_STATE_OPEN
@@ -44,19 +46,25 @@ class CircuitBreakerState:
 class CircuitBreakerManager:
     """Global circuit breaker pool + state machine, owned by SchedulerServer.
 
-    Tunables (trip threshold, first-trip timeout, timeout cap, master enable)
-    come from ``CircuitConfig`` — defaults reproduce the historical built-in
-    values. Values are snapshotted at construction (process startup), so a
-    config hot-reload does not mutate a live manager.
+    Tunables (trip threshold, fixed probe interval, master enable) come from
+    ``CircuitConfig``. Values are snapshotted at construction (process
+    startup), so a config hot-reload does not mutate a live manager.
     """
 
     def __init__(self, circuit_config: CircuitConfig | None = None) -> None:
         cfg = circuit_config if circuit_config is not None else CircuitConfig()
         self._enabled = cfg.enable
         self._failure_threshold = cfg.failure_threshold
-        self._base_timeout = cfg.base_timeout_s
-        self._max_timeout = cfg.max_timeout_s
+        self._probe_interval = cfg.probe_interval_s
         self._pool: dict[int, CircuitBreakerState] = {}
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    @property
+    def probe_interval(self) -> float:
+        return self._probe_interval
 
     def get(self, instance_id: int) -> CircuitBreakerState | None:
         return self._pool.get(instance_id)
@@ -107,21 +115,7 @@ class CircuitBreakerManager:
             )
             return (False, 0)
 
-        # Consecutive failures reached the threshold → trip.
-        state.trip_count += 1
-        timeout = min(
-            self._base_timeout * (2 ** (state.trip_count - 1)),
-            self._max_timeout,
-        )
-        self._trip_state(state, timeout)
-        logger.error(
-            "CircuitBreaker failure #%d tripped: instance_id=%d trip_count=%d timeout=%.0fs",
-            state.failure_count,
-            instance_id,
-            state.trip_count,
-            timeout,
-        )
-        return (True, timeout)
+        return self._trip_state(instance_id, state, f"failure #{state.failure_count} tripped")
 
     def process_success(self, instance_id: int) -> bool:
         """Report a successful request to an instance.
@@ -134,7 +128,8 @@ class CircuitBreakerManager:
             return False
 
         state = self._pool.get(instance_id)
-        if state is None:
+        # A delayed success from one rank cannot certify the other endpoints.
+        if state is None or state.requires_probe_success:
             return False
 
         prev_trip = state.trip_count
@@ -164,23 +159,33 @@ class CircuitBreakerManager:
             )
         return False
 
+    def trip_by_probe(self, instance_id: int, reason: str = "probe_failed") -> tuple[bool, float]:
+        """Trip a CLOSED instance proactively after active /health_generate probe failures."""
+        if not self._enabled:
+            return (False, 0)
+
+        state = self._get_or_create(instance_id)
+        if state.is_open():
+            return (False, 0)
+
+        state.requires_probe_success = True
+        return self._trip_state(instance_id, state, f"active probe tripped: reason={reason}")
+
     def process_probe_failure(self, instance_id: int) -> float | None:
-        """Auto-recovery probe failed; keep the circuit open and extend the timeout.
-        Returns the new recovery timeout, or None when the instance is not open.
+        """Auto-recovery probe failed; keep the circuit open and retry after the fixed probe interval.
+        Returns the next probe interval, or None when the instance is not open.
         """
         if not self._enabled:
             return None
         state = self._pool.get(instance_id)
         if state is None or not state.is_open():
             return None
+        state.requires_probe_success = True
         state.trip_count += 1
-        timeout = min(
-            self._base_timeout * (2 ** (state.trip_count - 1)),
-            self._max_timeout,
-        )
+        timeout = self._probe_interval
         state.current_timeout = timeout
         logger.warning(
-            "CircuitBreaker probe failed, extending recovery: instance_id=%d trip_count=%d timeout=%.0fs",
+            "CircuitBreaker probe failed, keeping open and retrying: instance_id=%d trip_count=%d probe_interval=%.0fs",
             instance_id,
             state.trip_count,
             timeout,
@@ -201,6 +206,7 @@ class CircuitBreakerManager:
 
         timeout = state.current_timeout
         state.state = _CB_STATE_CLOSED
+        state.requires_probe_success = False
         state.failure_count = 0
         state.trip_count = 0
         state.current_timeout = 0
@@ -237,7 +243,15 @@ class CircuitBreakerManager:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _trip_state(state: CircuitBreakerState, timeout: float) -> None:
+    def _trip_state(self, instance_id: int, state: CircuitBreakerState, cause: str) -> tuple[bool, float]:
+        state.trip_count += 1
         state.state = _CB_STATE_OPEN
-        state.current_timeout = timeout
+        state.current_timeout = self._probe_interval
+        logger.error(
+            "CircuitBreaker %s instance_id=%d trip_count=%d probe_interval=%.0fs",
+            cause,
+            instance_id,
+            state.trip_count,
+            self._probe_interval,
+        )
+        return True, self._probe_interval

@@ -962,12 +962,20 @@ def test_precision_detection_config_validation_non_positive_probe_timeout():
 
 
 def test_circuit_config_defaults():
-    """Absent ``circuit_config`` keeps the historical enable/3/30s/300s behavior."""
+    """Absent ``circuit_config`` keeps default enable/3/30s probe interval."""
     config = CoordinatorConfig()
     assert config.circuit_config.enable is True
     assert config.circuit_config.failure_threshold == 3
-    assert config.circuit_config.base_timeout_s == 30.0
-    assert config.circuit_config.max_timeout_s == 300.0
+    assert config.circuit_config.probe_interval_s == 30.0
+    assert config.circuit_config.probe_timeout_s == 20.0
+
+
+def test_from_json_warns_removed_circuit_timeouts(_temp_json_file, caplog):
+    with open(_temp_json_file, "w", encoding="utf-8") as f:
+        json.dump({"circuit_config": {"base_timeout_s": 5, "max_timeout_s": 60}}, f)
+    assert CoordinatorConfig.from_json(_temp_json_file).circuit_config.probe_interval_s == 30.0
+    for key in ("base_timeout_s", "max_timeout_s"):
+        assert f"circuit_config.{key} is deprecated and ignored, use probe_interval_s" in caplog.text
 
 
 def test_from_json_loads_circuit_config_top_level(_temp_json_file):
@@ -976,8 +984,8 @@ def test_from_json_loads_circuit_config_top_level(_temp_json_file):
         "circuit_config": {
             "enable": False,
             "failure_threshold": 5,
-            "base_timeout_s": 10.0,
-            "max_timeout_s": 120.0,
+            "probe_interval_s": 10.0,
+            "probe_timeout_s": 4.5,
         }
     }
     with open(_temp_json_file, "w", encoding="utf-8") as f:
@@ -986,8 +994,8 @@ def test_from_json_loads_circuit_config_top_level(_temp_json_file):
     config = CoordinatorConfig.from_json(_temp_json_file)
     assert config.circuit_config.enable is False
     assert config.circuit_config.failure_threshold == 5
-    assert config.circuit_config.base_timeout_s == 10.0
-    assert config.circuit_config.max_timeout_s == 120.0
+    assert config.circuit_config.probe_interval_s == 10.0
+    assert config.circuit_config.probe_timeout_s == 4.5
 
 
 def test_from_json_loads_circuit_config_motor_coordinator_wrapper(_temp_json_file):
@@ -997,8 +1005,8 @@ def test_from_json_loads_circuit_config_motor_coordinator_wrapper(_temp_json_fil
             "circuit_config": {
                 "enable": False,
                 "failure_threshold": 5,
-                "base_timeout_s": 10.0,
-                "max_timeout_s": 120.0,
+                "probe_interval_s": 10.0,
+                "probe_timeout_s": 4.5,
             }
         }
     }
@@ -1008,8 +1016,8 @@ def test_from_json_loads_circuit_config_motor_coordinator_wrapper(_temp_json_fil
     config = CoordinatorConfig.from_json(_temp_json_file)
     assert config.circuit_config.enable is False
     assert config.circuit_config.failure_threshold == 5
-    assert config.circuit_config.base_timeout_s == 10.0
-    assert config.circuit_config.max_timeout_s == 120.0
+    assert config.circuit_config.probe_interval_s == 10.0
+    assert config.circuit_config.probe_timeout_s == 4.5
 
 
 def test_from_json_absent_circuit_config_keeps_defaults(_temp_json_file):
@@ -1020,8 +1028,8 @@ def test_from_json_absent_circuit_config_keeps_defaults(_temp_json_file):
     config = CoordinatorConfig.from_json(_temp_json_file)
     assert config.circuit_config.enable is True
     assert config.circuit_config.failure_threshold == 3
-    assert config.circuit_config.base_timeout_s == 30.0
-    assert config.circuit_config.max_timeout_s == 300.0
+    assert config.circuit_config.probe_interval_s == 30.0
+    assert config.circuit_config.probe_timeout_s == 20.0
 
 
 def test_circuit_config_validation_non_positive_failure_threshold():
@@ -1031,34 +1039,12 @@ def test_circuit_config_validation_non_positive_failure_threshold():
         c.validate_config()
 
 
-def test_circuit_config_validation_non_positive_base_timeout():
-    with pytest.raises(ValueError, match="circuit_config.base_timeout_s"):
+@pytest.mark.parametrize("field", ["probe_interval_s", "probe_timeout_s"])
+def test_circuit_config_validation_non_positive_probe_time(field):
+    with pytest.raises(ValueError, match=f"circuit_config.{field}"):
         c = CoordinatorConfig()
-        c.circuit_config.base_timeout_s = 0
+        setattr(c.circuit_config, field, 0)
         c.validate_config()
-
-
-def test_circuit_config_validation_non_positive_max_timeout():
-    with pytest.raises(ValueError, match="circuit_config.max_timeout_s"):
-        c = CoordinatorConfig()
-        c.circuit_config.max_timeout_s = 0
-        c.validate_config()
-
-
-def test_circuit_config_validation_base_exceeds_max():
-    with pytest.raises(ValueError, match="circuit_config.base_timeout_s must be <= "):
-        c = CoordinatorConfig()
-        c.circuit_config.base_timeout_s = 300.0
-        c.circuit_config.max_timeout_s = 30.0
-        c.validate_config()
-
-
-def test_circuit_config_validation_base_equals_max_ok():
-    """base == max is a valid configuration (no doubling possible)."""
-    c = CoordinatorConfig()
-    c.circuit_config.base_timeout_s = 60.0
-    c.circuit_config.max_timeout_s = 60.0
-    c.validate_config()
 
 
 def test_config_validation_success():

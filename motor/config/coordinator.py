@@ -888,13 +888,12 @@ class CircuitConfig:
 
     Applied when the circuit breaker manager is constructed at Coordinator
     startup; changing these requires a Coordinator restart.
-    Defaults reproduce the historical built-in behavior exactly.
     """
 
     enable: bool = True  # Master switch; False disarms counting/tripping entirely
     failure_threshold: int = 3  # Consecutive failures before the circuit trips
-    base_timeout_s: float = 30.0  # First trip duration (seconds); doubled per re-trip
-    max_timeout_s: float = 300.0  # Cap on trip duration (seconds) = 5 min
+    probe_interval_s: float = 30.0  # Fixed interval (seconds) for active and recovery probes
+    probe_timeout_s: float = 20.0  # Engine generation deadline for both probe types
 
 
 @dataclass
@@ -1467,6 +1466,10 @@ class CoordinatorConfig:
                     "the public /agent-status endpoint has been removed"
                 )
 
+            def ignore_removed_circuit_timeout(_obj, key, _value):
+                logger.warning("circuit_config.%s is deprecated and ignored, use probe_interval_s instead", key)
+
+            circuit_handlers = dict.fromkeys(("base_timeout_s", "max_timeout_s"), ignore_removed_circuit_timeout)
             agent_status_handlers = {
                 "require_infer_auth": ignore_removed_agent_status_require_infer_auth,
             }
@@ -1513,7 +1516,7 @@ class CoordinatorConfig:
                 ("token_obfuscation_config", config.token_obfuscation_config, None),
                 ("prefill_kv_event_config", config.prefill_kv_event_config, None),
                 ("precision_detection_config", config.precision_detection_config, None),
-                ("circuit_config", config.circuit_config, None),
+                ("circuit_config", config.circuit_config, circuit_handlers),
                 ("port_allocator_config", config.port_allocator_config, None),
                 ("epd_config", config.epd_config, None),
             ]
@@ -2056,10 +2059,8 @@ class CoordinatorConfig:
 
         # Validate circuit_config (self circuit breaker)
         self._validate_positive_number(self.circuit_config.failure_threshold, "circuit_config.failure_threshold")
-        self._validate_positive_number(self.circuit_config.base_timeout_s, "circuit_config.base_timeout_s")
-        self._validate_positive_number(self.circuit_config.max_timeout_s, "circuit_config.max_timeout_s")
-        if self.circuit_config.base_timeout_s > self.circuit_config.max_timeout_s:
-            self._errors.append("circuit_config.base_timeout_s must be <= circuit_config.max_timeout_s")
+        self._validate_positive_number(self.circuit_config.probe_interval_s, "circuit_config.probe_interval_s")
+        self._validate_positive_number(self.circuit_config.probe_timeout_s, "circuit_config.probe_timeout_s")
 
         # CertUtil checks certificate paths and files when creating an SSL context.
 

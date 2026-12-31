@@ -195,8 +195,8 @@
     "circuit_config": {
       "enable": true,
       "failure_threshold": 3,
-      "base_timeout_s": 30.0,
-      "max_timeout_s": 300.0
+      "probe_interval_s": 30.0,
+      "probe_timeout_s": 20.0
     },
     "scheduler_config": {
       "prefill_scheduler_type": "load_balance",

@@ -18,6 +18,7 @@ from time import monotonic
 
 import httpx
 
+from motor.common.generation_probe import ProbeStatus, VllmGenerationProbe
 from motor.common.http.http_client import AsyncSafeHTTPSClient
 from motor.common.logger import get_logger
 from motor.common.utils.net import format_address
@@ -27,18 +28,6 @@ logger = get_logger(__name__)
 _PROBE_INTERVAL_SECONDS = 3
 _LOG_EVERY_N_PROBES = 60
 _SCALING_GRACE_SECONDS = 30.0
-
-
-class _EngineSleeping(RuntimeError):
-    """vLLM intentionally paused generation."""
-
-
-class _EngineScaling(RuntimeError):
-    """vLLM temporarily blocks generation during Elastic EP scaling."""
-
-
-class _GenerationProbeUnsupported(RuntimeError):
-    """The engine does not support GET /health_generate."""
 
 
 @dataclass(frozen=True)
@@ -58,6 +47,8 @@ class NativeGenerationMonitor:
 
     def __init__(self, spec: NativeGenerationSpec) -> None:
         self.spec = spec
+        timeout = spec.request_timeout_seconds
+        self._probe = VllmGenerationProbe(timeout, timeout + 1.0)
         self.paused_until = 0.0
         self._lock = threading.Lock()
         self._abnormal = threading.Event()
@@ -149,43 +140,52 @@ class NativeGenerationMonitor:
                         await asyncio.sleep(_PROBE_INTERVAL_SECONDS)
                         continue
                     probe_count += 1
-                    probe_issue = None
                     log_probe = logger.info
                     try:
-                        await self._probe(client, spec.request_timeout_seconds)
+                        result = await self._probe.probe(client)
+                    except Exception as exc:  # pylint: disable=broad-except
+                        result = None
+                        timed_out = isinstance(exc, httpx.TimeoutException)
+                        detail = str(exc)
+                    else:
+                        if result.status == ProbeStatus.UNSUPPORTED:
+                            self._abnormal.clear()
+                            logger.warning(
+                                "Stopping generation checks for endpoint %s: "
+                                "GET /health_generate returned %s. Heartbeats continue.",
+                                spec.endpoint_id,
+                                result.detail,
+                            )
+                            return
+                        timed_out = result.status in (ProbeStatus.TIMEOUT, ProbeStatus.UPSTREAM_TIMEOUT)
+                        detail = result.detail
+                    if result and result.status == ProbeStatus.OK:
+                        probe_issue = None
                         self._scaling_grace_deadline = None
                         consecutive_failures = 0
                         self._abnormal.clear()
-                    except _GenerationProbeUnsupported as exc:
-                        self._abnormal.clear()
-                        logger.warning(
-                            "Stopping generation checks for endpoint %s: %s. Heartbeats continue.",
-                            spec.endpoint_id,
-                            exc,
-                        )
-                        return
-                    except Exception as exc:  # pylint: disable=broad-except
+                    else:
                         is_first_timeout = self._warmup_timeout_grace_deadline is None
                         if started_at < self.paused_until:
-                            probe_issue = f"Ignoring probe during scale-down: {exc}"
-                        elif isinstance(exc, _EngineSleeping):
+                            probe_issue = f"Ignoring probe during scale-down: {detail}"
+                        elif result and result.status == ProbeStatus.SLEEPING:
                             consecutive_failures = 0
-                            probe_issue = str(exc)
-                        elif isinstance(exc, _EngineScaling) and self._should_ignore_scaling():
-                            probe_issue = str(exc)
-                        elif isinstance(exc, httpx.TimeoutException) and self._should_ignore_warmup_timeout():
+                            probe_issue = detail
+                        elif result and result.status == ProbeStatus.SCALING and self._should_ignore_scaling():
+                            probe_issue = detail
+                        elif timed_out and self._should_ignore_warmup_timeout():
                             if is_first_timeout:
                                 log_probe = logger.warning
                                 probe_issue = (
-                                    f"First timeout, starting {spec.timeout_grace_seconds:g}s grace period: {exc}"
+                                    f"First timeout, starting {spec.timeout_grace_seconds:g}s grace period: {detail}"
                                 )
                             else:
-                                probe_issue = f"Ignoring timeout during grace period: {exc}"
+                                probe_issue = f"Ignoring timeout during grace period: {detail}"
                         else:
                             consecutive_failures += 1
                             log_probe = logger.warning
                             probe_issue = (
-                                f"Failed (count={consecutive_failures}, limit={spec.max_failure_count}): {exc}"
+                                f"Failed (count={consecutive_failures}, limit={spec.max_failure_count}): {detail}"
                             )
 
                     if probe_count % _LOG_EVERY_N_PROBES == 0 or probe_issue is not None:
@@ -193,7 +193,7 @@ class NativeGenerationMonitor:
                             "GET /health_generate probe #%s for endpoint %s: %s",
                             probe_count,
                             spec.endpoint_id,
-                            probe_issue or "HTTP 200",
+                            probe_issue or "healthy",
                         )
                     if consecutive_failures and consecutive_failures >= spec.max_failure_count:
                         # Keep probing so a surviving rank can recover without an engine restart.
@@ -202,30 +202,3 @@ class NativeGenerationMonitor:
         finally:
             with self._lock:
                 self._task = None
-
-    @staticmethod
-    async def _probe(client: httpx.AsyncClient, probe_timeout_seconds: float) -> None:
-        """Return only on HTTP 200 and signal all other outcomes with exceptions."""
-        response = await client.get(
-            "/health_generate", params={"timeout_s": probe_timeout_seconds}, timeout=probe_timeout_seconds + 1.0
-        )
-        if response.status_code in (408, 504):
-            raise httpx.ReadTimeout(f"HTTP {response.status_code}", request=response.request)
-        if response.status_code == 503:
-            try:
-                body = response.json()
-            except ValueError:
-                body = None
-            reason = body.get("reason") if isinstance(body, dict) else None
-            if reason == "probe_timeout":
-                raise httpx.ReadTimeout("vLLM probe_timeout", request=response.request)
-            if reason == "sleeping":
-                raise _EngineSleeping("HTTP 503: sleeping")
-            error = body.get("error") if isinstance(body, dict) else None
-            if isinstance(error, str) and "currently scaling" in error.lower():
-                raise _EngineScaling("HTTP 503: currently scaling")
-        if response.status_code in (404, 405):
-            raise _GenerationProbeUnsupported(f"GET /health_generate returned HTTP {response.status_code}")
-        response.raise_for_status()
-        if response.status_code != 200:
-            raise RuntimeError(f"Unexpected /health_generate status: {response.status_code}")

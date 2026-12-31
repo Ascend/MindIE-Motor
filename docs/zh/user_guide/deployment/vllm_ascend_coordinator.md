@@ -142,7 +142,7 @@ curl 'http://192.0.2.10:8000/v1/completions' \
 | `exception_config` | `decode_first_token_timeout` | 正整数，秒 | `480` | 默认 `cpcd` 模式下，从 Prefill 完成到收到 Decode 首个完整流式事件的最长时间。非流式请求不受此项限制。 |
 | `exception_config` | `infer_timeout` | 正整数，秒 | `3600` | 整个推理请求的超时时间，覆盖 P、D 两个阶段。非流式 Decode 也使用该值。 |
 | `exception_config` | `connect_timeout` | 非负数，秒 | `5` | 与实例建立 TCP 连接的超时时间。设为 `0` 时沿用当前阶段的超时时间。 |
-| `circuit_config` | `enable` | 布尔值 | `true` | 默认开启实例熔断，本例设为 `false`。关闭熔断后，单个请求仍受超时限制。以下三个参数仅在开启熔断时生效。 |
+| `circuit_config` | `enable` | 布尔值 | `true` | 是否开启实例熔断。本例设为 `false`。以下三个参数仅在开启熔断时生效。修改熔断配置后需重启 Coordinator。 |
 | `circuit_config` | `failure_threshold` | 正整数 | `3` | 同一实例连续失败达到该次数时触发熔断，暂停向该实例分发请求。 |
-| `circuit_config` | `base_timeout_s` | 正数，秒 | `30` | 首次熔断到首次恢复探测的等待时间。探测失败后等待时间翻倍。 |
-| `circuit_config` | `max_timeout_s` | 正数，秒 | `300` | 熔断后等待探测的时间上限，须大于或等于 `base_timeout_s`。 |
+| `circuit_config` | `probe_interval_s` | 正数，秒 | `30.0` | 正常实例按此周期主动探活。实例熔断或恢复探测失败后，等待该间隔再发起下一次恢复探测。 |
+| `circuit_config` | `probe_timeout_s` | 正数，秒 | `20.0` | 主动探活和恢复探测时，等待引擎完成单次生成探测的超时时间。 |

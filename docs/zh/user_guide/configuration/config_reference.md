@@ -499,8 +499,8 @@ motor_coordinator_config字段配置样例如下所示：
   "circuit_config": {
     "enable": true,
     "failure_threshold": 3,
-    "base_timeout_s": 30.0,
-    "max_timeout_s": 300.0
+    "probe_interval_s": 30.0,
+    "probe_timeout_s": 20.0
   },
   "context_budget_mode": "off",
   "render_config": {
@@ -751,8 +751,8 @@ motor_coordinator_config字段配置样例如下所示：
 | **circuit_config字段** |-|-|
 | enable | bool | Coordinator 自熔断总开关。关闭后请求失败不再计数、实例永不熔断。默认值：`true`。配置变更需重启 Coordinator 生效。 |
 | failure_threshold | int | 连续失败达到该次数后触发熔断（期间任意成功会清零重新计数）。默认值：`3`。 |
-| base_timeout_s | float | 首次熔断时长（秒），也是熔断时长指数退避的基数；每次重新熔断/探活失败按 `2^(熔断次数-1)` 倍增长。默认值：`30.0`。 |
-| max_timeout_s | float | 熔断时长上限（秒）。默认值：`300.0`。 |
+| probe_interval_s | float | 正常实例按此周期主动探活。实例熔断或恢复探测失败后，等待该间隔再发起下一次恢复探测。单位为秒，取值为正数。默认值：`30.0`。 |
+| probe_timeout_s | float | 主动探活和恢复探测时，等待引擎完成单次生成探测的超时时间，单位为秒，取值为正数。默认值：`20.0`。 |
 | **scheduler_config字段** |-|-|
 | prefill_scheduler_type | string | Prefill / Encode / Union 实例的调度类型，默认值：load_balance。可选 `load_balance` / `round_robin` / `kv_cache_affinity` / `dynamic_bucket`。选择 `dynamic_bucket` 时，Prefill / Union 按输入 token 数分桶，Encode 回退为 `load_balance`。 |
 | decode_scheduler_type | string | Decode 实例的调度类型，默认值：load_balance。可选 `load_balance` / `round_robin` / `dynamic_bucket`，动态分桶详见[动态分桶调度](../features/inference_scheduling/dynamic_bucket.md)。枚举也接受 `kv_cache_affinity`，但 Decode 实例仍按 load_balance 选择并在启动时打印 warning。 |
