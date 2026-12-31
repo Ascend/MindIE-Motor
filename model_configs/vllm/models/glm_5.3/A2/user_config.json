@@ -24,9 +24,9 @@
       "model": "<请填写GLM-5.3-w8a8c8权重目录>",
       "enable_expert_parallel": true,
       "distributed-executor-backend": "mp",
-      "master-port": 7060,
+      "master-port": 29501,
       "enable-chunked-prefill": true,
-      "no-async-scheduling": true,
+      "async-scheduling": true,
       "enable-prefix-caching": true,
       "seed": 1024,
       "served_model_name": "glm",
@@ -46,8 +46,8 @@
         "indexer_kv_dtype": "int8"
       },
       "additional-config": {
-        "enable_flashcomm1": true,
-        "enable_shared_expert_dp": true
+        "enable_fused_mc2": 2,
+        "enable_cpu_binding": false
       },
       "speculative-config": {
         "num_speculative_tokens": 1,
@@ -64,9 +64,12 @@
               "kv_role": "kv_producer",
               "kv_port": "30000",
               "kv_connector_extra_config": {
-                "use_ascend_direct": true,
                 "prefill": {
-                  "pp_layer_partition": "20,20,20,18"
+                  "pp_layer_partition": "20,20,20,18",
+                  "pcp_size": 8
+                },
+                "decode": {
+                  "pcp_size": 1
                 }
               }
             },
@@ -82,9 +85,10 @@
         }
       },
       "data_parallel_size": 1,
-      "tensor_parallel_size": 8,
+      "tensor_parallel_size": 1,
+      "prefill-context-parallel-size": 8,
       "pipeline_parallel_size": 4,
-      "data_parallel_rpc_port": 12325,
+      "data_parallel_rpc_port": 12321,
       "nnodes": 4
     }
   },
@@ -98,8 +102,8 @@
       "seed": 1024,
       "served_model_name": "glm",
       "max-model-len": 200000,
-      "max-num-batched-tokens": 256,
-      "max-num-seqs": 64,
+      "max-num-batched-tokens": 320,
+      "max-num-seqs": 48,
       "gpu_memory_utilization": 0.92,
       "async-scheduling": true,
       "trust-remote-code": true,
@@ -113,8 +117,13 @@
         "indexer_kv_dtype": "int8"
       },
       "additional-config": {
-        "recompute_scheduler_enable": true,
-        "enable_shared_expert_dp": true
+        "enable_fused_mc2": 2,
+        "enable_shared_expert_dp": true,
+        "enable_mlapo": true,
+        "scheduler_config": {
+          "recompute_scheduler_enable": true
+        },
+        "enable_cpu_binding": false
       },
       "speculative-config": {
         "num_speculative_tokens": 5,
@@ -132,11 +141,14 @@
             {
               "kv_connector": "MooncakeConnectorV2",
               "kv_role": "kv_consumer",
-              "kv_port": "30200",
+              "kv_port": "30100",
               "kv_connector_extra_config": {
-                "use_ascend_direct": true,
                 "prefill": {
-                  "pp_layer_partition": "20,20,20,18"
+                  "pp_layer_partition": "20,20,20,18",
+                  "pcp_size": 8
+                },
+                "decode": {
+                  "pcp_size": 1
                 }
               }
             },

@@ -18,6 +18,7 @@
     "engine_type": "vllm",
     "engine_config": {
       "data_parallel_size": 2,
+      "api_server_count": 1,
       "tensor_parallel_size": 1,
       "pipeline_parallel_size": 1,
       "prefill-context-parallel-size": 8,
@@ -25,14 +26,18 @@
       "served_model_name": "glm",
       "model": "<请按实际情况填写模型权重文件的访问路径>",
       "seed": 1024,
+      "limit-mm-per-prompt": {
+        "image": 7,
+        "video": 0
+      },
       "enable_expert_parallel": true,
       "enable-chunked-prefill": true,
       "enable-prefix-caching": true,
       "prefix_cache_retention_interval": "None",
       "safetensors-load-strategy": "prefetch",
       "max-model-len": 1048576,
-      "max-num-seqs": 64,
-      "max-num-batched-tokens": 4096,
+      "max-num-seqs": 32,
+      "max-num-batched-tokens": 8192,
       "trust-remote-code": true,
       "quantization": "ascend",
       "kv-cache-dtype": "int8",
@@ -41,30 +46,45 @@
       },
       "gpu_memory_utilization": 0.9,
       "async-scheduling": true,
+      "enforce-eager": true,
       "tool-call-parser": "glm47",
       "reasoning-parser": "glm47",
       "enable-auto-tool-choice": true,
       "speculative-config": {
         "num_speculative_tokens": 3,
         "method": "deepseek_mtp",
-        "enforce_eager": true
+        "enforce_eager": false
       },
       "additional_config": {
-        "enable_flashcomm1": true,
-        "enable_shared_expert_dp": true
+        "enable_flashcomm1": false
       },
       "kv_transfer_config": {
-        "kv_connector": "MooncakeConnectorV2",
+        "kv_connector": "MultiConnector",
         "kv_role": "kv_producer",
-        "kv_port": "36000",
         "kv_connector_extra_config": {
-          "use_ascend_direct": true,
-          "prefill": {
-            "pcp_size": 8
-          },
-          "decode": {
-            "pcp_size": 1
-          }
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_producer",
+              "kv_port": "30000",
+              "kv_connector_extra_config": {
+                "prefill": {
+                  "pcp_size": 8
+                },
+                "decode": {
+                  "pcp_size": 1
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_producer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "use_layerwise": false
+              }
+            }
+          ]
         }
       }
     }
@@ -79,6 +99,10 @@
       "served_model_name": "glm",
       "model": "<请按实际情况填写模型权重文件的访问路径>",
       "seed": 1024,
+      "limit-mm-per-prompt": {
+        "image": 7,
+        "video": 0
+      },
       "enable_expert_parallel": true,
       "enable-chunked-prefill": true,
       "enable-prefix-caching": true,
@@ -93,7 +117,7 @@
       "attention_config": {
         "indexer_kv_dtype": "int8"
       },
-      "gpu_memory_utilization": 0.92,
+      "gpu_memory_utilization": 0.9,
       "async-scheduling": true,
       "tool-call-parser": "glm47",
       "reasoning-parser": "glm47",
@@ -119,19 +143,38 @@
         }
       },
       "kv_transfer_config": {
-        "kv_connector": "MooncakeConnectorV2",
+        "kv_connector": "MultiConnector",
         "kv_role": "kv_consumer",
-        "kv_port": "30100",
         "kv_connector_extra_config": {
-          "use_ascend_direct": true,
-          "prefill": {
-            "pcp_size": 8
-          },
-          "decode": {
-            "pcp_size": 1
-          }
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_consumer",
+              "kv_port": "30200",
+              "kv_connector_extra_config": {
+                "prefill": {
+                  "pcp_size": 8
+                },
+                "decode": {
+                  "pcp_size": 1
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_consumer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "use_layerwise": false
+              }
+            }
+          ]
         }
       }
     }
+  },
+  "kv_cache_store_config": {
+    "backend": "memcache",
+    "local_service_mode": "inprocess"
   }
 }

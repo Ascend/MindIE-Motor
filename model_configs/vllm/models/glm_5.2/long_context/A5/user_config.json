@@ -14,15 +14,21 @@
     "weight_mount_path": "<请填写GLM-5.2-W8A8C8-mxfp8权重目录>"
   },
   "motor_controller_config": {},
-  "motor_coordinator_config": {},
+  "motor_coordinator_config": {
+    "scheduler_config": {
+      "enable_pd_separation_fallback_to_hybrid": false
+    }
+  },
   "motor_engine_prefill_config": {
     "engine_type": "vllm",
+    "dispatch_profile": "trigger",
     "engine_config": {
       "model": "<请填写GLM-5.2-W8A8C8-mxfp8权重目录>",
       "distributed-executor-backend": "mp",
       "master-port": 7060,
       "enable_expert_parallel": true,
       "prefill-context-parallel-size": 8,
+      "block-size": 128,
       "speculative-config": {
         "num_speculative_tokens": 1,
         "method": "deepseek_mtp",
@@ -31,15 +37,12 @@
       "served_model_name": "glm",
       "max-model-len": 1048576,
       "additional-config": {
-        "enable_fused_mc2": 2,
-        "weight_nz_mode": 1,
         "enable_cpu_binding": true,
-        "scheduler_config": {
-          "recompute_scheduler_enable": true
-        },
         "enable_flashcomm1": true,
+        "enable_fused_mc2": 3,
         "enable_shared_expert_dp": true,
-        "enable_kvpp": true
+        "multistream_overlap_shared_expert": false,
+        "enable_kvpp": false
       },
       "max-num-batched-tokens": 16384,
       "trust-remote-code": true,
@@ -47,7 +50,7 @@
       "async-scheduling": true,
       "max-num-seqs": 500,
       "quantization": "ascend",
-      "gpu_memory_utilization": 0.83,
+      "gpu_memory_utilization": 0.92,
       "enforce-eager": true,
       "enable-auto-tool-choice": true,
       "tool-call-parser": "glm47",
@@ -57,21 +60,42 @@
         "indexer_kv_dtype": "fp8"
       },
       "kv_transfer_config": {
-        "kv_connector": "MooncakeConnectorV2",
+        "kv_connector": "MultiConnector",
         "kv_role": "kv_producer",
-        "kv_port": "29100",
         "kv_load_failure_policy": "fail",
         "kv_connector_extra_config": {
-          "use_ascend_direct": true,
-          "use_layerwise": false,
-          "prefill": {
-            "pp_layer_partition": "42,36",
-            "pcp_size": 8
-          },
-          "decode": {
-            "dcp_size": 8,
-            "pcp_size": 1
-          }
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_producer",
+              "kv_port": "29100",
+              "kv_connector_extra_config": {
+                "use_layerwise": true,
+                "prefill": {
+                  "pp_layer_partition": "42,36",
+                  "pcp_size": 8
+                },
+                "decode": {
+                  "dcp_size": 8,
+                  "pcp_size": 1
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_producer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "use_layerwise": true,
+                "layerwise_num_shared_buffers": 4,
+                "layerwise_prefetch_layers": 4,
+                "layerwise_independent_layers": [
+                  0,
+                  1
+                ]
+              }
+            }
+          ]
         }
       },
       "data_parallel_size": 1,
@@ -83,19 +107,18 @@
   },
   "motor_engine_decode_config": {
     "engine_type": "vllm",
+    "dispatch_profile": "trigger",
     "engine_config": {
       "model": "<请填写GLM-5.2-W8A8C8-mxfp8权重目录>",
       "enable_expert_parallel": true,
       "decode-context-parallel-size": 8,
       "block-size": 128,
       "cp-kv-cache-interleave-size": 128,
-      "seed": 1024,
       "served_model_name": "glm",
       "max-model-len": 1048576,
-      "safetensors-load-strategy": "prefetch",
       "max-num-batched-tokens": 240,
       "compilation-config": {
-        "cudagraph_mode": "FULL_DECODE_ONLY"
+        "cudagraph_mode": "PIECEWISE"
       },
       "speculative-config": {
         "num_speculative_tokens": 5,
@@ -119,7 +142,7 @@
       },
       "trust-remote-code": true,
       "max-num-seqs": 40,
-      "gpu_memory_utilization": 0.95,
+      "gpu_memory_utilization": 0.92,
       "async-scheduling": true,
       "enable-prefix-caching": true,
       "quantization": "ascend",
@@ -131,28 +154,46 @@
         "indexer_kv_dtype": "fp8"
       },
       "kv_transfer_config": {
-        "kv_connector": "MooncakeConnectorV2",
+        "kv_connector": "MultiConnector",
         "kv_role": "kv_consumer",
-        "kv_port": "29200",
         "kv_load_failure_policy": "fail",
         "kv_connector_extra_config": {
-          "use_ascend_direct": true,
-          "use_layerwise": false,
-          "prefill": {
-            "pp_layer_partition": "42,36",
-            "pcp_size": 8
-          },
-          "decode": {
-            "dcp_size": 8,
-            "pcp_size": 1
-          }
+          "connectors": [
+            {
+              "kv_connector": "MooncakeConnectorV2",
+              "kv_role": "kv_consumer",
+              "kv_port": "29200",
+              "kv_connector_extra_config": {
+                "use_layerwise": true,
+                "prefill": {
+                  "pp_layer_partition": "42,36",
+                  "pcp_size": 8
+                },
+                "decode": {
+                  "dcp_size": 8,
+                  "pcp_size": 1
+                }
+              }
+            },
+            {
+              "kv_connector": "AscendStoreConnector",
+              "kv_role": "kv_consumer",
+              "kv_connector_extra_config": {
+                "backend": "memcache",
+                "use_layerwise": true
+              }
+            }
+          ]
         }
       },
       "data_parallel_size": 2,
       "tensor_parallel_size": 8,
       "pipeline_parallel_size": 1,
-      "data_parallel_rpc_port": 16600,
-      "prefill-context-parallel-size": 1
+      "data_parallel_rpc_port": 16600
     }
+  },
+  "kv_cache_store_config": {
+    "backend": "memcache",
+    "local_service_mode": "inprocess"
   }
 }

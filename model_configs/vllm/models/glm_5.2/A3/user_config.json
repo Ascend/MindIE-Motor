@@ -13,7 +13,11 @@
     "weight_mount_path": "<请填写GLM-5.2-w8a8c8权重目录>"
   },
   "motor_controller_config": {},
-  "motor_coordinator_config": {},
+  "motor_coordinator_config": {
+    "scheduler_config": {
+      "enable_pd_separation_fallback_to_hybrid": false
+    }
+  },
   "motor_engine_prefill_config": {
     "engine_type": "vllm",
     "dispatch_profile": "trigger",
@@ -31,21 +35,32 @@
       "max-num-batched-tokens": 16384,
       "trust-remote-code": true,
       "max-num-seqs": 64,
-      "gpu_memory_utilization": 0.92,
+      "gpu_memory_utilization": 0.88,
       "quantization": "ascend",
       "safetensors-load-strategy": "prefetch",
       "enable-auto-tool-choice": true,
       "tool-call-parser": "glm47",
       "reasoning-parser": "glm47",
-      "enforce-eager": true,
+      "compilation-config": {
+        "cudagraph_mode": "FULL_AND_PIECEWISE"
+      },
+      "enable-eplb": true,
+      "eplb-config": {
+        "num_redundant_experts": 32,
+        "window_size": 200,
+        "step_interval": 200,
+        "use_async": true,
+        "policy": "stair"
+      },
       "kv-cache-dtype": "int8",
       "attention_config": {
         "indexer_kv_dtype": "int8"
       },
       "additional-config": {
-        "enable_fused_mc2": 2,
-        "enable_flashcomm1": true,
-        "enable_shared_expert_dp": true
+        "enable_fused_mc2": 3,
+        "eplb_config": {
+          "load_collection_phase": "prefill"
+        }
       },
       "speculative-config": {
         "num_speculative_tokens": 1,
@@ -63,7 +78,6 @@
               "kv_role": "kv_producer",
               "kv_port": "30000",
               "kv_connector_extra_config": {
-                "use_ascend_direct": true,
                 "use_layerwise": true,
                 "prefill": {
                   "pp_layer_partition": "41,37",
@@ -80,7 +94,8 @@
               "kv_connector_extra_config": {
                 "backend": "memcache",
                 "use_layerwise": true,
-                "layerwise_prefetch_layers": 3
+                "use_scheduler_lookup": true,
+                "layerwise_prefetch_layers": 4
               }
             }
           ]
@@ -122,13 +137,13 @@
         "scheduler_config": {
           "recompute_scheduler_enable": true
         },
-        "enable_fused_mc2": 2,
+        "enable_fused_mc2": 3,
         "enable_shared_expert_dp": true
       },
       "speculative-config": {
         "num_speculative_tokens": 5,
         "method": "mtp",
-        "enforce_eager": true
+        "enforce_eager": false
       },
       "compilation-config": {
         "cudagraph_mode": "FULL_DECODE_ONLY"
@@ -143,7 +158,6 @@
               "kv_role": "kv_consumer",
               "kv_port": "30200",
               "kv_connector_extra_config": {
-                "use_ascend_direct": true,
                 "use_layerwise": true,
                 "prefill": {
                   "pp_layer_partition": "41,37",
