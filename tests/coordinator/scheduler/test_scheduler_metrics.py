@@ -23,6 +23,7 @@ from motor.coordinator.scheduler.runtime.scheduler_metrics import (
     SchedulerMetricsCollector,
     SchedulerMetricsShmReader,
     SchedulerMetricsShmWriter,
+    SchedulerMetricsSnapshot,
     _pack_role,
     _unpack_role,
     _untrack_shared_memory,
@@ -57,6 +58,37 @@ class TestRoleEncoding(unittest.TestCase):
 
 class TestSchedulerMetricsShm(unittest.TestCase):
     """Test the scheduling-metrics shared-memory writer/reader round-trip."""
+
+    def test_dual_remote_tokens_round_trip(self):
+        shm = shared_memory.SharedMemory(create=True, size=sched_metrics_shm_total_size(1, dual_active=True))
+        writer = SchedulerMetricsShmWriter(shm, max_entries=1, dual_active=True)
+        reader = SchedulerMetricsShmReader(writer.shm_name)
+        try:
+            snapshot = {(1, 0): (ROLE_PREFILL, 18.0, 5.0, 1, 10, 7.0)}
+            writer.write_snapshot(snapshot)
+            reader.attach()
+            result = reader.read_snapshot()
+            self.assertEqual(result, snapshot)
+            metrics = sched_metrics_snapshot_to_motor_metrics(result)
+            self.assertEqual(len(metrics), 1)
+            metric = metrics[0]
+            samples = dict(zip(metric.label, metric.value))
+            label = 'motor:endpoint_state{instance_id="1",endpoint_id="0",role="prefill",stat="remote_active_tokens"}'
+            self.assertEqual(samples[label], 7.0)
+            for up in (False, True, False):
+                idle = SchedulerMetricsSnapshot()
+                idle.peer_sync_up = up
+                writer.write_snapshot(idle)
+                for _ in range(2):
+                    metrics = sched_metrics_snapshot_to_motor_metrics(reader.read_snapshot())
+                    self.assertEqual(
+                        [(m.name, m.value) for m in metrics], [("motor:coordinator_peer_sync_up", [float(up)])]
+                    )
+        finally:
+            reader.detach()
+            writer.release()
+            shm.close()
+            shm.unlink()
 
     def test_writer_reader_round_trip(self):
         shm = _make_shm()

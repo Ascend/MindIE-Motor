@@ -101,6 +101,9 @@ CIRCUIT_BREAKER_TOPIC = b"circuit_breaker"
 # finalize fans out to every worker so session-affinity pins are released fleet-wide (Phase 4).
 AGENT_STATUS_TOPIC = b"agent_status"
 
+# PUB/SUB topic for Mgmt's versioned, immutable remote Coordinator workload view.
+REMOTE_WORKLOAD_TOPIC = b"remote_workload"
+
 
 def _enc_hook(obj: Any) -> Any:
     """Encode: Enum -> .value, Pydantic BaseModel -> dict for compatibility."""

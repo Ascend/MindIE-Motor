@@ -371,6 +371,14 @@ class TestCoordinatorServer:
         assert data["message"] == "Coordinator is ok"
         assert data["ready"] is False
 
+    def test_dual_readiness_requires_available_instances(self):
+        self.coordinator_config.dual_active_config.enable_dual_active = True
+        manager = self.coordinator_server.instance_manager
+        manager.get_available_instances.return_value = {}
+        assert self.mgmt_client.get("/readiness").status_code == 503
+        manager.get_available_instances.side_effect = _available_routable_pd_pair
+        assert self.mgmt_client.get("/readiness").status_code == 200
+
     def test_readiness_endpoints_fail_when_instance_manager_ready(self):
         """Readiness is true when the management pool has a routable P/D pair."""
         self.coordinator_server.instance_manager.get_available_instances.side_effect = _available_routable_pd_pair
@@ -392,6 +400,7 @@ class TestCoordinatorServer:
         im = MagicMock()
         im.get_required_instances_status.return_value = InstanceReadiness.NONE
         self.coordinator_server.instance_manager = im
+        self.coordinator_config.dual_active_config.enable_dual_active = True
         self.coordinator_config.standby_config.enable_master_standby = True
         self.coordinator_server._mgmt._readiness_probe._enable_master_standby = True
         standby_manager = StandbyManager(self.coordinator_config)

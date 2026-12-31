@@ -304,6 +304,18 @@
       "error_status_code": 429,
       "olc_config_path": ""
     },
+    "dual_active_config": {
+      "enable_dual_active": false,
+      "peer_port": 1030,
+      "peer_discovery_interval_seconds": 5.0,
+      "full_sync_interval_ms": 500,
+      "enable_incremental_sync": true,
+      "enable_staggered_scheduling": true,
+      "stagger_score_tolerance": 8.0,
+      "sync_window_ms": 10,
+      "sync_change_threshold": 8,
+      "quiet_window_ms": 40
+    },
     "standby_config": {
       "enable_master_standby": false,
       "master_standby_check_interval": 2,

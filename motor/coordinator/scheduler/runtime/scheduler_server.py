@@ -16,6 +16,7 @@ IPC paths remain scheduler_frontend / scheduler_instance_pub (bound by Mgmt).
 """
 
 import asyncio
+import hashlib
 import os
 import time
 from multiprocessing import shared_memory
@@ -49,6 +50,7 @@ from motor.coordinator.scheduler.runtime.scheduler_metrics import (
     DEFAULT_SCHED_METRICS_SHM_MAX_ENTRIES,
     SchedulerMetricsCollector,
     SchedulerMetricsShmWriter,
+    SchedulerMetricsSnapshot,
     _pack_role,
     sched_metrics_shm_total_size,
 )
@@ -157,6 +159,7 @@ class _SchedulerRequestDispatcher:
         pub_socket: zmq.asyncio.Socket | None = None,
         kv_usage_writer: KvUsageShmWriter | None = None,
         sched_metrics_writer: SchedulerMetricsShmWriter | None = None,
+        remote_workload_provider: Callable[[], dict] | None = None,
     ):
         self._instance_manager = instance_manager
         self._scheduler = scheduler
@@ -164,6 +167,7 @@ class _SchedulerRequestDispatcher:
         self._workload_writer = workload_writer
         self._kv_usage_writer = kv_usage_writer
         self._sched_metrics_writer = sched_metrics_writer
+        self._remote_workload_provider = remote_workload_provider
         self._on_instance_refresh_done = on_instance_refresh_done
         self._cb_manager = circuit_breaker_manager or CircuitBreakerManager(self._config.circuit_config)
         self._pub_socket = pub_socket
@@ -215,6 +219,8 @@ class _SchedulerRequestDispatcher:
         data: dict = {
             "instances": instances_data,
         }
+        if self._remote_workload_provider is not None:
+            data["remote_workload"] = self._remote_workload_provider()
         if self._workload_writer:
             data["workload_shm_name"] = self._workload_writer.shm_name
             data["workload_shm_epoch"] = self._workload_writer.epoch
@@ -733,6 +739,16 @@ class AsyncSchedulerServer:
     attach to the same IPC addresses and SHM name advertised via GET_AVAILABLE_INSTANCES.
     """
 
+    def __new__(cls, config=None, frontend_address=None, **kwargs):
+        if cls is AsyncSchedulerServer and config is not None and config.dual_active_enabled is True:
+            # Defer the subclass import so single-active processes never load peer sync.
+            from motor.coordinator.scheduler.runtime.dual_scheduler_server import (  # pylint: disable=cyclic-import
+                DualAsyncSchedulerServer,
+            )
+
+            return object.__new__(DualAsyncSchedulerServer)
+        return object.__new__(cls)
+
     def __init__(
         self,
         config: CoordinatorConfig,
@@ -892,6 +908,18 @@ class AsyncSchedulerServer:
 
         logger.info("Control plane stopped")
 
+    def _workload_shm_name(self) -> str:
+        name = f"mindie_workload_{os.getpid()}"
+        if self.config.dual_active_enabled is True:
+            # Workers learn the SHM name on connect. It also scopes the abstract
+            # socket when different Pods share a host network and reuse a PID.
+            uid = self.config.dual_active_config.pod_uid
+            name += "_" + hashlib.sha256(uid.encode()).hexdigest()[:16]
+        return name
+
+    async def _start_workload_sync(self, shm_name: str) -> Callable[[], dict] | None:
+        return None
+
     async def start_control_plane(self) -> None:
         """Bind ROUTER+PUB, create schema-4 SHM, start heartbeat and dispatcher. Does not recv-loop."""
         self._stop_event = asyncio.Event()
@@ -908,7 +936,7 @@ class AsyncSchedulerServer:
             self._pub_socket.bind(instance_pub_address)
             logger.info("Instance change PUB bound: %s", instance_pub_address)
 
-        shm_name = f"mindie_workload_{os.getpid()}"
+        shm_name = self._workload_shm_name()
         self._workload_writer = WorkloadSharedMemoryOwner(
             self.instance_manager,
             max_entries=DEFAULT_WORKLOAD_SHM_MAX_ENTRIES,
@@ -916,6 +944,8 @@ class AsyncSchedulerServer:
         )
         self._workload_writer.write_snapshot()
         logger.info("Workload shared memory enabled: %s", shm_name)
+
+        remote_workload_provider = await self._start_workload_sync(shm_name)
 
         # KV usage shared memory: MetricsCollector (Obs) writes per-endpoint usage,
         # SchedulingServer reads and serves to Infer Workers via GET_AVAILABLE_INSTANCES.
@@ -946,15 +976,17 @@ class AsyncSchedulerServer:
 
         # 调度指标（cnt/fresh_load/a_tokens）由本进程采集并发布到共享内存，
         # 供 Obs 进程的 MetricsCollector 读取并输出为 motor: 指标。
+        dual_active = remote_workload_provider is not None
         sched_metrics_shm_name = f"mindie_schedmetrics_{os.getpid()}"
         self._sched_metrics_shm = _create_sched_metrics_shared_memory(
             shared_memory,
             sched_metrics_shm_name,
-            sched_metrics_shm_total_size(DEFAULT_SCHED_METRICS_SHM_MAX_ENTRIES),
+            sched_metrics_shm_total_size(DEFAULT_SCHED_METRICS_SHM_MAX_ENTRIES, dual_active=dual_active),
         )
         self._sched_metrics_writer = SchedulerMetricsShmWriter(
             self._sched_metrics_shm,
             max_entries=DEFAULT_SCHED_METRICS_SHM_MAX_ENTRIES,
+            dual_active=dual_active,
         )
         logger.info("Scheduling metrics shared memory enabled: %s", sched_metrics_shm_name)
 
@@ -972,6 +1004,7 @@ class AsyncSchedulerServer:
             pub_socket=self._pub_socket,
             kv_usage_writer=self._kv_usage_writer,
             sched_metrics_writer=self._sched_metrics_writer,
+            remote_workload_provider=remote_workload_provider,
         )
         # 后台定期采集调度指标（cnt/fresh_load/a_tokens）写入共享内存。
         self._sched_metrics_collector = SchedulerMetricsCollector(
@@ -998,13 +1031,17 @@ class AsyncSchedulerServer:
         finally:
             await self.stop()
 
-    def _snapshot_sched_metrics(self) -> dict[tuple[int, int], tuple[int, float, float, int, int]]:
+    def _remote_metric_lookup(self, snapshot: SchedulerMetricsSnapshot) -> Callable[[int, Endpoint], float] | None:
+        """Only dual-active servers supply a peer snapshot for scoring."""
+        return None
+
+    def _snapshot_sched_metrics(self) -> SchedulerMetricsSnapshot:
         """Snapshot per-endpoint scheduling metrics for the Obs metrics publisher.
 
         For every available instance's endpoint, capture:
           - role byte (layout encoding)
           - fresh_load: authoritative load-balance score (calculate_endpoint_score)
-          - a_tokens: endpoint's current active tokens
+          - a_tokens: local active tokens (remote tokens are appended only in dual mode)
           - cnt: per-endpoint in-flight request count (maintained by Infer Workers in SHM)
           - total_cnt: cumulative allocation count (workers increment on allocate, never
             decremented; sourced from the workload SHM ``total_requests`` field)
@@ -1017,7 +1054,8 @@ class AsyncSchedulerServer:
         ``cnt`` is the per-endpoint in-flight request count, also maintained by workers
         in the SHM (increment on allocate, decrement on release).
         """
-        snapshot: dict[tuple[int, int], tuple[int, float, float, int, int]] = {}
+        snapshot = SchedulerMetricsSnapshot()
+        remote_lookup = self._remote_metric_lookup(snapshot)
         score_weight = self._endpoint_instance_score_weight
 
         # 从 workload SHM 读取各 endpoint 的实时 (active_tokens, request_count, total_requests)。
@@ -1025,7 +1063,7 @@ class AsyncSchedulerServer:
         # 必须从 SHM 拿真实值，否则 a_tokens/fresh_load/cnt/total_cnt 永远为 0。
         shm_workload: dict[tuple[int, int], tuple[float, int, int]] = {}
         if self._workload_writer is not None:
-            shm_workload = self._workload_writer.read_endpoint_workload()
+            shm_workload = self._workload_writer.read_endpoint_workload() or {}
         shm_tokens = {pair: tokens for pair, (tokens, _count, _total) in shm_workload.items()}
 
         for role in (PDRole.ROLE_P, PDRole.ROLE_D, PDRole.ROLE_U):
@@ -1042,6 +1080,9 @@ class AsyncSchedulerServer:
                     shm_tokens.get((instance.id, ep.id), ep.workload.active_tokens if ep.workload else 0.0)
                     for ep in endpoints
                 )
+                if remote_lookup is not None:
+                    remote_tokens = {ep.id: remote_lookup(instance.id, ep) for ep in endpoints}
+                    instance_token_sum += sum(remote_tokens.values())
                 for endpoint in endpoints:
                     pair = (instance.id, endpoint.id)
                     # 优先用 SHM 实时值，回退到 endpoint.workload（通常为 0，覆盖刚注册尚未写入 SHM 的边界）。
@@ -1058,7 +1099,9 @@ class AsyncSchedulerServer:
                             endpoint,
                             role=instance_role,
                             instance_score_weight=score_weight,
-                            endpoint_score=active_tokens,
+                            endpoint_score=active_tokens
+                            if remote_lookup is None
+                            else active_tokens + remote_tokens[endpoint.id],
                             instance_score=instance_token_sum,
                         )
                         if instance_role == PDRole.ROLE_D:
@@ -1089,6 +1132,8 @@ class AsyncSchedulerServer:
                         cnt,
                         total_cnt,
                     )
+                    if remote_lookup is not None:
+                        snapshot[pair] += (remote_tokens[endpoint.id],)
         return snapshot
 
     async def _publish_instance_changed(self, event_type=None, instances=None) -> None:

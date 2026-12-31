@@ -245,6 +245,64 @@ def test_default_config_initialization():
     assert config.token_obfuscation_config.vocab_size == 0
     assert config.token_obfuscation_config.seed_content == ""
     assert config.token_obfuscation_config.token_white_list == []
+    assert config.dual_active_enabled is False
+
+
+@pytest.fixture
+def dual_coordinator(monkeypatch):
+    monkeypatch.setenv("ROLE", "controller")
+    config = CoordinatorConfig()
+    config.dual_active_config.enable_dual_active = True
+    return config
+
+
+@pytest.mark.parametrize(
+    "settings,error",
+    [
+        ({key: "false"}, f"{key} must be a bool")
+        for key in ("enable_dual_active", "enable_incremental_sync", "enable_staggered_scheduling")
+    ]
+    + [
+        ({key: value}, rf"dual_active_config\.{key}")
+        for key in ("sync_window_ms", "sync_change_threshold", "quiet_window_ms")
+        for value in (True, 0, -1, 1.5, "10", None)
+    ]
+    + [({"quiet_window_ms": 9}, "quiet_window_ms must be >= sync_window_ms")]
+    + [
+        ({"full_sync_interval_ms": full, "peer_discovery_interval_seconds": discovery}, "dual_active_config")
+        for full, discovery in ((49, 5), (True, 1), (50, 0.99), (500, float("inf")), (500, True))
+    ],
+)
+def test_invalid_dual_setting(dual_coordinator, settings, error):
+    for field, value in settings.items():
+        setattr(dual_coordinator.dual_active_config, field, value)
+    with pytest.raises(ValueError, match=error):
+        dual_coordinator.validate_config()
+
+
+def test_only_coordinator_requires_explicit_peer_identity(monkeypatch, dual_coordinator):
+    dual = dual_coordinator.dual_active_config
+    dual.peer_service = dual.cluster_id = dual.pod_ip = dual.pod_uid = ""
+    monkeypatch.setenv("ROLE", "coordinator")
+    with pytest.raises(ValueError, match="dual_active_config.peer_service is required"):
+        dual_coordinator.validate_config()
+    monkeypatch.setenv("ROLE", "controller")
+    dual_coordinator.validate_config()
+
+
+def test_standby_takes_precedence_over_dual(monkeypatch, dual_coordinator):
+    monkeypatch.setenv("ROLE", "coordinator")
+    dual = dual_coordinator.dual_active_config
+    dual.peer_service = "coordinator-peer.ns.svc.cluster.local"
+    dual.cluster_id = "infer-service-a"
+    dual.pod_ip = "10.0.0.1"
+    dual.pod_uid = "pod-a"
+    dual_coordinator.validate_config()
+    assert dual_coordinator.dual_active_enabled
+    dual_coordinator.standby_config.enable_master_standby = True
+    dual.peer_service = ""
+    dual_coordinator.validate_config()
+    assert not dual_coordinator.dual_active_enabled
 
 
 def test_token_obfuscation_requires_vocab_size_or_model_dir() -> None:
@@ -1282,6 +1340,7 @@ def test_config_summary():
     assert "Scheduler Type" in summary
     assert "API Key Auth" in summary
     assert "Rate Limiting" in summary
+    assert "Dual Active:" not in summary
     assert "Master/Standby" in summary
     assert "Config Path" in summary
 
@@ -2195,4 +2254,46 @@ def test_rust_render_rejects_token_only_decode():
     with pytest.raises(ValueError, match="Rust Render has no Derender"):
         config.validate_config()
     config.render_config.backend = "python"
+    config.validate_config()
+
+
+def test_dual_config_export_preserves_settings_without_pod_identity(monkeypatch):
+    monkeypatch.setenv("POD_UID", "pod-a")
+    config = CoordinatorConfig()
+    assert "dual_active_config" not in config.to_dict()
+    defaults = config.to_dict(include_dual_defaults=True)["dual_active_config"]
+    assert defaults["enable_dual_active"] is False
+    assert defaults["enable_incremental_sync"] is True
+    assert (defaults["sync_window_ms"], defaults["sync_change_threshold"], defaults["quiet_window_ms"]) == (10, 8, 40)
+    assert defaults["enable_staggered_scheduling"] is True
+    assert not {"peer_workload_ttl_seconds", "pod_uid"}.intersection(defaults)
+    config.dual_active_config.peer_port = 2048
+    assert config.to_dict()["dual_active_config"]["peer_port"] == 2048
+    config.dual_active_config.enable_dual_active = True
+    assert "Dual Active:        True" in config.get_config_summary()
+    config.standby_config.enable_master_standby = True
+    assert "Dual Active:" not in config.get_config_summary()
+    config.dual_active_config.peer_service = "explicit-peer"
+    exported = config.to_dict()["dual_active_config"]
+    assert exported["enable_dual_active"] is True
+    assert exported["peer_service"] == "explicit-peer"
+    assert "pod_uid" not in exported
+
+
+def test_sync_floor_is_inclusive(dual_coordinator):
+    dual_coordinator.dual_active_config.full_sync_interval_ms = 50
+    dual_coordinator.dual_active_config.peer_discovery_interval_seconds = 1
+    dual_coordinator.validate_config()
+
+
+def test_sync_window_json_round_trip(tmp_path, monkeypatch):
+    monkeypatch.setenv("ROLE", "controller")
+    options = {"enable_dual_active": True, "sync_window_ms": 5, "sync_change_threshold": 2, "quiet_window_ms": 17}
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"motor_coordinator_config": {"dual_active_config": options}}), encoding="utf-8")
+    config = CoordinatorConfig.from_json(str(path))
+    config.validate_config()
+    exported = config.to_dict()["dual_active_config"]
+    assert {key: exported[key] for key in options} == options
+    config.dual_active_config.quiet_window_ms = 5
     config.validate_config()

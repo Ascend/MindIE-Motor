@@ -635,6 +635,18 @@ motor_coordinator_config字段配置样例如下所示：
     "max_request_body_size": 0,
     "olc_config_path": ""
   },
+  "dual_active_config": {
+    "enable_dual_active": false,
+    "peer_port": 1030,
+    "peer_discovery_interval_seconds": 5.0,
+    "full_sync_interval_ms": 500,
+    "enable_incremental_sync": true,
+    "enable_staggered_scheduling": true,
+    "stagger_score_tolerance": 8.0,
+    "sync_window_ms": 10,
+    "sync_change_threshold": 8,
+    "quiet_window_ms": 40
+  },
   "standby_config": {
     "enable_master_standby": false,
     "master_standby_check_interval": 5,
@@ -693,6 +705,17 @@ motor_coordinator_config字段配置样例如下所示：
 
 | 配置项 | 类型 | 说明 |
 |--------|------|------------------|
+| **dual_active_config字段** |-|-|
+| enable_dual_active | bool | 默认 `false`。启用后两个 Kubernetes 副本同时接流。与主备同时开启时主备优先。修改后需重启。 |
+| peer_port | int | 副本间 ZMQ 负载同步端口，默认 TCP `1030`。通道无身份认证，须使用可信 Pod 网络并通过 NetworkPolicy 限制访问。 |
+| peer_discovery_interval_seconds | float | 通过 Headless Service 更新对端地址的周期，默认 `5.0` 秒，最小 `1` 秒。 |
+| full_sync_interval_ms | int | 全量同步周期，默认 `500` 毫秒，最小 `50` 毫秒。超过两个周期未收到有效全量或增量更新，下一次检查时清除对端负载并停止错峰。 |
+| enable_incremental_sync | bool | 默认 `true`。关闭后仅在启动时和每个全量周期同步，不发送也不应用增量。 |
+| sync_window_ms | int | 从本轮首次负载变更通知到首次检查的时间，默认 `10` 毫秒，取正整数。 |
+| sync_change_threshold | int | 首次检查时累计通知数达到该值就发送有变化的端点。默认 `8` 次，取正整数。预留和释放都可触发通知。 |
+| quiet_window_ms | int | 未达阈值时，推迟到本轮首次通知后的指定时间再检查。默认 `40` 毫秒，不小于 `sync_window_ms`。 |
+| enable_staggered_scheduling | bool | 默认 `true`。关闭错峰后仍将对端负载计入打分。 |
+| stagger_score_tolerance | float | 错峰候选与最低分的最大分差，默认 `8.0`，取非负有限数。按实例和端点 ID 排序后，双方从各自半区抽样。候选为奇数时共享中间端点，各按一半权重抽取。 |
 | context_budget_mode | string | 请求路由前使用模型 tokenizer 计算 prompt token 数，并将实际生效的 `max_tokens` / `max_completion_tokens` 裁剪到模型剩余上下文。适用于 `load_balance`、`round_robin`、`kv_cache_affinity`。可选值：`off`（默认）或 `on`；开启 `on` 时，P/D 引擎配置必须提供 `model` 与 `max_model_len`。 |
 | **render_config字段** |-|-|
 | enable | bool | 是否启用 vLLM Render。显式配置时以该值为准；未配置时，vLLM 部署的 Prefill 使用 `kv_cache_affinity` 调度则默认启用，其他场景默认关闭。启用后，Coordinator 优先调用 Render；Render 不可用、超时或接口不支持时回退本地 tokenizer，请求校验错误（400/422，以及带结构化错误响应的 404）直接返回客户端。vLLM 0.30+ 对 token-only Generate 新增了 `--enable-scale-out` 门禁，Motor 会在支持时为 P/D/Union 引擎自动开启，无需手动配置。 |

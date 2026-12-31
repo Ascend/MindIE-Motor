@@ -35,8 +35,16 @@ logger = get_logger(__name__)
 
 # Magic: "SHMT" as ASCII -> 0x53 0x48 0x4D 0x54 = 0x53484D54 (little-endian).
 _SCHED_METRICS_MAGIC = 0x53484D54
-# v2: entry extended with cumulative request count (total_cnt); readers reject other schemas.
-_SCHED_METRICS_SCHEMA_VERSION = 2
+# Dual-active metrics append remote_active_tokens without changing the single-active layout.
+_LOCAL_SCHEMA = 2
+_DUAL_SCHEMA = 3
+_LocalEntry = tuple[int, float, float, int, int]
+_DualEntry = tuple[int, float, float, int, int, float]
+
+
+class SchedulerMetricsSnapshot(dict[tuple[int, int], _LocalEntry | _DualEntry]):
+    peer_sync_up: bool | None = None
+
 
 # Role bytes (mirror kv_usage/workload shm conventions).
 ROLE_PREFILL = 0
@@ -44,14 +52,14 @@ ROLE_DECODE = 1
 ROLE_HYBRID = 2
 ROLE_ENCODE = 3
 
-# Header 64B: magic 4B, schema 2B, padding 2B, sequence 8B (seqlock), entry_count 4B,
+# Header 64B: magic 4B, schema 2B, peer status 2B, sequence 8B (seqlock), entry_count 4B,
 # max_entries 4B, instance_version 8B, padding 32B.
 _HEADER_SIZE = 64
 _HEADER_FMT = "<I H H q I I Q 32x"
 # Entry 48B: instance_id 4B, endpoint_id 4B, role 1B + 3B pad, fresh_load 8B,
 # active_tokens 8B, cnt 8B (q), total_cnt 8B (q), 4B pad.
-_ENTRY_SIZE = 48
 _ENTRY_FMT = "<i i B 3x d d q q 4x"
+_LAYOUTS = {_LOCAL_SCHEMA: struct.Struct(_ENTRY_FMT), _DUAL_SCHEMA: struct.Struct(_ENTRY_FMT + "d")}
 
 # Seqlock 读取在撕裂（写者并发写）时的最大重试次数（与 kv_usage 一致）。
 _SEQLOCK_READ_ATTEMPTS = 4
@@ -79,9 +87,9 @@ def _untrack_shared_memory(shm) -> None:
         logger.debug("sched metrics shm resource_tracker unregister failed: %s", e)
 
 
-def sched_metrics_shm_total_size(max_entries: int) -> int:
+def sched_metrics_shm_total_size(max_entries: int, *, dual_active: bool = False) -> int:
     """Total shared memory size in bytes."""
-    return _HEADER_SIZE + max_entries * _ENTRY_SIZE
+    return _HEADER_SIZE + max_entries * _LAYOUTS[_DUAL_SCHEMA if dual_active else _LOCAL_SCHEMA].size
 
 
 def _pack_role(role) -> int:
@@ -111,20 +119,21 @@ def _unpack_role(role_byte: int) -> str:
 
 
 def sched_metrics_snapshot_to_motor_metrics(
-    snapshot: dict[tuple[int, int], tuple[int, float, float, int, int]],
+    snapshot: SchedulerMetricsSnapshot,
 ) -> list:
-    """Convert a scheduler-metrics snapshot into a single ``motor:endpoint_state`` family.
+    """Export endpoint samples and, in dual mode, the peer view status.
 
     Each snapshot entry ``(instance_id, endpoint_id) -> (role_byte, fresh_load,
-    active_tokens, cnt, total_cnt)`` is emitted as four labelled samples of one gauge
+    active_tokens, cnt, total_cnt[, remote_active_tokens])`` is emitted as one gauge
     family, distinguished by the ``stat`` label:
 
       - ``stat="request_count"``   (cnt)
       - ``stat="fresh_load"``      (authoritative load-balance score)
-      - ``stat="active_tokens"``   (a_tokens)
+      - ``stat="active_tokens"``   (local tokens)
+      - ``stat="remote_active_tokens"`` (dual-active only)
       - ``stat="total_cnt"``       (cumulative requests allocated, never decremented)
 
-    All samples are merged into a single Metric object with parallel label/value
+    Endpoint samples are merged into a single Metric object with parallel label/value
     arrays, so MetricsCollector emits one HELP/TYPE per family instead of repeating
     them for every endpoint. Returns a list of Metric objects suitable for
     MetricsCollector formatting.
@@ -133,7 +142,8 @@ def sched_metrics_snapshot_to_motor_metrics(
 
     labels: list[str] = []
     values: list[float] = []
-    for (iid, eid), (role_byte, fresh_load, active_tokens, cnt, total_cnt) in snapshot.items():
+    for (iid, eid), entry in snapshot.items():
+        role_byte, fresh_load, active_tokens, cnt, total_cnt = entry[:5]
         role = _unpack_role(role_byte)
         base = f'instance_id="{iid}",endpoint_id="{eid}",role="{role}"'
         labels.append(f'{MOTOR_ENDPOINT_STATE_METRIC}{{{base},stat="request_count"}}')
@@ -144,23 +154,26 @@ def sched_metrics_snapshot_to_motor_metrics(
         values.append(active_tokens)
         labels.append(f'{MOTOR_ENDPOINT_STATE_METRIC}{{{base},stat="total_cnt"}}')
         values.append(float(total_cnt))
-    if not labels:
-        return []
-    return [
-        Metric(
-            name=MOTOR_ENDPOINT_STATE_METRIC,
-            help=MOTOR_ENDPOINT_STATE_HELP,
-            type=MetricType.GAUGE,
-            label=labels,
-            value=values,
-        )
-    ]
+        if len(entry) == 6:
+            labels.append(f'{MOTOR_ENDPOINT_STATE_METRIC}{{{base},stat="remote_active_tokens"}}')
+            values.append(entry[5])
+    metrics = []
+    if labels:
+        metrics.append(Metric(MOTOR_ENDPOINT_STATE_METRIC, MOTOR_ENDPOINT_STATE_HELP, MetricType.GAUGE, labels, values))
+    up = getattr(snapshot, "peer_sync_up", None)
+    if up is not None:
+        name = "motor:coordinator_peer_sync_up"
+        help_text = "Whether exactly one unexpired peer workload view is available."
+        metrics.append(Metric(name, help_text, MetricType.GAUGE, [name], [float(up)]))
+    return metrics
 
 
 class SchedulerMetricsShmWriter:
     """Scheduler-side writer: publishes per-endpoint scheduling metrics to shared memory."""
 
-    def __init__(self, shm, max_entries: int = DEFAULT_SCHED_METRICS_SHM_MAX_ENTRIES):
+    def __init__(self, shm, max_entries: int = DEFAULT_SCHED_METRICS_SHM_MAX_ENTRIES, *, dual_active: bool = False):
+        self._schema = _DUAL_SCHEMA if dual_active else _LOCAL_SCHEMA
+        self._layout = _LAYOUTS[self._schema]
         self._shm = shm
         self._buf = memoryview(shm.buf)
         self._max_entries = max_entries
@@ -174,17 +187,13 @@ class SchedulerMetricsShmWriter:
 
     def write_snapshot(
         self,
-        snapshot: dict[tuple[int, int], tuple[int, float, float, int, int]],
+        snapshot: SchedulerMetricsSnapshot,
     ) -> None:
         """Write the full scheduling-metrics snapshot. Seqlock: odd sequence while writing.
 
-        ``snapshot`` maps ``(instance_id, endpoint_id)`` to
-        ``(role_byte, fresh_load, active_tokens, cnt, total_cnt)``.
+        Dual-active snapshots append the remote token count to each local entry.
         """
-        entries = [
-            (iid, eid, role, fresh_load, active_tokens, cnt, total_cnt)
-            for (iid, eid), (role, fresh_load, active_tokens, cnt, total_cnt) in snapshot.items()
-        ]
+        entries = list(snapshot.items())
         if len(entries) > self._max_entries:
             logger.warning(
                 "Sched metrics shm max_entries=%d exceeded (got %d), truncating",
@@ -198,25 +207,26 @@ class SchedulerMetricsShmWriter:
             self._buf,
             0,
             _SCHED_METRICS_MAGIC,
-            _SCHED_METRICS_SCHEMA_VERSION,
+            self._schema,
             0,
             self._sequence,
             len(entries),
             self._max_entries,
             self._instance_version,
         )
-        for slot, (iid, eid, role, fresh_load, active_tokens, cnt, total_cnt) in enumerate(entries):
-            offset = _HEADER_SIZE + slot * _ENTRY_SIZE
-            struct.pack_into(_ENTRY_FMT, self._buf, offset, iid, eid, role, fresh_load, active_tokens, cnt, total_cnt)
+        for slot, ((iid, eid), entry) in enumerate(entries):
+            offset = _HEADER_SIZE + slot * self._layout.size
+            self._layout.pack_into(self._buf, offset, iid, eid, *entry)
         self._instance_version += 1
         self._sequence += 1  # even: stable snapshot
+        up = getattr(snapshot, "peer_sync_up", None) if self._schema == _DUAL_SCHEMA else None
         struct.pack_into(
             _HEADER_FMT,
             self._buf,
             0,
             _SCHED_METRICS_MAGIC,
-            _SCHED_METRICS_SCHEMA_VERSION,
-            0,
+            self._schema,
+            0 if up is None else 1 + int(up),  # 0 absent (legacy), 1 down, 2 up
             self._sequence,
             len(entries),
             self._max_entries,
@@ -268,8 +278,8 @@ class SchedulerMetricsShmReader:
 
     def read_snapshot(
         self,
-    ) -> dict[tuple[int, int], tuple[int, float, float, int, int]]:
-        """Read the current stable snapshot; returns {} when unavailable or unchanged.
+    ) -> SchedulerMetricsSnapshot:
+        """Read the current stable snapshot; unchanged snapshots omit endpoint samples.
 
         Seqlock protocol: the header sequence is validated both BEFORE and AFTER
         reading the entries, so a torn read (the writer racing mid-cycle in another
@@ -283,25 +293,30 @@ class SchedulerMetricsShmReader:
         try:
             for _attempt in range(_SEQLOCK_READ_ATTEMPTS):
                 t = struct.unpack_from(_HEADER_FMT, self._buf, 0)
-                magic, schema, _pad, sequence, entry_count, max_entries, _instance_version = t[:7]
-                if magic != _SCHED_METRICS_MAGIC or schema != _SCHED_METRICS_SCHEMA_VERSION or sequence % 2 == 1:
+                magic, schema, peer_status, sequence, entry_count, max_entries, _instance_version = t[:7]
+                if magic != _SCHED_METRICS_MAGIC or schema not in _LAYOUTS or sequence % 2 == 1:
                     return {}
-                if self._last_sequence is not None and sequence == self._last_sequence:
-                    return {}
-                snapshot: dict[tuple[int, int], tuple[int, float, float, int, int]] = {}
+                snapshot = SchedulerMetricsSnapshot()
+                if schema == _DUAL_SCHEMA and peer_status in (1, 2):
+                    snapshot.peer_sync_up = peer_status == 2
+                if sequence == self._last_sequence:
+                    entry_count = 0
+                layout = _LAYOUTS[schema]
                 torn = not (0 <= entry_count <= max_entries)
                 if not torn:
                     for slot in range(entry_count):
-                        offset = _HEADER_SIZE + slot * _ENTRY_SIZE
-                        if offset + _ENTRY_SIZE > len(self._buf):
+                        offset = _HEADER_SIZE + slot * layout.size
+                        if offset + layout.size > len(self._buf):
                             torn = True
                             break
-                        e = struct.unpack_from(_ENTRY_FMT, self._buf, offset)
+                        e = layout.unpack_from(self._buf, offset)
                         fresh_load, active_tokens = e[3], e[4]
-                        if not (math.isfinite(fresh_load) and math.isfinite(active_tokens)):
+                        if not (math.isfinite(fresh_load) and math.isfinite(active_tokens)) or (
+                            schema == _DUAL_SCHEMA and not math.isfinite(e[7])
+                        ):
                             # 撕裂/损坏的 double：丢弃该条而不是输出 NaN 指标。
                             continue
-                        snapshot[(e[0], e[1])] = (e[2], fresh_load, active_tokens, e[5], e[6])
+                        snapshot[(e[0], e[1])] = e[2:]
                 # 读完 entries 后复查 sequence：写者在读取期间开始新一轮写入则视为撕裂，
                 # 丢弃本次数据并重试（不提交 _last_sequence，下轮仍能读到新快照）。
                 if struct.unpack_from(_HEADER_FMT, self._buf, 0)[3] != sequence:
@@ -327,8 +342,8 @@ class SchedulerMetricsCollector:
 
     def __init__(
         self,
-        snapshot_fn: Callable[[], dict[tuple[int, int], tuple[int, float, float, int, int]]],
-        on_publish: Callable[[dict[tuple[int, int], tuple[int, float, float, int, int]]], None],
+        snapshot_fn: Callable[[], SchedulerMetricsSnapshot],
+        on_publish: Callable[[SchedulerMetricsSnapshot], None],
         interval: float = 2.0,
     ):
         self._snapshot_fn = snapshot_fn

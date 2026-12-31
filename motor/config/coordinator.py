@@ -1092,6 +1092,37 @@ class ApiConfig:
 
 
 @dataclass
+class DualActiveConfig:
+    """Coordinator peer workload synchronization settings for dual-active mode."""
+
+    enable_dual_active: bool = False
+    peer_service: str = field(default_factory=lambda: os.getenv("COORDINATOR_PEER_SERVICE", ""))
+    cluster_id: str = field(default_factory=lambda: os.getenv("INFER_SERVICE_NAME", ""))
+    pod_ip: str = field(default_factory=lambda: os.getenv("POD_IP", ""))
+    pod_uid: str = field(default_factory=lambda: os.getenv("POD_UID", ""))
+    peer_port: int = 1030
+    peer_discovery_interval_seconds: float = 5.0
+    full_sync_interval_ms: int = 500  # Full snapshots for startup and gap repair.
+    enable_incremental_sync: bool = True
+    enable_staggered_scheduling: bool = True
+    stagger_score_tolerance: float = 8.0
+    sync_window_ms: int = 10
+    sync_change_threshold: int = 8
+    quiet_window_ms: int = 40
+
+    def validate_sync_window(self) -> list[str]:
+        """Validate notification counts and deadlines measured from the first change."""
+        errors = []
+        for name in ("sync_window_ms", "sync_change_threshold", "quiet_window_ms"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                errors.append(f"dual_active_config.{name} must be a positive integer")
+        if not errors and self.quiet_window_ms < self.sync_window_ms:
+            errors.append("dual_active_config.quiet_window_ms must be >= sync_window_ms")
+        return errors
+
+
+@dataclass
 class DeployConfig:
     """Deploy configuration class"""
 
@@ -1248,6 +1279,7 @@ class CoordinatorConfig:
     kvc_lifecycle_config: KvcLifecycleConfig = field(default_factory=KvcLifecycleConfig)
     strict_priority_config: StrictPriorityConfig = field(default_factory=StrictPriorityConfig)
     standby_config: StandbyConfig = field(default_factory=StandbyConfig)
+    dual_active_config: DualActiveConfig = field(default_factory=DualActiveConfig, kw_only=True)
 
     etcd_config: EtcdConfig = field(default_factory=EtcdConfig)
     aigw_model: dict[str, Any] | None = None
@@ -1506,6 +1538,7 @@ class CoordinatorConfig:
                 ("kvc_lifecycle_config", config.kvc_lifecycle_config, kvc_lifecycle_handlers),
                 ("strict_priority_config", config.strict_priority_config, None),
                 ("standby_config", config.standby_config, None),
+                ("dual_active_config", config.dual_active_config, None),
                 ("infer_tls_config", config.infer_tls_config, None),
                 ("mgmt_tls_config", config.mgmt_tls_config, None),
                 ("etcd_tls_config", config.etcd_tls_config, None),
@@ -1630,6 +1663,10 @@ class CoordinatorConfig:
                 f"{', '.join(self.engine_model_paths)}"
             )
         return ""
+
+    @property
+    def dual_active_enabled(self) -> bool:
+        return self.dual_active_config.enable_dual_active is True and not self.standby_config.enable_master_standby
 
     def validate_config(self) -> None:
         """Validate the validity of configuration values"""
@@ -2016,6 +2053,42 @@ class CoordinatorConfig:
             self._errors.append("profiling_config.max_targets must be greater than 0")
 
         # Validate standby configuration
+        if not isinstance(self.dual_active_config.enable_dual_active, bool):
+            self._errors.append("dual_active_config.enable_dual_active must be a bool")
+        if self.dual_active_enabled:
+            dual = self.dual_active_config
+            self._errors.extend(dual.validate_sync_window())
+            for field_name in ("enable_incremental_sync", "enable_staggered_scheduling"):
+                if not isinstance(getattr(dual, field_name), bool):
+                    self._errors.append(f"dual_active_config.{field_name} must be a bool")
+            # Controller imports CoordinatorConfig to build its Coordinator API client,
+            # but it is not a workload-sync peer and has no Pod peer identity.
+            if os.getenv("ROLE", "").strip().lower() != "controller":
+                for field_name in ("peer_service", "cluster_id", "pod_ip", "pod_uid"):
+                    if not str(getattr(dual, field_name, "")).strip():
+                        self._errors.append(f"dual_active_config.{field_name} is required in dual mode")
+            self._validate_port_range(dual.peer_port, "dual_active_config.peer_port")
+            self._validate_positive_number(
+                dual.stagger_score_tolerance,
+                "dual_active_config.stagger_score_tolerance",
+                allow_zero=True,
+            )
+            if isinstance(dual.stagger_score_tolerance, (int, float)) and not math.isfinite(
+                dual.stagger_score_tolerance
+            ):
+                self._errors.append("dual_active_config.stagger_score_tolerance must be finite")
+            # Bound control-plane traffic even if a deployment accidentally uses seconds for milliseconds.
+            if not isinstance(dual.full_sync_interval_ms, int) or dual.full_sync_interval_ms < 50:
+                self._errors.append("dual_active_config.full_sync_interval_ms must be an integer >= 50")
+            discovery = dual.peer_discovery_interval_seconds
+            if type(discovery) not in (int, float) or not math.isfinite(discovery) or discovery < 1:
+                self._errors.append("dual_active_config.peer_discovery_interval_seconds must be finite and >= 1")
+            if self.rate_limit_config.enable_rate_limit and self.rate_limit_config.provider == "simple":
+                logger.warning(
+                    "Dual-active simple rate limits apply independently on each Coordinator. "
+                    "Use an ingress quota if a cluster-wide limit is required."
+                )
+
         self._validate_positive_number(
             self.standby_config.master_standby_check_interval,
             "master_standby_check_interval",
@@ -2096,11 +2169,20 @@ class CoordinatorConfig:
             skip_private=True,
         )
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, include_dual_defaults: bool = False) -> dict[str, Any]:
         """Convert configuration to dictionary with grouped structure"""
 
         # Use dataclasses.asdict to automatically serialize all config objects
         config_dict = asdict(self)
+        # Keep explicit settings across save/reload without copying this Pod's identity.
+        dual_settings = config_dict["dual_active_config"]
+        dual_defaults = asdict(DualActiveConfig())
+        if dual_settings == dual_defaults and not include_dual_defaults:
+            del config_dict["dual_active_config"]
+        else:
+            for key in ("peer_service", "cluster_id", "pod_ip", "pod_uid"):
+                if dual_settings[key] == dual_defaults[key]:
+                    del dual_settings[key]
 
         # Remove internal fields that shouldn't be in the output
         config_dict.pop("config_path", None)
@@ -2148,6 +2230,7 @@ class CoordinatorConfig:
         master_standby_check_interval = self.standby_config.master_standby_check_interval
         master_lock_ttl = self.standby_config.master_lock_ttl
         master_lock_key = self.standby_config.master_lock_key
+        dual_summary = "    ├─ Dual Active:        True\n" if self.dual_active_enabled else ""
         deploy_summary = (
             f"    ├─ p_instances_num:     {self.deploy_config.p_instances_num}\n"
             f"    └─ d_instances_num:     {self.deploy_config.d_instances_num}\n"
@@ -2207,6 +2290,7 @@ class CoordinatorConfig:
             f"    └─ Rate Limiting:       {'Enabled' if self.rate_limit_config.enable_rate_limit else 'Disabled'}\n"
             "\n"
             "  High Availability:\n"
+            f"{dual_summary}"
             f"    ├─ ETCD:\n"
             f"    │   ├─ Persistence:       {'Enabled' if self.etcd_config.enable_etcd_persistence else 'Disabled'}\n"
             f"    │   ├─ Hosts:             {etcd_hosts}\n"

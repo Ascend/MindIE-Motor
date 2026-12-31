@@ -194,6 +194,24 @@ The HA Daemon starts its process-owned monitor before election callbacks; each I
 starts its own monitor during lifespan initialization. Mgmt/Obs do not start Controller monitors.
 Alarm reporting reads the cached Controller API address and uses the caller's management TLS.
 
+### HA: Dual Active
+
+With standby off, `dual_active_config.enable_dual_active=true` runs two independent K8s Coordinators without election. Standby takes precedence.
+
+- **Deployment.** Both Pods serve inference through one Service and discover peers through a Headless Service. Inject `COORDINATOR_PEER_SERVICE`, `INFER_SERVICE_NAME`, `POD_IP` and `POD_UID`.
+  For two-node rollouts use `maxSurge: 0` and `maxUnavailable: 1`. InferServiceSet instead appends required anti-affinity scoped to a fresh `motor.mindie.io/coordinator-revision` per render, preserving user terms.
+- **Membership.** Controller fans out to Pod IPs and retries a current SET for unconfirmed replicas using Pod UID, restart count and acknowledgements. Keep the existing KV Conductor lookup.
+- **Local ledger.** Each Mgmt owns schema-7 workload SHM. Workers CAS only local reservations and releases. Score local tokens plus the latest peer view received via Pod-local PUB. Reapply both after ADD or a full instance refresh, even at the same peer revision.
+  If peers report different physical endpoints for the same instance and endpoint IDs, Mgmt keeps only the local identity match, omitting the pair if none matches. Periodic refresh rechecks conflicts and advances the Worker view revision when the selected identity changes.
+- **Publication.** Workers notify Mgmt via nonblocking Unix datagrams. At `sync_window_ms` (10 ms), check for at least `sync_change_threshold` (8) notifications. Otherwise wait until `quiet_window_ms` (40 ms), measured from the same first notification.
+  Reset before sending. Publish only changed absolute endpoint values, including zeroes. Disabling `enable_incremental_sync` suppresses notifications and deltas in both directions.
+- **Recovery.** Send full snapshots on startup and every 500 ms by default. Skip failed SHM reads and force a full snapshot on recovery. Require a full snapshot after a sequence gap, incarnation change or expiry (two periods without an update).
+  Retry DNS failures. Drop removed peers on successful discovery. Upgrade both Pods together for ZMQ PUB/SUB v2. Restrict unauthenticated IPv4/IPv6 TCP 1030 to trusted peers.
+- **Selection.** `enable_staggered_scheduling` defaults to true and only affects unpinned built-in P/D/U allocations with one live peer. Disabling it retains combined scoring.
+  Use all load-balance scores, the selected dynamic bucket or the eligible KV pool. Load-gated affinity prioritizes maximum weighted hits. Unified affinity retains minimum prefill cost within the score window.
+  Sort near-best endpoints (default tolerance 8) by instance and endpoint IDs. Peers sample opposite halves, each giving a shared median half weight.
+- **Metrics.** Single and standby retain v2. Dual v3 keeps `active_tokens` local, adds `remote_active_tokens` and computes `fresh_load` from combined tokens. `motor:coordinator_peer_sync_up` is 1 only with exactly one valid peer view, including an idle peer.
+
 ## IPC: ZMQ Protocol + Shared Memory
 
 ### ZMQ (Mgmt control plane ↔ Workers/Obs)

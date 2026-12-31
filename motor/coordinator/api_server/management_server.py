@@ -422,8 +422,7 @@ class ManagementServer(BaseCoordinatorServer):
 
         @self.management_app.get("/readiness")
         async def readiness_check(request: Request):
-            # Note: If this returns ready=False (e.g. no required instances), K8s removes the pod from
-            # the Service. Then the controller's POST /instances/refresh cannot reach this pod (deadlock).
+            # In dual mode the management Service publishes unready pods so refresh can precede inference.
             logger.debug("[Readiness] Probe received")
             try:
                 out = await self._readiness_probe.check()
@@ -487,6 +486,8 @@ class ManagementServer(BaseCoordinatorServer):
                         instances_status,
                     )
             self._readiness_was_ready = out.is_ready
+            if self.coordinator_config.dual_active_enabled and not out.is_ready:
+                raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service is not available")
             return _build_readiness_response(msg, out.is_ready)
 
         @self.management_app.get("/instances")

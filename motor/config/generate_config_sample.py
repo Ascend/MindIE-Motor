@@ -21,7 +21,7 @@ from motor.config.tls_config import TLSConfig
 def write_sample_json(dest_file: str) -> None:
     """Create the unified sample JSON."""
     ctrl_data = ControllerConfig().to_dict()
-    coord_data = CoordinatorConfig().to_dict()
+    coord_data = CoordinatorConfig().to_dict(include_dual_defaults=True)
     nm_data = NodeManagerConfig().to_dict()
 
     tls_keys = (

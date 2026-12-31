@@ -255,7 +255,7 @@ class WorkloadSharedMemoryOwner:
             )
         return out
 
-    def read_endpoint_workload(self) -> dict[tuple[int, int], tuple[float, int, int]]:
+    def read_endpoint_workload(self) -> dict[tuple[int, int], tuple[float, int, int]] | None:
         """Read current per-(iid, eid) workload from the workload SHM.
 
         Infer Workers own the per-slot token counter and request tallies (atomic
@@ -267,22 +267,22 @@ class WorkloadSharedMemoryOwner:
         in-flight requests on that endpoint (workers inc on allocate, dec on release);
         ``total_requests`` is the cumulative allocation counter (workers inc on
         allocate, never decremented) feeding the ``stat="total_cnt"`` metric sample.
-        Empty when the native handle is unavailable or the read fails.
+        Return None on read failure. Only a successful empty read may clear peer load.
         """
         out: dict[tuple[int, int], tuple[float, int, int]] = {}
         if self._native is None:
-            return out
+            return None
         try:
-            header = self._native.read_header()
-        except (NativeWorkloadShmError, OSError, ValueError):
-            return out
-        count = int(header.get("entry_count", 0) or 0)
-        if count <= 0:
-            return out
-        try:
+            count = int(self._native.read_header()["entry_count"])
+            if not 0 <= count <= self._max_entries:
+                return None
+            if count == 0:
+                return out
             entries = self._native.load_entries(count)
-        except NativeWorkloadShmError:
-            return out
+            if len(entries) != count:
+                return None
+        except (NativeWorkloadShmError, OSError, KeyError, TypeError, ValueError):
+            return None
         for entry in entries:
             if not (int(entry.get("flags", 0)) & FLAG_VALID):
                 continue
