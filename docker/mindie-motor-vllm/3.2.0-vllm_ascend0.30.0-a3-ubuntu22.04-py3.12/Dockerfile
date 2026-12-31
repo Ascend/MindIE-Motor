@@ -12,7 +12,7 @@ ARG SCRIPT_FILE="/usr/local/bin/docker-entrypoint.sh"
 
 # 1) 系统依赖（此时 /tmp 还没被解包影响）
 RUN export TMPDIR=/var/tmp && \
-    sed -i 's|http://archive.ubuntu.com/ubuntu|http://repo.huaweicloud.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|http://repo.huaweicloud.com/ubuntu|g; s|http://ports.ubuntu.com/ubuntu-ports|http://repo.huaweicloud.com/ubuntu-ports|g' /etc/apt/sources.list && \
+    sed -i 's|http://archive.ubuntu.com/ubuntu|https://repo.huaweicloud.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://repo.huaweicloud.com/ubuntu|g; s|http://ports.ubuntu.com/ubuntu-ports|https://repo.huaweicloud.com/ubuntu-ports|g' /etc/apt/sources.list && \
     apt-get -o Acquire::Retries=3 update && \
     apt-get -o Acquire::Retries=3 install -y --fix-missing pciutils git libzmq3-dev pkg-config && \
     rm -rf /var/lib/apt/lists/*
