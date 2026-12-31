@@ -27,7 +27,7 @@ RUN set -eux; \
     pip install -r requirements.txt -i https://repo.huaweicloud.com/repository/pypi/simple; \
     bash build.sh; \
     pip install --force-reinstall dist/motor*.whl; \
-    rm -rf build/ motor.egg-info/ dist/; \
+    rm -rf build/ motor.egg-info/ dist/ /root/.cargo /root/.rustup; \
     cd examples/features/observability; \
     pip install -r requirements.txt -i https://repo.huaweicloud.com/repository/pypi/simple; \
     bash build.sh; \
@@ -68,21 +68,6 @@ RUN set -eux; \
     pip cache purge; \
     find /tmp -mindepth 1 -maxdepth 1 ! -name "motor" -exec rm -rf {} + ; \
     ls -l /tmp
-
-#************rustup & cargo tools************
-ENV RUSTUP_DIST_SERVER=https://rsproxy.cn \
-    RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup
-RUN if command -v rustc &> /dev/null; then \
-        echo "Rust is already installed, skipping installation."; \
-    else \
-        curl --proto 'https' --tlsv1.2 -sSf https://rsproxy.cn/rustup-init.sh | sh -s -- -y; \
-        echo "Successfully installed Rust."; \
-    fi && \
-    . "$HOME/.cargo/env" && \
-    rustup --version && \
-    rustc --version && \
-    cargo --version && \
-    command -v rustup rustc cargo
 
 #**********镜像信息说明**********
 WORKDIR /workspace

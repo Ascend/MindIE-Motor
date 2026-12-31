@@ -51,17 +51,12 @@ RUN set -eux; \
         pciutils git build-essential g++ ca-certificates curl libzmq3-dev pkg-config; \
     rm -rf /var/lib/apt/lists/*
 
-# Pre-install the Rust toolchain; build.sh detects an available cargo and skips
-# its own rustup step.
+# Rust is installed by build.sh inside the build layer and removed in that same
+# layer, so the toolchain bytes never reach the final image. Keep these ENV vars
+# so build.sh's own rustup install uses the same mirror.
 ENV RUSTUP_DIST_SERVER=https://rsproxy.cn \
     RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup \
     PATH=/root/.cargo/bin:${PATH}
-
-RUN set -eux; \
-    curl --proto '=https' --tlsv1.2 -sSf https://rsproxy.cn/rustup-init.sh | sh -s -- -y; \
-    rustup --version; \
-    rustc --version; \
-    cargo --version
 
 RUN set -eux; \
     git clone --branch master https://gitcode.com/Ascend/MindIE-Motor.git /opt/MindIE-Motor; \
@@ -80,6 +75,7 @@ RUN set -eux; \
     python -P -c "from pathlib import Path; import motor.coordinator.workload_shm_rs as p; lib=Path(p.__file__).resolve().parent/'lib'/'libmindie_workload_shm.so'; assert lib.is_file() and lib.stat().st_size>0, lib"; \
     python -P -c "from pathlib import Path; import motor; bin=Path(motor.__file__).resolve().parent/'kv_conductor'/'bin'/'kv-conductor'; assert bin.is_file() and bin.stat().st_size>0, bin"; \
     rm -rf build/ motor.egg-info/ dist/ \
+        /root/.cargo /root/.rustup "${HOME}/.cargo" "${HOME}/.rustup" \
         motor/coordinator/workload_shm_rs/target motor/kv_conductor/target
 
 RUN set -eux; \
