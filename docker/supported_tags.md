@@ -4,9 +4,9 @@ A full list of MindIE-Motor tags published on [AscendHub](https://www.hiascend.c
 
 The official image name is `mindie-motor`. Each tag is a multi-arch image (`arm64` / `x86_64`).
 
-## MindIE-Motor 3.3.0b3
+## MindIE-Motor 3.3.0b5
 
-Released to pair with the vllm-ascend v0.35.0rc1 images.
+Released to pair with the vllm-ascend v0.35.0rc2 images.
 
 Current published tag format:
 
@@ -16,6 +16,19 @@ Current published tag format:
 ```
 
 Dedicated image tag format: `vllm_ascend_<ModelName>-<ChipSeries>-<OperatingSystem>-<PythonVersion>`
+
+| Tag | Dockerfile | Architecture |
+|---|---|---|
+| `3.3.0b5-vllm_ascend0.35.0rc2-a2-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.3.0b5-vllm_ascend0.35.0rc2-a2-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.3.0b5-vllm_ascend0.35.0rc2-a3-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.3.0b5-vllm_ascend0.35.0rc2-a3-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.3.0b5-vllm_ascend0.35.0rc2-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.3.0b5-vllm_ascend0.35.0rc2-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+
+## MindIE-Motor 3.3.0b3
+
+Released to pair with the vllm-ascend v0.35.0rc1 images.
 
 | Tag | Dockerfile | Architecture |
 |---|---|---|
@@ -252,6 +265,7 @@ Dedicated images for Kimi K3.
 
 | Version | Description | Notes |
 |---|---|---|
+| 3.3.0b5 | Released to pair with the vllm-ascend v0.35.0rc2 images. | vllm-ascend 0.35.0rc2, chips a2 / a3 / a5. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `cbc13a7747b8c8787c4a7c8ac7f3bf4df0c9674d` |
 | 3.3.0b3 | Released to pair with the vllm-ascend v0.35.0rc1 images. | vllm-ascend 0.35.0rc1, chips a2 / a3 / a5. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `931d6551596c739115b552af7d0a6bd8a1eaa742` |
 | 3.3.0b2 | Released to pair with the vllm-ascend v0.34.0rc1 images. | vllm-ascend 0.34.0rc1, chips a2 / a3 / a5. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `0f6f2f8f5f7db750050aff17bbed4460dfadb4b9` |
 | 3.3.0b1 | Released to pair with the vllm-ascend v0.32.0rc1 images. | vllm-ascend 0.32.0rc1, Atlas 800I A2 / Atlas 800I A3 / Ascend 950PR&950DT products. Source `https://gitcode.com/Ascend/MindIE-Motor.git` branch `master`, commit `a8336f470cea1119d5b5c68475a2127d615f8d7f` |
