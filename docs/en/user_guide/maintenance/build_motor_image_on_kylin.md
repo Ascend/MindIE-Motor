@@ -15,7 +15,7 @@ This document applies to the following scenarios:
 Build machine requirements: aarch64 architecture, with access to the network addresses listed in [3.3 Network and Software Sources](#33-network-and-software-sources). The build machine does not need an NPU driver installed (the Dockerfile skips the CANN environment validation with `--force`), but the server that runs the image must have the matching NPU driver installed and mount the driver directory when running the container.
 
 >[!NOTE]NOTE
-> This document uses vLLM 0.30.0 + vllm-ascend 0.30.0 + CANN 9.2.1 as an example. The official version compatibility of vllm-ascend is subject to [Release Notes](../../release_note_motor_en.md) and the `requirements.txt` in the vllm-ascend release branch. When upgrading the engine version, adjust the version parameters in this document accordingly.
+> This document uses vLLM 0.30.0 + vllm-ascend 0.30.0 + CANN 9.2.1 as an example. The official version compatibility of vllm-ascend is subject to [Release Notes](../../release_note_motor.md) and the `requirements.txt` in the vllm-ascend release branch. When upgrading the engine version, adjust the version parameters in this document accordingly.
 
 ### 1.2 Image Version Compatibility
 

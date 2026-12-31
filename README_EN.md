@@ -166,7 +166,7 @@ For the build steps based on the vLLM-Ascend or SGLang base image, see [Preparin
 
 ## 🔀 Release Notes
 
-For the version 3.3.0 release notes, see [English](./docs/en/release_note_motor_en.md) or [中文](./docs/zh/release_note_motor.md).
+For the version 3.3.0 release notes, see [English](./docs/en/release_note_motor.md) or [中文](./docs/zh/release_note_motor.md).
 
 ## 🛠️ Contribution Guide
 
