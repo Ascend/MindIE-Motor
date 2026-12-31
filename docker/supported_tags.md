@@ -19,12 +19,12 @@ Dedicated image tag format: `vllm_ascend_<ModelName>-<ChipSeries>-<OperatingSyst
 
 | Tag | Dockerfile | Architecture |
 |---|---|---|
-| `3.3.0b3-vllm_ascend0.35.0rc1-a2-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b3-vllm_ascend0.35.0rc1-a2-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b3-vllm_ascend0.35.0rc1-a3-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b3-vllm_ascend0.35.0rc1-a3-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b3-vllm_ascend0.35.0rc1-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b3-vllm_ascend0.35.0rc1-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.3.0b3-vllm_ascend0.35.0rc1-a2-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b3-vllm_ascend0.35.0rc1-a2-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b3-vllm_ascend0.35.0rc1-a2-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b3-vllm_ascend0.35.0rc1-a2-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b3-vllm_ascend0.35.0rc1-a3-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b3-vllm_ascend0.35.0rc1-a3-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b3-vllm_ascend0.35.0rc1-a3-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b3-vllm_ascend0.35.0rc1-a3-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b3-vllm_ascend0.35.0rc1-a5-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b3-vllm_ascend0.35.0rc1-a5-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b3-vllm_ascend0.35.0rc1-a5-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b3-vllm_ascend0.35.0rc1-a5-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
 
 ## MindIE-Motor 3.3.0b2
 
@@ -32,12 +32,12 @@ Released to pair with the vllm-ascend v0.34.0rc1 images.
 
 | Tag | Dockerfile | Architecture |
 |---|---|---|
-| `3.3.0b2-vllm_ascend0.34.0rc1-a2-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b2-vllm_ascend0.34.0rc1-a2-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b2-vllm_ascend0.34.0rc1-a3-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b2-vllm_ascend0.34.0rc1-a3-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b2-vllm_ascend0.34.0rc1-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b2-vllm_ascend0.34.0rc1-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.3.0b2-vllm_ascend0.34.0rc1-a2-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b2-vllm_ascend0.34.0rc1-a2-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b2-vllm_ascend0.34.0rc1-a2-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b2-vllm_ascend0.34.0rc1-a2-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b2-vllm_ascend0.34.0rc1-a3-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b2-vllm_ascend0.34.0rc1-a3-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b2-vllm_ascend0.34.0rc1-a3-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b2-vllm_ascend0.34.0rc1-a3-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b2-vllm_ascend0.34.0rc1-a5-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b2-vllm_ascend0.34.0rc1-a5-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b2-vllm_ascend0.34.0rc1-a5-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b2-vllm_ascend0.34.0rc1-a5-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
 
 ## MindIE-Motor 3.3.0b1
 
@@ -45,12 +45,12 @@ Released to pair with the vllm-ascend v0.32.0rc1 images.
 
 | Tag | Dockerfile | Architecture |
 |---|---|---|
-| `3.3.0b1-vllm_ascend0.32.0rc1-a2-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b1-vllm_ascend0.32.0rc1-a2-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b1-vllm_ascend0.32.0rc1-a3-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b1-vllm_ascend0.32.0rc1-a3-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b1-vllm_ascend0.32.0rc1-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.3.0b1-vllm_ascend0.32.0rc1-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.3.0b1-vllm_ascend0.32.0rc1-a2-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b1-vllm_ascend0.32.0rc1-a2-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b1-vllm_ascend0.32.0rc1-a2-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b1-vllm_ascend0.32.0rc1-a2-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b1-vllm_ascend0.32.0rc1-a3-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b1-vllm_ascend0.32.0rc1-a3-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b1-vllm_ascend0.32.0rc1-a3-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b1-vllm_ascend0.32.0rc1-a3-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b1-vllm_ascend0.32.0rc1-a5-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b1-vllm_ascend0.32.0rc1-a5-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.3.0b1-vllm_ascend0.32.0rc1-a5-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.3.0b1-vllm_ascend0.32.0rc1-a5-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
 
 ## MindIE-Motor 3.2.1
 
@@ -58,12 +58,12 @@ Released to pair with the vllm-ascend v0.30.0.post2 images.
 
 | Tag | Dockerfile | Architecture |
 |---|---|---|
-| `3.2.1-vllm_ascend0.30.0.post2-a2-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.1-vllm_ascend0.30.0.post2-a2-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.1-vllm_ascend0.30.0.post2-a3-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.1-vllm_ascend0.30.0.post2-a3-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.1-vllm_ascend0.30.0.post2-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.1-vllm_ascend0.30.0.post2-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.2.1-vllm_ascend0.30.0.post2-a2-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.1-vllm_ascend0.30.0.post2-a2-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.1-vllm_ascend0.30.0.post2-a2-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.1-vllm_ascend0.30.0.post2-a2-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.1-vllm_ascend0.30.0.post2-a3-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.1-vllm_ascend0.30.0.post2-a3-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.1-vllm_ascend0.30.0.post2-a3-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.1-vllm_ascend0.30.0.post2-a3-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.1-vllm_ascend0.30.0.post2-a5-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.1-vllm_ascend0.30.0.post2-a5-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.1-vllm_ascend0.30.0.post2-a5-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.1-vllm_ascend0.30.0.post2-a5-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
 
 ## MindIE-Motor 3.2.0
 
@@ -84,8 +84,8 @@ SGLang v0.5.21 镜像，与 vLLM-Ascend v0.30.0 并列发布
 
 | Tag | Dockerfile | Architecture |
 |---|---|---|
-| `3.2.0-sglang0.5.21-a3-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0-sglang0.5.21-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.2.0-sglang0.5.21-a3-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-sglang/3.2.0-sglang0.5.21-a3-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0-sglang0.5.21-a5-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-sglang/3.2.0-sglang0.5.21-a5-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
 
 ## MindIE-Motor 3.2.0b6
 
@@ -93,12 +93,12 @@ Released to pair with the vllm-ascend v0.32.0rc1 images.
 
 | Tag | Dockerfile | Architecture |
 |---|---|---|
-| `3.2.0b6-vllm_ascend0.32.0rc1-a2-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b6-vllm_ascend0.32.0rc1-a2-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b6-vllm_ascend0.32.0rc1-a3-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b6-vllm_ascend0.32.0rc1-a3-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b6-vllm_ascend0.32.0rc1-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b6-vllm_ascend0.32.0rc1-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.2.0b6-vllm_ascend0.32.0rc1-a2-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b6-vllm_ascend0.32.0rc1-a2-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b6-vllm_ascend0.32.0rc1-a2-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b6-vllm_ascend0.32.0rc1-a2-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b6-vllm_ascend0.32.0rc1-a3-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b6-vllm_ascend0.32.0rc1-a3-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b6-vllm_ascend0.32.0rc1-a3-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b6-vllm_ascend0.32.0rc1-a3-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b6-vllm_ascend0.32.0rc1-a5-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b6-vllm_ascend0.32.0rc1-a5-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b6-vllm_ascend0.32.0rc1-a5-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b6-vllm_ascend0.32.0rc1-a5-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
 
 ## MindIE-Motor 3.2.0b5
 
@@ -106,12 +106,12 @@ Released to pair with the vllm-ascend v0.32.0rc1 images.
 
 | Tag | Dockerfile | Architecture |
 |---|---|---|
-| `3.2.0b5-vllm_ascend0.32.0rc1-a2-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b5-vllm_ascend0.32.0rc1-a2-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b5-vllm_ascend0.32.0rc1-a3-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b5-vllm_ascend0.32.0rc1-a3-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b5-vllm_ascend0.32.0rc1-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b5-vllm_ascend0.32.0rc1-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.2.0b5-vllm_ascend0.32.0rc1-a2-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b5-vllm_ascend0.32.0rc1-a2-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b5-vllm_ascend0.32.0rc1-a2-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b5-vllm_ascend0.32.0rc1-a2-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b5-vllm_ascend0.32.0rc1-a3-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b5-vllm_ascend0.32.0rc1-a3-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b5-vllm_ascend0.32.0rc1-a3-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b5-vllm_ascend0.32.0rc1-a3-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b5-vllm_ascend0.32.0rc1-a5-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b5-vllm_ascend0.32.0rc1-a5-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b5-vllm_ascend0.32.0rc1-a5-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b5-vllm_ascend0.32.0rc1-a5-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
 
 ## MindIE-Motor 3.2.0b4
 
@@ -119,12 +119,12 @@ Released to pair with the vllm-ascend v0.27.1rc1 images.
 
 | Tag | Dockerfile | Architecture |
 |---|---|---|
-| `3.2.0b4-vllm_ascend0.27.1rc1-a2-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b4-vllm_ascend0.27.1rc1-a2-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b4-vllm_ascend0.27.1rc1-a3-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b4-vllm_ascend0.27.1rc1-a3-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b4-vllm_ascend0.27.1rc1-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b4-vllm_ascend0.27.1rc1-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.2.0b4-vllm_ascend0.27.1rc1-a2-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b4-vllm_ascend0.27.1rc1-a2-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b4-vllm_ascend0.27.1rc1-a2-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b4-vllm_ascend0.27.1rc1-a2-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b4-vllm_ascend0.27.1rc1-a3-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b4-vllm_ascend0.27.1rc1-a3-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b4-vllm_ascend0.27.1rc1-a3-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b4-vllm_ascend0.27.1rc1-a3-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b4-vllm_ascend0.27.1rc1-a5-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b4-vllm_ascend0.27.1rc1-a5-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b4-vllm_ascend0.27.1rc1-a5-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b4-vllm_ascend0.27.1rc1-a5-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
 
 ## MindIE-Motor 3.1.1
 
@@ -132,12 +132,12 @@ Released to pair with the vllm-ascend v0.23.0.post1 images.
 
 | Tag | Dockerfile | Architecture |
 |---|---|---|
-| `3.1.1-vllm_ascend0.23.0.post1-a2-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.1.1-vllm_ascend0.23.0.post1-a2-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.1.1-vllm_ascend0.23.0.post1-a3-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.1.1-vllm_ascend0.23.0.post1-a3-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.1.1-vllm_ascend0.23.0.post1-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.1.1-vllm_ascend0.23.0.post1-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.1.1-vllm_ascend0.23.0.post1-a2-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.1.1-vllm_ascend0.23.0.post1-a2-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.1.1-vllm_ascend0.23.0.post1-a2-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.1.1-vllm_ascend0.23.0.post1-a2-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.1.1-vllm_ascend0.23.0.post1-a3-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.1.1-vllm_ascend0.23.0.post1-a3-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.1.1-vllm_ascend0.23.0.post1-a3-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.1.1-vllm_ascend0.23.0.post1-a3-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.1.1-vllm_ascend0.23.0.post1-a5-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.1.1-vllm_ascend0.23.0.post1-a5-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.1.1-vllm_ascend0.23.0.post1-a5-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.1.1-vllm_ascend0.23.0.post1-a5-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
 
 ## MindIE-Motor 3.2.0b3
 
@@ -145,12 +145,12 @@ Released to pair with the vllm-ascend v0.26.0rc2 images, in which vllm-ascend fi
 
 | Tag | Dockerfile | Architecture |
 |---|---|---|
-| `3.2.0b3-vllm_ascend0.26.0rc2-a2-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b3-vllm_ascend0.26.0rc2-a2-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b3-vllm_ascend0.26.0rc2-a3-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b3-vllm_ascend0.26.0rc2-a3-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b3-vllm_ascend0.26.0rc2-a5-ubuntu22.04-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
-| `3.2.0b3-vllm_ascend0.26.0rc2-a5-openeuler24.03-py3.12` | Dockerfile 待上传 | arm64 / x86_64 |
+| `3.2.0b3-vllm_ascend0.26.0rc2-a2-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b3-vllm_ascend0.26.0rc2-a2-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b3-vllm_ascend0.26.0rc2-a2-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b3-vllm_ascend0.26.0rc2-a2-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b3-vllm_ascend0.26.0rc2-a3-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b3-vllm_ascend0.26.0rc2-a3-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b3-vllm_ascend0.26.0rc2-a3-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b3-vllm_ascend0.26.0rc2-a3-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b3-vllm_ascend0.26.0rc2-a5-ubuntu22.04-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b3-vllm_ascend0.26.0rc2-a5-ubuntu22.04-py3.12/Dockerfile) | arm64 / x86_64 |
+| `3.2.0b3-vllm_ascend0.26.0rc2-a5-openeuler24.03-py3.12` | [Dockerfile](https://gitcode.com/Ascend/MindIE-Motor/blob/master/docker/mindie-motor-vllm/3.2.0b3-vllm_ascend0.26.0rc2-a5-openeuler24.03-py3.12/Dockerfile) | arm64 / x86_64 |
 
 ## vllm_ascend_deepseek_v4.1_flash
 
