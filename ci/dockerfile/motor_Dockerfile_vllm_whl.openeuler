@@ -17,9 +17,17 @@ COPY MindIE-Motor_all.tar.gz /tmp/MindIE-Motor_all.tar.gz
 
 # 1) 系统依赖（此时 /tmp 还没被解包影响）
 #    对齐官方：不改 /etc/yum.repos.d（metalink 校验问题用 --disablerepo 规避），并清 dnf/yum 缓存
+# clang + clang-libs: the runtime JIT-compiles npu_utils.cpp with clang++ and
+# needs libclang-cpp.so.17 (issue #8). The base image ships the clang++ binary
+# but not its runtime shared libs, so install the matching toolchain + libs here
+# (installing clang is intentional, not a duplicate of the base binary).
+# Build-time assertions pin the major version (17) and the SONAME so a repo
+# version drift fails the image build instead of silently reproducing the bug.
 RUN yum clean all && rm -rf /var/cache/dnf /var/cache/yum /var/lib/dnf && \
     yum install -y --disablerepo='*update*' --disablerepo='*debuginfo*' --disablerepo='*source*' \
-        pciutils git pkgconfig zeromq-devel && \
+        pciutils git pkgconfig zeromq-devel clang clang-libs && \
+    clang++ --version | grep -q 'version 17' && \
+    ldconfig -p | grep -q 'libclang-cpp\.so\.17' && \
     yum clean all && rm -rf /var/cache/dnf /var/cache/yum /var/lib/dnf
 
 # 2) 解包到 /opt 并安装 wheel，不污染 /tmp；最后只把 examples 放回 /tmp/motor
