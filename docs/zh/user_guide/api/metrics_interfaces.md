@@ -1,21 +1,16 @@
 # 指标接口
 
-本文档介绍指标接口，由Coordinator统一汇聚、聚合MindIE Motor监控指标并通过GET /metrics接口对外提供，适用于需要抓取或对接Motor监控指标的用户。
+通过 Coordinator 观测端口的 **`GET /metrics`** 接口，可以查询请求量、调度耗时、引擎排队情况和 KV 缓存使用量等指标。
 
 ## 接口概述
 
-MindIE Motor的监控指标由Coordinator统一汇聚、聚合并提供，**唯一推荐获取途径是 Coordinator Observability 端口上的`GET /metrics`接口**。
+Coordinator 每隔 `prometheus_metrics_config.reuse_time`（默认 3 秒）采集并缓存引擎指标，按 `type` 返回引擎或本副本的调度指标。
 
-指标采集链路如下：
+### Coordinator 双活模式下如何查询指标
 
-1. Coordinator的`MetricsCollector`后台线程按周期（`prometheus_metrics_config.reuse_time`，默认为3秒）从每个Engine的`/metrics`接口拉取原始指标。
-2. 解析Prometheus文本，按指标语义（sum / max / mean / 直方图合并 / 直通）跨实例、跨端点聚合，并计算Motor自定义指标。
-3. 聚合结果按采集版本缓存，通过本接口对外提供。
+通过 Kubernetes Service 查询一次只会命中一个副本。请分别采集 A 和 B 的 `GET /metrics`，**请求量相加，共享引擎指标只取一份**。例如，同一分钟 A 接收 60 个请求，B 接收 40 个，共 100 个。若两者都显示同一组引擎排队 3 个，实际仍为 3 个。
 
->[!NOTE] 说明
->
-> - Controller侧的`/observability/metrics`是已弃用的转发代理（转发到Coordinator `/metrics`），仅在兼容场景保留，**新接入请直接使用本接口**。
-> - 默认端口`1027`与Controller观测接口（`observability_api_port`，承载`/observability/inventory`等）的默认端口相同，但两者属于不同组件、不同服务，配置时不要混淆。
+新接入请直接查询 Coordinator。使用旧版 Controller 接口时参见[双活兼容查询](#coordinator-双活模式下的兼容查询)。
 
 ## 接口格式
 
@@ -23,18 +18,14 @@ MindIE Motor的监控指标由Coordinator统一汇聚、聚合并提供，**唯�
 
 > URL：`http(s)://{IP}:{Port}/metrics`
 
-**IP**
+**地址和端口**
 
-- 使用Kubernetes部署时，IP使用主机IP或域名。
-- 在Kubernetes集群内，IP使用`Coordinator`服务的IP：
-  - 取值来自[user_config.json配置文件全量参数说明](../configuration/config_reference.md#motor_coordinator_config)配置文件的`coordinator_api_host`配置项。
-  - 未配置时使用环境变量`POD_IP`。
-  - 环境变量不存在或为空时，使用默认值`127.0.0.1`。
+| 访问方式 | 地址 | 默认端口 |
+|---|---|---|
+| 从集群外通过 NodePort 访问 | Kubernetes 节点 IP 或域名 | `31017`，以 `mindie-motor-coordinator-obs` Service 的 `nodePort` 为准 |
+| 从集群内访问指定 Coordinator | 该副本的 Pod IP | `1027`，由 `coordinator_obs_port` 配置 |
 
-**端口**
-
-- 使用Kubernetes部署时，端口使用`yaml`文件中`mindie-motor-coordinator-obs`元数据定义的`nodePort`，默认值为31017。
-- 在Kubernetes集群内，端口使用`coordinator_obs_port`配置项定义的端口，默认值为1027。
+Coordinator 的监听地址由 [user_config.json](../configuration/config_reference.md#motor_coordinator_config) 中的 `coordinator_api_host` 指定。未配置时使用环境变量 `POD_IP`，若该变量也为空，则使用 `127.0.0.1`。
 
 **协议**
 
@@ -44,7 +35,7 @@ MindIE Motor的监控指标由Coordinator统一汇聚、聚合并提供，**唯�
 
 | 参数名 | 类型 | 必选 | 默认值 | 说明 |
 |--------|------|------|--------|------|
-| type | string | 否 | full | 指标聚合视图，取值 `full` / `instance` / `role` / `dp` / `node`，详情请参见[聚合视图](#聚合视图)。非法取值回退为 `full`。 |
+| type | string | 否 | full | 指标视图，取值 `full` / `motor` / `instance` / `role` / `dp` / `node`，详情请参见[聚合视图](#聚合视图)。非法取值回退为 `full`。 |
 | role | string | 否 | 无 | 仅当 `type=role` 时生效，过滤指定角色：`prefill` 或 `decode`。不传时返回所有角色的聚合结果。 |
 | format | string | 否 | prometheus | 返回格式：`prometheus`（Prometheus 文本）或 `opentelemetry`（OpenTelemetry JSON）。非法取值返回 HTTP `400`。 |
 
@@ -53,6 +44,9 @@ MindIE Motor的监控指标由Coordinator统一汇聚、聚合并提供，**唯�
 ```bash
 # 全量聚合指标（默认，行为与不带参数完全一致）
 curl -X GET "http://{IP}:{Port}/metrics"
+
+# 只查询以 motor: 开头的指标
+curl -X GET "http://{IP}:{Port}/metrics?type=motor"
 
 # 实例级指标（label 中注入 instance_id 和 role）
 curl -X GET "http://{IP}:{Port}/metrics?type=instance"
@@ -67,7 +61,7 @@ curl -X GET "http://{IP}:{Port}/metrics?type=role&role=decode"
 # 按 DP 端点粒度输出（不聚合）
 curl -X GET "http://{IP}:{Port}/metrics?type=dp"
 
-# 按物理节点聚合
+# 按引擎 Pod IP 和角色聚合
 curl -X GET "http://{IP}:{Port}/metrics?type=node"
 
 # 以 OpenTelemetry JSON 格式返回
@@ -76,20 +70,21 @@ curl -X GET "http://{IP}:{Port}/metrics?format=opentelemetry"
 
 ## 聚合视图
 
-type参数控制指标的聚合粒度，不同视图注入不同的维度标签：
+直接查询 Coordinator 时，`type` 决定返回哪些指标及其聚合粒度。下表列出各视图额外添加的标签。
 
 | 取值 | 聚合粒度 | 注入标签 | 用途 |
 |------|----------|----------|------|
-| full | 全集群（SERVICE） | 无 | 默认值。Prometheus 抓取，全局指标聚合为单一值 |
+| full | 引擎汇总指标和当前 Coordinator 的指标 | 无 | 默认视图，用于查看引擎和调度情况 |
+| motor | 仅保留 `full` 中以 `motor:` 开头的指标 | 无 | 查看 Motor 指标，如请求计数和端点调度状态 |
 | instance | 实例级（INSTANCE） | instance_id、role | 区分不同实例的数据，实例间对比/排障 |
 | role | 角色级（ROLE） | role | Prefill 与 Decode 角色对比 |
 | dp | 不聚合，按端点原始输出 | dp_rank、role、instance_id、pod_ip | 单端点级排障 |
-| node | 节点级（NODE） | pod_ip、role | 按物理节点监控 |
+| node | 按引擎 Pod IP 和角色聚合 | pod_ip、role | 对比不同引擎 Pod 的运行情况 |
 
 >[!NOTE] 说明
 >
 > - `full` 视图适合直接接入 Prometheus 抓取；`role` 视图不指定 `role` 参数时，各角色独立聚合后拼接为单一文本，同一指标名会出现多次（各自带 `role` 标签），属正常现象。
-> - 除 `dp` 视图外，其他视图都经过了语义化聚合（详情请参见[数据加工说明](#数据加工说明)）。
+> - `dp` 视图按端点输出原始指标。其他视图的引擎指标按各自的统计规则聚合，详情请参见[数据加工说明](#数据加工说明)。
 
 ## 响应示例（format=prometheus，默认）
 
@@ -393,11 +388,13 @@ Engine 进程自身的指标，跨 Engine 求和：
 
 >[!NOTE] 说明
 >
-> - KV Store 指标**仅随 `type=full` 视图返回**：`instance` / `role` / `dp` / `node` 视图只输出引擎指标，不含 `kv_store_*` 系列。
-> - 端点粒度的调度状态指标 `motor:endpoint_state`（含 `request_count` / `fresh_load` / `active_tokens` / `total_cnt` / `kv_usage` / `kv_hit_tokens` / `kv_input_tokens` / `kv_hit_rate` / `running` / `waiting` 样本）与 KV Store 指标一致，**仅随 `type=full`（含 `type=motor`）视图返回**，`instance` / `role` / `dp` / `node` 视图不含该族。
+> - `kv_store_*` 指标仅在 `type=full` 时返回。以 `motor:` 开头的存储指标也会出现在 `type=motor` 的结果中。
+> - 双活开启对端负载同步后，`motor:coordinator_peer_sync_up` 为 1 表示有且仅有一个有效的对端视图，为 0 表示当前无法确定唯一有效的对端视图。即使 `remote_active_tokens` 为 0，也可据此区分对端空闲与视图失效。
+> - 端点调度状态指标 `motor:endpoint_state` 只在 `type=full` 和 `type=motor` 时返回。可通过 `stat` 区分 `request_count`、`fresh_load`、`active_tokens`、`total_cnt`、`kv_usage`、`kv_hit_tokens`、`kv_input_tokens`、`kv_hit_rate`、`running` 和 `waiting` 等统计项。
+>   - **Coordinator 双活模式下**，`active_tokens` 是本副本在该端点预留的负载，`remote_active_tokens` 是最近从另一副本收到的负载。计算 `fresh_load` 时会考虑两者之和。统计同一端点的总预留负载时，只需将 A 和 B 的 `active_tokens` 相加，避免重复计入对方的负载。
 >   - `request_count`（stat=`request_count`）为该 endpoint **正在处理**的请求数（在途瞬时值，Infer Worker 分配时 +1、释放后 -1），请求处理间隙抓取到 0 属正常现象。
 >   - `total_cnt`（stat=`total_cnt`）为该 endpoint **累计分配**的请求数（只增不减，Infer Worker 分配时 +1）；endpoint 从成员表中移除后重新加入时从 0 重新累计。
->   - 两者均由 Infer Worker 直接写入 workload 共享内存（schema 5），要求 Mgmt 与全部 Infer Worker 为同一版本构建。
+>   - 两者均由 Infer Worker 直接写入 workload 共享内存（schema 7），要求 Mgmt 与全部 Infer Worker 为同一版本构建。
 > - 未在 Motor 语义注册表中的未知指标不会被丢弃，按 Prometheus 类型回退聚合：`histogram` 合并桶，`gauge` / `counter` 求和。
 > - 指标名以 `motor:` 为前缀的是 Motor 在聚合过程中计算或注入的指标，其余为 Engine 原始指标。
 
@@ -417,7 +414,7 @@ Coordinator 在 `/metrics` 端点内部完成全部数据加工，调用方直�
 
 ## 对接 Prometheus
 
-将本接口配置为 Prometheus 抓取目标即可。以 Kubernetes nodePort 部署为例：
+单个 Coordinator 可以通过 Kubernetes NodePort 采集指标。
 
 ```yaml
 scrape_configs:
@@ -427,9 +424,11 @@ scrape_configs:
     metrics_path: "/metrics"
 ```
 
+Coordinator 双活时，将上例的 `targets` 改为两个 Pod 的观测地址，例如 `["10.0.0.1:1027", "10.0.0.2:1027"]`。Pod IP 可能变化时，建议使用 Kubernetes 服务发现。
+
 使用建议：
 
-- 集群级监控使用默认的 `full` 视图抓取；按节点监控使用 `type=node`；排障时用 `type=instance` / `type=dp` 查看细分数据。
+- 使用 `full` 查看引擎汇总指标，使用 `type=node` 对比引擎 Pod，使用 `type=instance` 或 `type=dp` 排查实例或端点问题。采集两个 Coordinator 时，同一组引擎的指标只取一份。
 - Counter 指标（如 `vllm:prompt_tokens_total`）在 PromQL 中使用 `rate()` / `irate()` 计算速率，不要使用原始累计值直接相减。
 - Engine 重启会导致 Counter 归零，聚合值出现回落，Prometheus 的 `rate()` 自带计数器重置检测，无需额外处理。
 
@@ -442,6 +441,24 @@ scrape_configs:
 | 指标尚未采集到（服务刚启动） | 返回空文本，或仅包含值为 `0` 的指标族 |
 
 ## 已弃用接口
+
+### Coordinator 双活模式下的兼容查询
+
+Controller 的 `GET /observability/metrics` 仅返回 Prometheus 文本。它和 Coordinator 的 `GET /metrics` 默认都使用端口 `1027`，请区分服务地址。
+
+| 查询参数 | Controller 发现 Coordinator Pod 后的处理方式 |
+|---|---|
+| `type=full`（默认）、`type=motor` | 用 `coordinator_replica` 标签标出本地指标所属的 Pod IP。共享指标只取首份成功数据。`motor` 仅保留 `motor:` 前缀的指标。 |
+| `type=instance`、`type=role`、`type=dp`、`type=node` | 依次查询，返回第一份非空的成功响应。 |
+
+查询 `full` 或 `motor` 时，检查两个 Pod IP 是否都出现且 `motor:coordinator_scrape_up` 均为 `1`。下例中 B 采集失败，请求量未知，不能计为 0。
+
+```text
+motor:coordinator_scrape_up{coordinator_replica="10.0.0.1"} 1
+motor:coordinator_scrape_up{coordinator_replica="10.0.0.2"} 0
+```
+
+未发现的 Pod 没有记录。全部采集失败时可能返回空内容，未发现任何 Pod 时改查单个地址。直接查询 Coordinator 时不附加上述标签和采集状态。
 
 ### 实例指标查询接口
 

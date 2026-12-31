@@ -1187,6 +1187,15 @@ def test_config_validation_errors(param, value, expected_error):
         config.validate_config()
 
 
+@pytest.mark.parametrize("port", [1025, 1026, 1027, 12000, 12003])
+def test_dual_peer_port_conflict(dual_coordinator, port):
+    dual_coordinator.dual_active_config.peer_port = port
+    with pytest.raises(ValueError, match="peer_port conflicts"):
+        dual_coordinator.validate_config()
+    dual_coordinator.standby_config.enable_master_standby = True
+    dual_coordinator.validate_config()
+
+
 def test_worker_metaserver_base_port_defaults_to_12000():
     config = CoordinatorConfig()
     assert config.inference_workers_config.worker_metaserver_base_port == 12000

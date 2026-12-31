@@ -89,7 +89,7 @@ class LoadBalancePolicy(BaseSchedulingPolicy):
     def select_endpoint_candidates_from_list(
         instances: list[Instance] | Iterable[Instance],
         role: PDRole | None = None,
-        top_k: int = 1,
+        top_k: int | None = 1,
         instance_score_weight: float = DEFAULT_ENDPOINT_INSTANCE_SCORE_WEIGHT,
         *,
         is_blocked: Callable[[int], bool] | None = None,
@@ -98,7 +98,7 @@ class LoadBalancePolicy(BaseSchedulingPolicy):
         kv_usage_provider: Callable[[Instance, Endpoint], float | None] | None = None,
     ) -> list[EndpointCandidate]:
         """
-        Select top-K endpoints globally across all instances.
+        Select top-K globally, or return all scores without random tie-breaking when top_k is None.
 
         ``is_blocked`` optional filter (instance_id) -> bool. Blocked instances are
         skipped during scoring (usually circuit-breaker OPEN instances from local PUB cache).
@@ -115,13 +115,14 @@ class LoadBalancePolicy(BaseSchedulingPolicy):
         Ties (equal score) are broken uniformly at random instead of always preferring the first
         node, so equal-load requests spread across nodes instead of piling onto node 0.
         """
-        if top_k <= 0:
+        if top_k is not None and top_k <= 0:
             return []
         if not isinstance(instances, (list, tuple)):
             instances = list(instances)
         if not instances:
             return []
 
+        all_candidates = [] if top_k is None else None
         scored: list[tuple[float, float, EndpointCandidate]] = []
         for instance in instances:
             for endpoint in instance.get_all_endpoints():
@@ -152,7 +153,12 @@ class LoadBalancePolicy(BaseSchedulingPolicy):
                         e,
                     )
                     continue
+                if all_candidates is not None:
+                    all_candidates.append(EndpointCandidate(instance, endpoint, score))
+                    continue
                 scored.append((score, random.random(), EndpointCandidate(instance, endpoint, score)))  # nosec B311 -- 并列随机打散
+        if all_candidates is not None:
+            return all_candidates
         best = heapq.nsmallest(top_k, scored, key=lambda item: (item[0], item[1]))
         return [candidate for _, _, candidate in best]
 

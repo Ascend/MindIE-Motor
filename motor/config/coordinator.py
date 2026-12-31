@@ -2068,6 +2068,9 @@ class CoordinatorConfig:
                     if not str(getattr(dual, field_name, "")).strip():
                         self._errors.append(f"dual_active_config.{field_name} is required in dual mode")
             self._validate_port_range(dual.peer_port, "dual_active_config.peer_port")
+            for field_name in ("coordinator_api_infer_port", "coordinator_api_mgmt_port", "coordinator_obs_port"):
+                if dual.peer_port == getattr(self.api_config, field_name):
+                    self._errors.append(f"dual_active_config.peer_port conflicts with {field_name}")
             self._validate_positive_number(
                 dual.stagger_score_tolerance,
                 "dual_active_config.stagger_score_tolerance",
@@ -2468,6 +2471,9 @@ class CoordinatorConfig:
         last_port = base_port + self.inference_workers_config.num_workers - 1
         if last_port > 65535:
             self._errors.append("worker_metaserver_base_port + num_workers - 1 must be in range 1-65535")
+        peer_port = self.dual_active_config.peer_port
+        if self.dual_active_enabled and isinstance(peer_port, int) and base_port <= peer_port <= last_port:
+            self._errors.append("dual_active_config.peer_port conflicts with a worker metaserver port")
 
     def _validate_port_range(self, port: int, field_name: str) -> None:
         """Validate that a port number is in valid range (1-65535)"""

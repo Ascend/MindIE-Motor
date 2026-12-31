@@ -431,6 +431,8 @@ def apply_coordinator_ports(config: CoordinatorConfig, *, allocate_conductor_cal
     rows: list[PortRow] = []
     api = config.api_config
     kind = _alloc_strategy(pac, "strict")
+    peer_port = config.dual_active_config.peer_port if config.dual_active_enabled else None
+    reserved = {peer_port} if peer_port else None
 
     api.coordinator_api_infer_port = _maybe_strict(
         pac,
@@ -451,6 +453,7 @@ def apply_coordinator_ports(config: CoordinatorConfig, *, allocate_conductor_cal
         "coordinator_api_mgmt_port",
         scan_range,
         probe_timeout,
+        skip_ports=reserved,
     )
     rows.append(_row("Coordinator", host, api.coordinator_api_mgmt_port, kind_auto, "mgmt API"))
 
@@ -461,8 +464,13 @@ def apply_coordinator_ports(config: CoordinatorConfig, *, allocate_conductor_cal
         "coordinator_obs_port",
         scan_range,
         probe_timeout,
+        skip_ports=reserved,
     )
     rows.append(_row("Coordinator", host, api.coordinator_obs_port, kind_auto, "observability API"))
+
+    if peer_port:
+        _maybe_strict(pac, host, peer_port, "dual_active_config.peer_port", probe_timeout)
+        rows.append(_row("Coordinator", host, peer_port, kind, "dual-active peer"))
 
     iwc = config.inference_workers_config
     if iwc.worker_metaserver_base_port > 0:
@@ -475,6 +483,8 @@ def apply_coordinator_ports(config: CoordinatorConfig, *, allocate_conductor_cal
         cond_host, cond_port = _parse_host_port(kv_cfg.conductor_service, kv_cfg.http_server_port)
         local_conductor = cond_host and _conductor_listens_locally(cond_host, host)
         if local_conductor:
+            if peer_port == cond_port:
+                raise PortConflictError("dual_active_config.peer_port conflicts with local Conductor")
             # The listen port is shared with the conductor process. Shifting it here
             # would make Coordinator call a port the process never binds.
             already_up = False
@@ -535,6 +545,8 @@ def apply_coordinator_ports(config: CoordinatorConfig, *, allocate_conductor_cal
         render_host = render.endpoint.host or "127.0.0.1"
         render_port = render.endpoint.port
         if _conductor_listens_locally(render_host, host):
+            if peer_port == render_port:
+                raise PortConflictError("dual_active_config.peer_port conflicts with local Render")
             # Same rule as the conductor HTTP port: this process binds it, so do not
             # move it when the first probe finds it free.
             already_up = False

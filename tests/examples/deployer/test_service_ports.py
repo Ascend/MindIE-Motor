@@ -93,9 +93,12 @@ def _role_services(document, role_name: str) -> dict[str, list[tuple[int, int]]]
     }
 
 
-def test_multi_deployment_services_follow_api_config_ports(tmp_path, monkeypatch):
+@pytest.mark.parametrize("dual_active", [False, True])
+def test_multi_deployment_services_follow_api_config_ports(tmp_path, monkeypatch, dual_active):
     _patch_generator_state(monkeypatch)
     user_config = _user_config()
+    if dual_active:
+        user_config[C.MOTOR_COORDINATOR_CONFIG][C.DUAL_ACTIVE_CONFIG] = {C.ENABLE_DUAL_ACTIVE: True}
     controller_yaml = tmp_path / "controller.yaml"
     coordinator_yaml = tmp_path / "coordinator.yaml"
     generate_yaml_controller(

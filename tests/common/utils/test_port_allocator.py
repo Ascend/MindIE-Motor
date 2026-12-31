@@ -92,6 +92,7 @@ class TestPortAllocatorIpv6:
 def _coordinator(conductor_service: str, port: int = 13333):
     return SimpleNamespace(
         port_allocator_config=PortAllocatorConfig(enable=True, bind_host="0.0.0.0"),
+        dual_active_enabled=False,
         api_config=SimpleNamespace(
             coordinator_api_infer_port=1025,
             coordinator_api_mgmt_port=1026,
@@ -115,6 +116,24 @@ def _strict_busy_on_conductor(host, port, name, **_kwargs):
     if port == 13333:
         raise PortConflictError("busy")
     return port
+
+
+def test_dual_peer_port_is_reserved(monkeypatch):
+    monkeypatch.delenv("MOTOR_PORTS_PLANNED", raising=False)
+    config = _coordinator("192.0.2.10", 1028)
+    config.dual_active_enabled = True
+    config.dual_active_config = SimpleNamespace(peer_port=1028)
+    with (
+        patch.object(PortAllocator, "probe_tcp", side_effect=lambda host, port, **kw: port != 1027),
+        patch.object(PortAllocator, "check_remote_reachable", return_value=True),
+    ):
+        apply_coordinator_ports(config)
+        assert config.api_config.coordinator_obs_port == 1029
+        assert config.scheduler_config.kv_conductor_config.http_server_port == 1028
+    config.port_allocator_config.enable = False
+    config.scheduler_config.kv_conductor_config.conductor_service = "localhost"
+    with pytest.raises(PortConflictError, match="peer_port"):
+        apply_coordinator_ports(config)
 
 
 class TestLocalKvConductorPort:

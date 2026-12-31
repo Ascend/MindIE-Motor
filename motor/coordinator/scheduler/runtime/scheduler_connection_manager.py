@@ -99,6 +99,12 @@ class SchedulerConnectionManager:
             on_instance_refreshed=on_instance_refreshed,
             kvc_lifecycle=coordinator_config.kvc_lifecycle_config,
         )
+        if coordinator_config.dual_active_enabled:
+            client_config.dual_active_enabled = True
+            dual = coordinator_config.dual_active_config
+            client_config.enable_incremental_sync = dual.enable_incremental_sync
+            client_config.enable_staggered_scheduling = dual.enable_staggered_scheduling
+            client_config.stagger_score_tolerance = dual.stagger_score_tolerance
         client = SchedulerClient(client_config)
         return cls(client=client, client_config=scheduler_config)
 

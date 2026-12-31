@@ -67,6 +67,7 @@ nav:
               - ScaleP2D 故障恢复: user_guide/features/fault_tolerance/scale_p2d.md
               - DP 域缩容: user_guide/features/fault_tolerance/dp_scale_down.md
               - 主备倒换特性: user_guide/features/fault_tolerance/standby.md
+              - Coordinator 双活配置指南: user_guide/features/fault_tolerance/dual_active.md
               - 虚推健康探测: user_guide/features/fault_tolerance/sim_inference.md
               - 服务限流: user_guide/features/fault_tolerance/rate_limiting.md
           - 维测与安全:

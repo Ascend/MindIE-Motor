@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from lib import constant as C
+from lib.generator.coordinator import dual_active_enabled, dual_active_strategy
 from lib.utils import get_coordinator_service_name, logger, resolve_model_name
 
 _ROUTE = "motor-coordinator-upgrade"
@@ -56,13 +57,13 @@ class CoordinatorUpgrade:
         self.model = ""
         self._native_replacements: list[dict] = []
         self._original_changed = False
-        self.ha = bool(
-            config.get(C.MOTOR_COORDINATOR_CONFIG, {}).get(C.STANDBY_CONFIG, {}).get(C.ENABLE_MASTER_STANDBY, False)
-        )
+        coordinator = config.get(C.MOTOR_COORDINATOR_CONFIG, {})
+        self.ha = bool(coordinator.get(C.STANDBY_CONFIG, {}).get(C.ENABLE_MASTER_STANDBY, False))
+        self.dual_active = dual_active_enabled(coordinator)
 
     def precheck(self) -> bool:
         deployments = self.kube.component_deployments("coordinator")
-        if not deployments or (self.ha and len(deployments) != 1):
+        if not deployments or ((self.ha or self.dual_active) and len(deployments) != 1):
             raise RuntimeError(f"Unexpected Coordinator Deployment count: {len(deployments)}.")
         if self._resolve_service is not None:
             self.service = self._resolve_service(deployments, self.service)
@@ -103,11 +104,9 @@ class CoordinatorUpgrade:
                 raise RuntimeError("Inference Service does not select the Coordinator Deployment.")
             members = members_by_deployment[deployment["metadata"]["name"]]
             ready = self._ready(members)
-            if (
-                len(members) != deployment["spec"].get("replicas", 1)
-                or not ready
-                or (not self.ha and len(ready) != len(members))
-            ):
+            replicas = deployment["spec"].get("replicas", 1)
+            wrong_size = len(members) != replicas or (self.dual_active and replicas != 2)
+            if wrong_size or not ready or (not self.ha and len(ready) != len(members)):
                 raise RuntimeError("Coordinator Deployment is not stable.")
             if not all(self._has_prestop(pod) for pod in members):
                 raise RuntimeError(
@@ -149,6 +148,10 @@ class CoordinatorUpgrade:
                 if not node.get("spec", {}).get("unschedulable")
                 and any(c["type"] == "Ready" and c["status"] == "True" for c in node["status"]["conditions"])
             }
+            if self.dual_active:
+                if len(available) < 2:
+                    raise RuntimeError("Dual-active Coordinator upgrade requires two schedulable nodes.")
+                continue
             occupied = {
                 pod["spec"].get("nodeName")
                 for pods in members.values()
@@ -247,7 +250,9 @@ class CoordinatorUpgrade:
                 {
                     "op": "add",
                     "path": "/spec/strategy",
-                    "value": {
+                    "value": dual_active_strategy()
+                    if self.dual_active
+                    else {
                         "type": "RollingUpdate",
                         "rollingUpdate": {"maxSurge": parallel, "maxUnavailable": parallel if self.ha else 0},
                     },

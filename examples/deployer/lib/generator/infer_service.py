@@ -30,7 +30,7 @@ from lib.utils import (
     get_config_key,
     resolve_workload_image,
 )
-from lib.generator import k8s_utils
+from lib.generator import coordinator, k8s_utils
 from lib.generator.k8s_utils import (
     set_controller_service,
     set_coordinator_service,
@@ -87,6 +87,29 @@ def set_container_env(container, env_list):
             existing_names.add(name)
 
 
+def _coordinator_peer_service_dns(infer_service_doc, namespace):
+    infer_service_name = infer_service_doc[C.METADATA][C.NAME]
+    peer_service_name = f"{C.COORDINATOR_PEER_SERVICE_TEMPLATE_NAME}-{infer_service_name}-0-{C.COORDINATOR}"
+    return f"{peer_service_name}.{namespace}.svc.cluster.local"
+
+
+def _configure_dual_active_anti_affinity(template):
+    # The operator does not propagate Deployment strategy. Scope isolation to this
+    # render so a new revision can surge beside the old Pods on the same two nodes.
+    revision_key = "motor.mindie.io/coordinator-revision"
+    labels = template.setdefault(C.METADATA, {}).setdefault(C.LABELS, {})
+    revision = generate_unique_id()
+    labels[revision_key] = revision
+    anti_affinity = template[C.SPEC].setdefault("affinity", {}).setdefault("podAntiAffinity", {})
+    terms = anti_affinity.setdefault("requiredDuringSchedulingIgnoredDuringExecution", [])
+    terms.append(
+        {
+            "labelSelector": {"matchLabels": {revision_key: revision}},
+            "topologyKey": "kubernetes.io/hostname",
+        }
+    )
+
+
 def _find_infer_service_set_doc(all_docs):
     for doc in all_docs:
         if doc and doc.get(C.KIND) == "InferServiceSet":
@@ -103,7 +126,10 @@ def _configure_control_role(infer_doc, user_config, role_name, config_key):
     role[C.REPLICAS] = 1
     cfg = user_config.get(config_key, {})
     standby_cfg = cfg.get(C.STANDBY_CONFIG, {})
-    replicas = 2 if standby_cfg.get(C.ENABLE_MASTER_STANDBY) else 1
+    if role_name == C.COORDINATOR:
+        replicas = 2 if coordinator.uses_two_replicas(cfg) else 1
+    else:
+        replicas = 2 if standby_cfg.get(C.ENABLE_MASTER_STANDBY) else 1
     workload_spec = role.setdefault(C.SPEC, {})
     workload_spec[C.REPLICAS] = replicas
     template = workload_spec.setdefault(C.TEMPLATE, {})
@@ -192,14 +218,33 @@ def _configure_controller_role(infer_doc, user_config):
 
 def _configure_coordinator_role(infer_doc, user_config):
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
-    api_config = (user_config.get(C.MOTOR_COORDINATOR_CONFIG) or {}).get("api_config") or {}
+    config = user_config.get(C.MOTOR_COORDINATOR_CONFIG) or {}
+    api_config = config.get("api_config") or {}
     role = get_infer_role(infer_doc, C.COORDINATOR)
     if not role:
         return
     service_kinds = _coordinator_service_kinds(role)
     container = _configure_control_role(infer_doc, user_config, C.COORDINATOR, C.MOTOR_COORDINATOR_CONFIG)
 
-    services = role.get(C.SERVICES, [])
+    dual_active = coordinator.dual_active_enabled(config)
+    services = role.setdefault(C.SERVICES, []) if dual_active else role.get(C.SERVICES, [])
+    if dual_active:
+        peer_service = next(
+            (
+                service
+                for service in services
+                if isinstance(service, dict) and service.get(C.NAME) == C.COORDINATOR_PEER_SERVICE_TEMPLATE_NAME
+            ),
+            None,
+        )
+        if peer_service is None:
+            peer_service = {
+                C.NAME: C.COORDINATOR_PEER_SERVICE_TEMPLATE_NAME,
+                C.SPEC: coordinator.peer_service_spec(),
+            }
+            services.append(peer_service)
+        coordinator.configure_peer_ports(peer_service, config)
+
     for index, kind in enumerate(service_kinds):
         if kind is None or index >= len(services):
             continue
@@ -215,6 +260,8 @@ def _configure_coordinator_role(infer_doc, user_config):
             apply_coordinator_obs_node_port(service, deploy_config)
         elif kind == "management":
             apply_service_port(service, api_config.get("coordinator_api_mgmt_port"))
+            if dual_active:
+                service[C.SPEC]["publishNotReadyAddresses"] = True
 
     if not container:
         return
@@ -235,7 +282,13 @@ def _configure_coordinator_role(infer_doc, user_config):
     if coordinator_env:
         set_container_env(container, coordinator_env)
 
-    pod_spec = role[C.SPEC][C.TEMPLATE][C.SPEC]
+    workload_spec = role[C.SPEC]
+    pod_spec = workload_spec[C.TEMPLATE][C.SPEC]
+    if dual_active:
+        peer_dns = _coordinator_peer_service_dns(infer_doc, deploy_config[C.CONFIG_JOB_ID])
+        coordinator.set_peer_identity(container, peer_dns, k8s_utils.g_coordinator_infer_service)
+        coordinator.configure_dual_drain(pod_spec, container)
+        _configure_dual_active_anti_affinity(workload_spec[C.TEMPLATE])
     configure_render_sidecar(pod_spec, user_config)
 
 

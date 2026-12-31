@@ -88,8 +88,10 @@ class K8sClient:
         namespace: str,
         label_selector: str | None = None,
         name_prefix: str | None = None,
+        *,
+        pod_revisions: dict[str, tuple] | None = None,
     ) -> list[str]:
-        """Return Running pod IPs matching a label or name prefix."""
+        """List running pods. Optionally capture live pod/container identities from the same response."""
         if self.v1 is None:
             logger.warning("Kubernetes client not available, cannot list pod IPs")
             return []
@@ -97,7 +99,8 @@ class K8sClient:
             logger.warning("Skip cluster-wide pod IP listing; namespace is empty")
             return []
         try:
-            pods = self.v1.list_namespaced_pod(namespace, label_selector=label_selector or None)
+            kwargs = {"_request_timeout": 5} if pod_revisions is not None else {}
+            pods = self.v1.list_namespaced_pod(namespace, label_selector=label_selector or None, **kwargs)
             ips: list[str] = []
             for pod in pods.items:
                 name = getattr(getattr(pod, "metadata", None), "name", "") or ""
@@ -109,6 +112,12 @@ class K8sClient:
                     continue
                 ip = getattr(status, "pod_ip", None) or getattr(status, "podIP", None)
                 if ip:
+                    if pod_revisions is not None:
+                        if pod.metadata.deletion_timestamp:
+                            continue
+                        # Pod IPs may be reused. Container restarts can even keep the same Pod UID.
+                        containers = tuple(sorted((c.name, c.restart_count) for c in (status.container_statuses or ())))
+                        pod_revisions[ip] = (pod.metadata.uid, containers)
                     ips.append(ip)
             return ips
         except Exception as e:

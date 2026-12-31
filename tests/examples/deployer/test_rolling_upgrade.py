@@ -25,6 +25,7 @@ import pytest
 from deploy import parse_arguments
 from examples.deployer.probe import probe
 from lib import constant as C
+from lib.utils import load_yaml
 from upgrade.controller import ControllerUpgrade
 from upgrade.coordinator import CoordinatorUpgrade
 from upgrade.engine import EngineUpgrade, validate_topology
@@ -1018,6 +1019,52 @@ def test_coordinator_precheck_rejects_occupied_anti_affinity_nodes():
         upgrade._check_node_capacity({"coordinator": [pod]})
     nodes.append({**nodes[0], "metadata": {"name": "node-2"}})
     upgrade._check_node_capacity({"coordinator": [pod]})
+
+
+def test_dual_coordinator_upgrade_and_rollback_reuse_two_nodes(monkeypatch):
+    kube = Mock()
+    config = _config()
+    config[C.MOTOR_COORDINATOR_CONFIG] = {C.DUAL_ACTIVE_CONFIG: {C.ENABLE_DUAL_ACTIVE: True}}
+    upgrade = CoordinatorUpgrade(kube, config, "motor:new")
+    path = Path(__file__).resolve().parents[3] / "examples/deployer/yaml_template/coordinator_template.yaml"
+    deployment = load_yaml(path, False)[0]
+    deployment["metadata"]["resourceVersion"] = "9"
+    template = deployment["spec"]["template"]
+    service = {"spec": {"selector": template["metadata"]["labels"], "clusterIP": "10.0.0.1"}}
+    ready = {"conditions": [{"type": "Ready", "status": "True"}]}
+    nodes = [{"metadata": {"name": name}, "status": ready} for name in ("node-1", "node-2")]
+    pods = [
+        {
+            "metadata": {**template["metadata"], "name": f"pod-{i}"},
+            "spec": {**template["spec"], "nodeName": node["metadata"]["name"]},
+            "status": ready,
+        }
+        for i, node in enumerate(nodes)
+    ]
+    kube.component_deployments.return_value = [deployment]
+    kube.deployment_pods.return_value = pods[:1]
+    resources = {"service": service, "nodes": {"items": nodes}, "deployment": deployment}
+    kube.json.side_effect = lambda kind, *_: resources[kind]
+    monkeypatch.setattr(upgrade, "_verify_native_rollout", Mock())
+
+    with pytest.raises(RuntimeError, match="not stable"):
+        upgrade.precheck()
+    deployment["spec"]["replicas"] = 2
+    kube.deployment_pods.return_value = pods
+    nodes[0]["spec"] = {"unschedulable": True}
+    with pytest.raises(RuntimeError, match="two schedulable nodes"):
+        upgrade.precheck()
+    nodes[0]["spec"] = {}
+    assert upgrade.precheck()
+    upgrade.run(Mock(), set())
+    upgrade.rollback(Mock(), set())
+
+    patches = [call.args[1] for call in kube.patch_json.call_args_list if call.args[0].startswith("deployment/")]
+    assert len(patches) == 2
+    for patch, image in zip(patches, ["motor:new", upgrade._container(template)["image"]]):
+        changes = {op["path"]: op["value"] for op in patch}
+        assert changes["/spec/strategy"]["rollingUpdate"] == {"maxSurge": 0, "maxUnavailable": 1}
+        assert upgrade._container(changes["/spec/template"])["image"] == image
 
 
 def test_coordinator_precheck_rejects_source_without_prestop(monkeypatch):

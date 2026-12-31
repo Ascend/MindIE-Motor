@@ -31,6 +31,7 @@ from motor.coordinator.scheduler.policy.api import CandidateId, CandidateSnapsho
 from motor.coordinator.scheduler.policy.plugin_runner import PolicyRunner
 from motor.coordinator.scheduler.runtime.scheduler_client import AsyncSchedulerClient, SchedulerClientConfig
 from motor.coordinator.scheduler.runtime.workload_shm.native import STATUS_BLOCKED, STATUS_CHANGED, STATUS_OK
+from tests.coordinator.scheduler.dual_fixtures import _entry
 
 
 @pytest.fixture
@@ -444,9 +445,17 @@ async def test_prefill_and_decode_use_their_own_plugin_options(plugin_distributi
         await client.disconnect()
 
 
-async def scheduler_with_pool(spec=None, scheduler_type="load_balance", role=PDRole.ROLE_P):
+def _ledger_entry(tokens, slot_tag=1):
+    return dict(slot_tag=slot_tag, slot=0, flags=2, active_tokens=tokens)
+
+
+async def scheduler_with_pool(spec=None, scheduler_type="load_balance", role=PDRole.ROLE_P, dual_active_enabled=False):
     plugin_configs = spec if isinstance(spec, list) else [spec] if spec else []
-    client = AsyncSchedulerClient(SchedulerClientConfig(scheduler_type=scheduler_type, policy_plugin=plugin_configs))
+    client = AsyncSchedulerClient(
+        SchedulerClientConfig(
+            scheduler_type=scheduler_type, policy_plugin=plugin_configs, dual_active_enabled=dual_active_enabled
+        )
+    )
     instances = [
         Instance(
             id=i,
@@ -469,8 +478,8 @@ async def scheduler_with_pool(spec=None, scheduler_type="load_balance", role=PDR
     client.get_available_instances = AsyncMock(return_value={i.id: i for i in instances})
     native = Mock()
     native.cas_add.side_effect = lambda *args, **kwargs: (STATUS_OK, args[3] + args[4])
-    client._workload_reader = Mock(native=native)
-    client._workload_reader.entry_meta.return_value = {"slot_tag": 1, "slot": 0, "flags": 2}
+    client._workload_reader = Mock(native=native, shm_name="test_policy_plugin_workload")
+    client._workload_reader.entry_meta.side_effect = lambda iid, _: _ledger_entry(iid * 10.0)
     request = RequestInfo(
         req_id="test", req_data={"model": "model"}, req_len=10, api="v1/chat/completions", token_ids=list(range(10))
     )
@@ -537,6 +546,31 @@ async def test_plugin_selection_commits_and_releases_through_core(plugin_distrib
             )
         )
         assert native.cas_sub_floor0.call_args.args[3] == result[2].active_tokens
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_plugin_cas_uses_local_ledger_not_effective_remote_load(plugin_distribution):
+    """Remote load affects ranking, but must never become the local CAS expectation."""
+    from motor.coordinator.scheduler.runtime.dual_workload_protocol import endpoint_identity
+
+    client, native, request = await scheduler_with_pool(plugin_distribution, dual_active_enabled=True)
+    selected_endpoint = client._cache.get_instances(PDRole.ROLE_P)[1].get_all_endpoints()[0]
+    client._cache.patch_workload_from_shm(2, 0, PDRole.ROLE_P, 7.0)
+    remote = _entry(2, 13.0, endpoint_identity(selected_endpoint))
+    client._cache.replace_remote_workload((remote,), PDRole.ROLE_P)
+    client._workload_reader.entry_meta.side_effect = lambda *_: _ledger_entry(7.0)
+    try:
+        runner = client._policy_runners["prefill"]
+        await runner.start()
+        runner.rank = AsyncMock(wraps=runner.rank)
+        result = await client.select_and_allocate(PDRole.ROLE_P, request)
+        assert result is not None
+        snapshot = runner.rank.await_args.args[0]
+        candidate = next(item for item in snapshot.candidates if item.id == CandidateId(2, 0))
+        assert candidate.active_tokens == 20.0
+        assert native.cas_add.call_args.args[3] == 7.0
     finally:
         await client.disconnect()
 
@@ -926,7 +960,7 @@ async def test_membership_change_while_ranking_falls_back(plugin_distribution, r
             client._workload_reader.native = Mock()
             client._workload_reader.native.cas_add.side_effect = native.cas_add.side_effect
         else:
-            client._workload_reader.entry_meta.return_value = {"slot_tag": 2, "slot": 0, "flags": 2}
+            client._workload_reader.entry_meta.side_effect = lambda iid, _: _ledger_entry(iid * 10.0, slot_tag=2)
         return (RankedCandidate(CandidateId(2, 0), 0.0),)
 
     client._policy_runners["prefill"].rank = AsyncMock(side_effect=rank_and_replace_slot)
@@ -1012,3 +1046,49 @@ def test_fallback_reasons_stay_in_sync_and_unknown_reason_is_exported(plugin_dis
         runner.record_fallback("future_reason")
     assert "Unknown scheduling plugin fallback reason" in caplog.text
     assert 'reason="future_reason"} 1' in runner.metrics_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["load_balance", "dynamic_bucket", "kv_cache_affinity"])
+@pytest.mark.parametrize("first_status", [STATUS_OK, STATUS_CHANGED])
+async def test_peer_loss_matches_single_active_allocation(policy, first_status):
+    # Supply the same policy proposal to both workers; compare the arbitration and CAS paths.
+    role = PDRole.ROLE_P
+
+    async def allocate(dual):
+        client, native, request = await scheduler_with_pool(scheduler_type=policy, role=role, dual_active_enabled=dual)
+        try:
+            instances = client._cache.get_instances(role)
+            endpoints = [instance.get_all_endpoints()[0] for instance in instances]
+            if dual:
+                remote = _entry(1, 100.0, "127.0.0.1|8080||0")
+                live = dict(view_id="mgmt", revision=1, reverse_preference=True, entries=[remote])
+                await client._on_remote_workload_change(live)
+                assert endpoints[0].workload.active_tokens == 110
+                await client._on_remote_workload_change(
+                    {**live, "revision": 2, "reverse_preference": None, "entries": []}
+                )
+                await client._on_remote_workload_change(live)  # A delayed old revision must not re-enable staggering.
+                assert endpoints[0].workload.active_tokens == 10
+                assert client._arbitration_context(role).stagger_preference is None
+            ranked = [(instances[1], endpoints[1], 0.0), (instances[0], endpoints[0], 1.0)]
+            client._select_endpoint_candidates_with_policy = AsyncMock(return_value=(ranked, policy))
+
+            def reserve(instance_id, endpoint_id, slot_tag, expected, delta, *, slot):
+                if native.cas_add.call_count == 1 and first_status == STATUS_CHANGED:
+                    client._cache.patch_workload_from_shm(instance_id, endpoint_id, role, expected + 100)
+                    return STATUS_CHANGED, expected + 100
+                return STATUS_OK, expected + delta
+
+            native.cas_add.side_effect = reserve
+            result = await client.select_and_allocate(role, request)
+            assert result is not None
+            calls = [call.args for call in native.cas_add.call_args_list]
+            assert len(calls) == (2 if first_status == STATUS_CHANGED else 1)
+            assert calls[0][0] == (1 if policy == "load_balance" else 2)
+            return calls
+        finally:
+            await client.disconnect()
+
+    single_calls = await allocate(False)
+    assert await allocate(True) == single_calls

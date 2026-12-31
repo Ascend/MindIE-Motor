@@ -19,7 +19,7 @@ import requests
 
 from motor.common.discovery.errors import DiscoveryUnavailable
 from motor.common.discovery.monitor import EndpointMonitor
-from motor.common.resources import InsEventMsg
+from motor.common.resources import EventType, InsEventMsg
 from motor.common.http.http_client import ConnectionMode, SafeHTTPSClient
 from motor.common.logger import get_logger
 from motor.common.logger.rate_limited_logger import RateLimitedLogger
@@ -27,6 +27,7 @@ from motor.common.utils.net import format_address
 from motor.config.controller import ControllerConfig
 from motor.config.coordinator import CoordinatorConfig, MGMT_API_KEY_HEADER
 from motor.config.service_discovery import ServiceDiscoveryConfig
+from motor.controller.api_client.dual_metrics import merge_pod_metrics
 
 logger = get_logger(__name__)
 _rl = RateLimitedLogger(logger)
@@ -48,6 +49,9 @@ _POD_IP_CACHE_TTL_SEC = 5.0
 _POD_IP_CACHE_LOCK = threading.Lock()
 _POD_IP_CACHE_AT = 0.0
 _POD_IP_CACHE: tuple[str, ...] = ()
+# A successful full SET establishes the per-replica baseline. A failed incremental invalidates it.
+_POD_REVISIONS: dict[str, tuple] = {}
+_SYNCED_REVISIONS: dict[str, tuple] = {}
 _K8S_CLIENT = None
 _PUSH_TIMEOUT_SEC = 2.0
 
@@ -113,7 +117,7 @@ def _k8s_client():
 
 def _list_coordinator_pod_ips() -> list[str]:
     """Discover Coordinator pod IPs so SET/ADD can reach standby before it is Ready."""
-    global _POD_IP_CACHE_AT, _POD_IP_CACHE
+    global _POD_IP_CACHE_AT, _POD_IP_CACHE, _POD_REVISIONS
     now = time.monotonic()
     with _POD_IP_CACHE_LOCK:
         if _POD_IP_CACHE and now - _POD_IP_CACHE_AT < _POD_IP_CACHE_TTL_SEC:
@@ -126,7 +130,9 @@ def _list_coordinator_pod_ips() -> list[str]:
         # The deployer injects a service-scoped selector so that a sibling Motor service in
         # the same namespace is never a candidate target.
         label = os.getenv("COORDINATOR_POD_LABEL", "").strip() or _COORDINATOR_POD_LABEL
-        ips = k8s.list_pod_ips(namespace, label_selector=label)
+        revisions: dict[str, tuple] = {}
+        kwargs = {"pod_revisions": revisions} if CoordinatorApiClient.is_dual_active() else {}
+        ips = k8s.list_pod_ips(namespace, label_selector=label, **kwargs)
         if not ips and label == _COORDINATOR_POD_LABEL:
             # Name-prefix is a fallback, not an ownership test ("a" also matches "ab"), so
             # restrict it to pods outside the named-service label space.
@@ -134,6 +140,7 @@ def _list_coordinator_pod_ips() -> list[str]:
                 namespace,
                 label_selector=f"!{_MOTOR_SERVICE_LABEL}",
                 name_prefix=_COORDINATOR_POD_PREFIX,
+                **kwargs,
             )
     except Exception as e:
         logger.warning("Failed to list Coordinator pod IPs: %s", e)
@@ -142,6 +149,7 @@ def _list_coordinator_pod_ips() -> list[str]:
     with _POD_IP_CACHE_LOCK:
         _POD_IP_CACHE_AT = now
         _POD_IP_CACHE = unique
+        _POD_REVISIONS = revisions
     return list(unique)
 
 
@@ -167,6 +175,7 @@ class CoordinatorApiClient:
     coordinator_config = CoordinatorConfig.from_json()
     discovery_config = ServiceDiscoveryConfig.from_json()
     _monitor: EndpointMonitor | None = None
+    _roster_recovery_until: float | None = None
     _instance_refresh_filter: Callable[[InsEventMsg], InsEventMsg | None] | None = None
 
     @classmethod
@@ -179,6 +188,11 @@ class CoordinatorApiClient:
     def _prepare_instance_refresh_for_send(cls, event_msg: InsEventMsg) -> InsEventMsg | None:
         event_filter = cls._instance_refresh_filter
         return event_filter(event_msg) if event_filter is not None else event_msg
+
+    @classmethod
+    def is_dual_active(cls) -> bool:
+        """Keep the existing refresh and metrics paths for older Coordinator configurations."""
+        return getattr(cls.coordinator_config, "dual_active_enabled", False) is True
 
     @classmethod
     def uses_probe_discovery(cls) -> bool:
@@ -250,19 +264,50 @@ class CoordinatorApiClient:
         logger.warning("Coordinator pod %s unreachable; instance refresh falls back to Service DNS", expected)
         return True
 
+    @classmethod
+    def _defer_initial_set(cls, host: str | None, client: SafeHTTPSClient, msg: InsEventMsg) -> bool:
+        """During Controller recovery, let live instances re-register before replacing a peer's roster."""
+        now = time.monotonic()
+        if cls._roster_recovery_until is None:
+            # Start at the first SET, not process import. A lost instance must not block repair forever.
+            cls._roster_recovery_until = now + cls.controller_config.instance_config.instance_heartbeat_timeout
+        if now >= cls._roster_recovery_until:
+            return False
+        if host is None:
+            # The Service can route the GET and SET to different pods.
+            return True
+        known = {instance.id for instance in msg.instances}
+        return any(
+            item["pool"] == "available" and item["id"] not in known for item in client.get("/instances")["instances"]
+        )
+
     @staticmethod
-    def send_instance_refresh(event_msg: InsEventMsg) -> bool:
+    def unsynced_targets() -> list[str]:
+        """Find new, restarted or out-of-sync peers without probing the load-balanced Service."""
+        hosts = [host for host in _instance_refresh_hosts() if host is not None]
+        with _REFRESH_REQUEST_LOCK:
+            for old in _SYNCED_REVISIONS.keys() - set(hosts):
+                _SYNCED_REVISIONS.pop(old)
+            return [host for host in hosts if _SYNCED_REVISIONS.get(host) != _POD_REVISIONS.get(host, ())]
+
+    @staticmethod
+    def send_instance_refresh(event_msg: InsEventMsg, *, targets: list[str] | None = None) -> bool:
         """Push an instance event to every reachable Coordinator.
 
         Standby must receive SET/ADD before it is Ready, otherwise it cannot
         join the inference Service and the 30s check hits an empty window.
         Isolated old-master IPs time out quickly and are skipped.
-        Returns True if at least one target accepted the event or the filter suppressed it.
+        Standby accepts any success. Dual-active requires individual acknowledgements.
         """
-        hosts = _instance_refresh_hosts()
+        dual = CoordinatorApiClient.is_dual_active()
+        hosts = _instance_refresh_hosts() if targets is None else targets
+        if dual and (not hosts or None in hosts):
+            with _REFRESH_REQUEST_LOCK:
+                _SYNCED_REVISIONS.clear()
         last_error: Exception | None = None
         last_address = "unknown"
         any_ok = False
+        deferred = False
 
         for host in hosts:
             with _REFRESH_REQUEST_LOCK:
@@ -270,6 +315,7 @@ class CoordinatorApiClient:
                     outgoing = CoordinatorApiClient._prepare_instance_refresh_for_send(event_msg)
                     if outgoing is None:
                         return True
+                    revision = _POD_REVISIONS.get(host, ())
                     args = CoordinatorApiClient._generate_client_args(host=host)
                     last_address = args.get("address", "unknown")
                     with SafeHTTPSClient(
@@ -277,6 +323,15 @@ class CoordinatorApiClient:
                         timeout=_PUSH_TIMEOUT_SEC,
                         **args,
                     ) as client:
+                        if (
+                            dual
+                            and outgoing.event == EventType.SET
+                            and _SYNCED_REVISIONS.get(host) != revision
+                            and CoordinatorApiClient._defer_initial_set(host, client, outgoing)
+                        ):
+                            # Leave this peer unsynced. EventPusher retries with the latest snapshot.
+                            deferred = True
+                            continue
                         response = client.post("/instances/refresh", data=outgoing.model_dump())
                     response_text = response.get("text") if isinstance(response, dict) else response
                     if outgoing.instances:
@@ -296,8 +351,12 @@ class CoordinatorApiClient:
                             response_text,
                             last_address,
                         )
+                    if dual and host and outgoing.event == EventType.SET:
+                        _SYNCED_REVISIONS[host] = revision
                     any_ok = True
                 except Exception as e:
+                    if dual and host:
+                        _SYNCED_REVISIONS.pop(host, None)
                     last_error = e
                     logger.warning(
                         "Instance refresh to %s failed: %s",
@@ -306,6 +365,10 @@ class CoordinatorApiClient:
                     )
                     _reset_refresh_client()
 
+        if dual:
+            # DNS may have forwarded to either peer. Never credit both, or replay a failed
+            # target's event blindly via the Service. The pusher will repair by pod IP.
+            return any_ok and not deferred and last_error is None and None not in hosts
         if any_ok:
             return True
 
@@ -444,10 +507,32 @@ class CoordinatorApiClient:
         Calls GET /metrics?type=<metrics_type>&role=<role>.
         Returns Prometheus text, or None on failure.
         """
+        api = CoordinatorApiClient
+        if api.is_dual_active() and not api.uses_probe_discovery():
+            ips = sorted(set(_list_coordinator_pod_ips()))
+            if ips:
+                if metrics_type in {"instance", "role", "dp", "node"}:
+                    # These views contain only shared engine metrics. Keep their schema unchanged.
+                    for ip in ips:
+                        data = api._get_pod_metrics(metrics_type, role, ip)
+                        if data:
+                            return data
+                    return None
+                samples = {}
+                for ip in ips:
+                    # Request engine metrics only until one Pod responds.
+                    kind = "motor" if any(samples.values()) else metrics_type
+                    samples[ip] = api._get_pod_metrics(kind, role, ip)
+                return merge_pod_metrics(samples)
+        return api._get_pod_metrics(metrics_type, role)
+
+    @staticmethod
+    def _get_pod_metrics(metrics_type: str, role: str | None, host: str | None = None) -> str | None:
         client = None
         address = "unknown"
         try:
-            client_ars = CoordinatorApiClient._generate_obs_client_args()
+            build_args = CoordinatorApiClient._generate_obs_client_args
+            client_ars = build_args(host) if host else build_args()
             address = client_ars.get("address", "unknown")
             client = SafeHTTPSClient(**client_ars, timeout=5.0)
             url = f"/metrics?type={metrics_type}"
@@ -525,12 +610,14 @@ class CoordinatorApiClient:
         return client_args
 
     @classmethod
-    def _generate_obs_client_args(cls) -> dict[str, str]:
+    def _generate_obs_client_args(cls, host: str | None = None) -> dict[str, str]:
         monitor = cls._monitor
         if cls.uses_probe_discovery():
             snapshot = monitor.select("observability")
             return {"address": snapshot.address, "tls_config": cls.controller_config.mgmt_tls_config}
         tls_config = cls.controller_config.mgmt_tls_config
         api_config = cls.coordinator_config.api_config
+        if host:
+            return {"address": format_address(host, api_config.coordinator_obs_port), "tls_config": tls_config}
         address = f"{api_config.coordinator_api_obs_dns}:{api_config.coordinator_obs_port}"
         return {"address": f"{address}", "tls_config": tls_config}

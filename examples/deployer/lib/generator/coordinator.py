@@ -9,6 +9,7 @@
 # See the Mulan PSL v2 for more details.
 
 import lib.constant as C
+from lib.service_identity import coordinator_app_label
 from lib.utils import (
     apply_coordinator_infer_node_port,
     apply_coordinator_obs_node_port,
@@ -35,13 +36,67 @@ from lib.generator.engine import apply_a5_dns_config, set_engine_weight_mount
 from lib.generator.render import configure_render_sidecar
 
 
+def dual_active_enabled(config):
+    enabled = config.get(C.DUAL_ACTIVE_CONFIG, {}).get(C.ENABLE_DUAL_ACTIVE, False)
+    if not isinstance(enabled, bool):
+        raise ValueError("dual_active_config.enable_dual_active must be a bool")
+    return enabled and not config.get(C.STANDBY_CONFIG, {}).get(C.ENABLE_MASTER_STANDBY, False)
+
+
+def uses_two_replicas(config):
+    return dual_active_enabled(config) or config.get(C.STANDBY_CONFIG, {}).get(C.ENABLE_MASTER_STANDBY, False)
+
+
+def configure_peer_ports(service, config):
+    ports = service[C.SPEC].get(C.PORTS, [])
+    if not ports:
+        raise ValueError("Coordinator peer service must define a port")
+    settings = config.get(C.DUAL_ACTIVE_CONFIG, {})
+    port = int(settings.get(C.COORDINATOR_PEER_PORT_KEY, C.DEFAULT_COORDINATOR_PEER_PORT))
+    for item in ports:
+        item[C.PORT] = port
+        item[C.TARGET_PORT] = port
+
+
+def peer_service_spec():
+    return {
+        "clusterIP": "None",
+        "publishNotReadyAddresses": True,
+        C.PORTS: [{C.NAME: "workload-sync", "protocol": "TCP"}],
+        C.SELECTOR: {C.APP: coordinator_app_label()},
+        "type": "ClusterIP",
+    }
+
+
+def set_peer_identity(container, peer_dns, infer_service):
+    values = [
+        {C.NAME: C.ENV_POD_UID, "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}},
+        {C.NAME: C.ENV_COORDINATOR_PEER_SERVICE, C.VALUE: peer_dns},
+        {C.NAME: C.ENV_INFER_SERVICE_NAME, C.VALUE: infer_service},
+    ]
+    names = {item[C.NAME] for item in values}
+    container[C.ENV] = [item for item in container.get(C.ENV, []) if item.get(C.NAME) not in names]
+    container[C.ENV].extend(values)
+
+
+def configure_dual_drain(pod_spec, container):
+    """Allow endpoint removal to propagate before sending TERM. Preserve user hooks and longer grace."""
+    field = "terminationGracePeriodSeconds"
+    pod_spec[field] = max(pod_spec.get(field, 0), 60)
+    container.setdefault("lifecycle", {}).setdefault("preStop", {"exec": {"command": ["sleep", "5"]}})
+
+
+def dual_active_strategy():
+    # Required pod anti-affinity leaves no surge slot on a two-node deployment.
+    return {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1}}
+
+
 def modify_coordinator_replicas(data, user_config):
-    if (
-        C.MOTOR_COORDINATOR_CONFIG in user_config
-        and C.STANDBY_CONFIG in user_config[C.MOTOR_COORDINATOR_CONFIG]
-        and user_config[C.MOTOR_COORDINATOR_CONFIG][C.STANDBY_CONFIG][C.ENABLE_MASTER_STANDBY]
-    ):
+    coordinator_config = user_config.get(C.MOTOR_COORDINATOR_CONFIG, {})
+    if uses_two_replicas(coordinator_config):
         data[C.SPEC][C.REPLICAS] = 2
+    if dual_active_enabled(coordinator_config):
+        data[C.SPEC]["strategy"] = dual_active_strategy()
 
 
 def modify_coordinator_deployment(deployment_data, user_config):
@@ -79,6 +134,12 @@ def modify_coordinator_deployment(deployment_data, user_config):
 
     container[C.ENV].extend(k8s_utils.build_kv_store_env_items())
 
+    config = user_config.get(C.MOTOR_COORDINATOR_CONFIG, {})
+    if dual_active_enabled(config):
+        peer_service = f"{C.COORDINATOR_PEER_SERVICE_TEMPLATE_NAME}.{namespace}.svc.cluster.local"
+        set_peer_identity(container, peer_service, k8s_utils.g_coordinator_infer_service)
+        configure_dual_drain(deployment_data[C.SPEC][C.TEMPLATE][C.SPEC], container)
+
     modify_coordinator_replicas(deployment_data, user_config)
     pod_spec = deployment_data[C.SPEC][C.TEMPLATE][C.SPEC]
     apply_node_selector_override(pod_spec, deploy_config, C.COORDINATOR_NODE_SELECTOR)
@@ -91,6 +152,31 @@ def modify_coordinator_yaml(data, user_config):
     deploy_config = user_config[C.MOTOR_DEPLOY_CONFIG]
     namespace = deploy_config[C.CONFIG_JOB_ID]
     deployment_data, service_list, rbac_resources = extract_resources(data)
+    config = user_config.get(C.MOTOR_COORDINATOR_CONFIG, {})
+    dual_active = dual_active_enabled(config)
+    if dual_active:
+        peer_service = next(
+            (
+                service
+                for service in service_list
+                if service[C.METADATA][C.NAME] == C.COORDINATOR_PEER_SERVICE_TEMPLATE_NAME
+            ),
+            None,
+        )
+        if peer_service is None:
+            peer_service = {
+                "apiVersion": "v1",
+                C.KIND: C.SERVICE,
+                C.METADATA: {
+                    C.NAME: C.COORDINATOR_PEER_SERVICE_TEMPLATE_NAME,
+                    C.LABELS: {C.APP: coordinator_app_label()},
+                },
+                C.SPEC: peer_service_spec(),
+            }
+            data.append(peer_service)
+            service_list.append(peer_service)
+        configure_peer_ports(peer_service, config)
+        peer_service[C.SPEC]["publishNotReadyAddresses"] = True
     set_rbac_namespace(rbac_resources, namespace)
     modify_coordinator_deployment(deployment_data, user_config)
     # In some cloud-based multi-tenant environments, inference services from different
@@ -115,6 +201,8 @@ def modify_coordinator_yaml(data, user_config):
             apply_coordinator_obs_node_port(service_data, deploy_config)
         elif "mgmt" in svc_name.lower():
             apply_service_port(service_data, api_config.get("coordinator_api_mgmt_port"))
+            if dual_active and svc_name == C.COORDINATOR_MGMT_SERVICE_TEMPLATE_NAME:
+                service_data[C.SPEC]["publishNotReadyAddresses"] = True
     set_services_namespace(service_list, namespace)
     container = deployment_data[C.SPEC][C.TEMPLATE][C.SPEC][C.CONTAINERS][0]
     set_engine_weight_mount(deployment_data, container, deploy_config)

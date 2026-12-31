@@ -114,6 +114,7 @@ from motor.coordinator.scheduler.runtime.zmq_protocol import (
     CANDIDATE_POLICY_LOAD_BALANCE,
     CIRCUIT_BREAKER_TOPIC,
     INSTANCE_CHANGE_TOPIC,
+    REMOTE_WORKLOAD_TOPIC,
     SchedulerRequest,
     SchedulerRequestType,
     SchedulerResponse,
@@ -156,6 +157,7 @@ class _ExternalPolicyCandidate:
     instance: Instance
     endpoint: Endpoint
     snapshot: CandidateSnapshot
+    expected_tokens: float
     slot_ref: tuple[int, int]
 
 
@@ -595,11 +597,13 @@ class _InstancePushSubscriber:
         on_instance_change: OnInstanceChangeNotify,
         on_circuit_breaker_change: OnCircuitBreakerChangeNotify | None = None,
         on_agent_status_event: OnAgentStatusEventNotify | None = None,
+        on_remote_workload_change: Callable[[dict], Awaitable[None]] | None = None,
     ) -> None:
         self._sub_address = sub_address
         self._on_instance_change = on_instance_change
         self._on_circuit_breaker_change = on_circuit_breaker_change
         self._on_agent_status_event = on_agent_status_event
+        self._on_remote_workload_change = on_remote_workload_change
         self._context: zmq.asyncio.Context | None = None
         self._socket: zmq.asyncio.Socket | None = None
         self._stop_event = asyncio.Event()
@@ -674,6 +678,10 @@ class _InstancePushSubscriber:
                                 str(payload.get("state", "")),
                                 raw_epoch if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) else None,
                             )
+                    elif topic == REMOTE_WORKLOAD_TOPIC and self._on_remote_workload_change:
+                        payload = self._parse_msgpack_frame(frames, 1)
+                        if payload and isinstance(payload, dict):
+                            await self._on_remote_workload_change(payload)
                 except asyncio.CancelledError:
                     break
                 except Exception as e:
@@ -755,6 +763,10 @@ class SchedulerClientConfig:
     # KVC-L0 (Agent Hint lifecycle): finalize -> engine evict. None/disabled
     # keeps the management path inert (default off).
     kvc_lifecycle: KvcLifecycleConfig | None = None
+    dual_active_enabled: bool = False
+    stagger_score_tolerance: float = 8.0
+    enable_incremental_sync: bool = True
+    enable_staggered_scheduling: bool = True
 
 
 class AsyncSchedulerClient:
@@ -770,6 +782,32 @@ class AsyncSchedulerClient:
     _cache_lifecycle_task: asyncio.Task | None = None
     _policy_runners = MappingProxyType({})
     _render_enabled: bool = False
+
+    _on_remote_workload_change: Callable[[dict], Awaitable[None]] | None = None
+
+    @staticmethod
+    def _create_cache() -> _SchedulerInstanceCache:
+        return _SchedulerInstanceCache()
+
+    def _on_workload_changed(self) -> None:
+        """Only dual clients notify Mgmt about local ledger changes."""
+
+    def _on_instances_replaced(self, role: PDRole | None) -> None:
+        """Only dual clients restore the load overlay after a full fetch or ADD."""
+
+    def _allocation_expected_tokens(self, role: PDRole, instance_id: int, endpoint_id: int, load: float) -> float:
+        """In single-active mode the scheduling load is already the local CAS value."""
+        return load
+
+    def __new__(cls, config=None):
+        if cls is AsyncSchedulerClient and config is not None and config.dual_active_enabled is True:
+            # Defer the subclass import so single-active processes never load peer sync.
+            from motor.coordinator.scheduler.runtime.dual_scheduler_client import (  # pylint: disable=cyclic-import
+                DualAsyncSchedulerClient,
+            )
+
+            return object.__new__(DualAsyncSchedulerClient)
+        return object.__new__(cls)
 
     def __init__(self, config: SchedulerClientConfig):
         plugin_configs = normalize_policy_plugins(config.policy_plugin if config.policy_plugin is not None else [])
@@ -828,7 +866,7 @@ class AsyncSchedulerClient:
 
         self._serializer = ZMQMessageSerializer()
         self._transport = _SchedulerTransport(config.scheduler_address, config.timeout, self._serializer)
-        self._cache = _SchedulerInstanceCache()
+        self._cache = self._create_cache()
         self._instance_rr_counters: dict[PDRole, int] = {}
         self._endpoint_rr_counters: dict[int, int] = {}
         default_type = config.scheduler_type or "round_robin"
@@ -852,6 +890,7 @@ class AsyncSchedulerClient:
                 self._on_instance_change_notify,
                 self._on_circuit_breaker_change,
                 self._on_agent_status_event,
+                on_remote_workload_change=self._on_remote_workload_change,
             )
             if instance_pub
             else None
@@ -1477,16 +1516,24 @@ class AsyncSchedulerClient:
         current_version, heartbeat_stale = self._workload_reader.read_and_patch_cache(self._cache, role=role)
         if heartbeat_stale:
             await self._pull_instances_and_notify(current_version, "stale heartbeat")
-        elif current_version is not None:
-            if self._last_instance_version is not None and current_version != self._last_instance_version:
-                await self._pull_instances_and_notify(current_version, "version change")
-            else:
+        elif current_version is not None and current_version != self._last_instance_version:
+            if self._last_instance_version is None and self._on_remote_workload_change is None:
                 self._last_instance_version = current_version
+            else:
+                # The first dual-mode notification may have failed before any version was applied.
+                await self._pull_instances_and_notify(current_version, "version change")
+
+    async def _fetch_versioned_instances(self) -> None:
+        # In dual mode a failed GET must not acknowledge a version or fire a refresh callback.
+        if self._on_remote_workload_change is not None:
+            await self.get_available_instances(None, require_snapshot=True)
+        else:
+            await self.get_available_instances(None)
 
     async def _pull_instances_and_notify(self, current_version, reason: str) -> None:
         """Pull a fresh instance list; on success update the version and fire the refresh callback."""
         try:
-            await self.get_available_instances(None)
+            await self._fetch_versioned_instances()
         except Exception as e:
             logger.warning("Failed to refresh instances on %s: %s", reason, e)
             return
@@ -1592,6 +1639,7 @@ class AsyncSchedulerClient:
 
     def _collect_external_policy_candidates(
         self,
+        role: PDRole,
         instances: list[Instance],
         reader: Any | None,
         excluded: set[tuple[int, int]],
@@ -1616,12 +1664,13 @@ class AsyncSchedulerClient:
                 meta = reader.entry_meta(*pair)
                 if pair in excluded or meta is None or int(meta.get("flags", 0)) & FLAG_BLOCKED:
                     continue
-                candidate = self._build_external_policy_candidate(instance, endpoint, meta, instance_tokens)
+                candidate = self._build_external_policy_candidate(role, instance, endpoint, meta, instance_tokens)
                 candidates[candidate.snapshot.id] = candidate
         return candidates
 
-    @staticmethod
     def _build_external_policy_candidate(
+        self,
+        role: PDRole,
         instance: Instance,
         endpoint: Endpoint,
         meta: dict[str, Any],
@@ -1643,6 +1692,8 @@ class AsyncSchedulerClient:
                 engine_type=str(instance.engine_type or ""),
                 kv_cache_usage=get_endpoint_kv_cache_usage(instance, endpoint),
             ),
+            # Capture local CAS load before the policy await. Scoring includes the peer overlay.
+            expected_tokens=self._allocation_expected_tokens(role, instance.id, endpoint.id, endpoint_tokens),
             slot_ref=(int(meta["slot"]), int(meta["slot_tag"])),
         )
 
@@ -1730,7 +1781,7 @@ class AsyncSchedulerClient:
             runner.record_fallback("snapshot_error")
             return None
         mapping = reader.native
-        candidates = self._collect_external_policy_candidates(instances, reader, excluded)
+        candidates = self._collect_external_policy_candidates(role, instances, reader, excluded)
         if not candidates:
             runner.record_fallback("no_eligible_candidates")
             return None
@@ -1747,7 +1798,7 @@ class AsyncSchedulerClient:
         if candidate is None or not self._external_policy_candidate_is_current(reader, mapping, candidate):
             runner.record_fallback("membership_changed")
             return None
-        return candidate.instance, candidate.endpoint, ranked[0].score, candidate.snapshot.active_tokens
+        return candidate.instance, candidate.endpoint, ranked[0].score, candidate.expected_tokens
 
     async def _try_decide_external_policy(
         self,
@@ -1778,6 +1829,7 @@ class AsyncSchedulerClient:
             reader = self._workload_reader
             mapping = reader.native if reader is not None else None
             candidates = self._collect_external_policy_candidates(
+                role,
                 instances,
                 reader,
                 excluded,
@@ -1831,7 +1883,7 @@ class AsyncSchedulerClient:
                         selected.instance,
                         selected.endpoint,
                         first.score,
-                        selected.snapshot.active_tokens,
+                        selected.expected_tokens,
                     )
             return (
                 decision,
@@ -2480,35 +2532,30 @@ class AsyncSchedulerClient:
                     continue
                 selected = (valid[0], valid[1], selected[2])
             ctx = self._arbitration_context(role)
+            if target_instance_id is not None and ctx.stagger_preference is not None:
+                ctx.stagger_preference = None
             open_pairs = [pair for pair in candidate_pairs if pair not in excluded] or (
                 [proposed] if proposed not in excluded else []
             )
-            if plugin_active:
-                pass
-            elif use_authoritative:
-                selected = select_authoritative_allocate_candidate(
-                    ctx,
-                    proposed,
-                    open_pairs,
-                    role,
-                    candidate_policy,
-                    affinity_triples if global_affinity else None,
-                    self._kv_affinity_prefill_load_scale if global_affinity else None,
-                    self._kv_affinity_load_weight if global_affinity else None,
-                    normalized_engine_type or None,
-                    excluded=excluded,
-                    required_dispatch_capability=normalized_dispatch_capability or None,
-                    req_id=req_info.req_id,
+            if not plugin_active:
+                use_authoritative = not pinned_target and (
+                    use_authoritative or ctx.supports_staggered_selection(candidate_policy)
                 )
-            else:
-                selected = select_valid_candidate(
-                    ctx,
-                    proposed,
-                    role,
-                    normalized_engine_type or None,
-                    normalized_dispatch_capability or None,
-                )
-                if selected is None and not pinned_target:
+                if not use_authoritative:
+                    selected = select_valid_candidate(
+                        ctx,
+                        proposed,
+                        role,
+                        normalized_engine_type or None,
+                        normalized_dispatch_capability or None,
+                    )
+                    use_authoritative = selected is None and not pinned_target
+                if use_authoritative:
+                    if ctx.stagger_preference is not None and self._priority_load_threshold > 0:
+                        # The global scan rebuilds the candidate pool on every CAS attempt.
+                        ctx.priority_load_gate = lambda instances: self._apply_priority_load_gate(
+                            instances, req_info, role
+                        )
                     selected = select_authoritative_allocate_candidate(
                         ctx,
                         proposed,
@@ -2522,8 +2569,8 @@ class AsyncSchedulerClient:
                         excluded=excluded,
                         required_dispatch_capability=normalized_dispatch_capability or None,
                         req_id=req_info.req_id,
+                        matched_tokens_map=matched_tokens_map,
                     )
-                    use_authoritative = True
             if selected is None:
                 if pinned_target and migration_fallback_pin is not None:
                     return await _fallback_to_own_pin("target_candidate_invalid")
@@ -2563,6 +2610,10 @@ class AsyncSchedulerClient:
             decision_expected = float(out_endpoint.workload.active_tokens if out_endpoint.workload is not None else 0.0)
             if plugin_active:
                 decision_expected = plugin_choice[3]
+            else:
+                decision_expected = self._allocation_expected_tokens(
+                    role, out_instance.id, out_endpoint.id, decision_expected
+                )
             # A retry or plugin await may have reattached a different mapping.
             if self._workload_reader is None or self._workload_reader.native is not native:
                 logger.warning(
@@ -2601,6 +2652,8 @@ class AsyncSchedulerClient:
                 try:
                     self._cache.patch_workload_from_shm(out_instance.id, out_endpoint.id, role, actual)
                     meta["active_tokens"] = actual
+                    if actual != decision_expected:
+                        self._on_workload_changed()
                     _record_successful_allocation_stats()
                     hint_info = getattr(req_info, "agent_hint_info", None)
                     if self._session_affinity is not None and affinity_session_id and not request_finalizes_session:
@@ -2911,6 +2964,8 @@ class AsyncSchedulerClient:
         # (a second cas_sub_floor0 would subtract the same delta twice).
         try:
             self._cache.patch_workload_from_shm(params.instance_id, params.endpoint_id, role, actual)
+            if ticket.active_tokens > 0:
+                self._on_workload_changed()
         except Exception as e:
             logger.warning(
                 "update_workload cache patch failed after release instance_id=%s endpoint_id=%s role=%s req_id=%s: %s",
@@ -2922,7 +2977,9 @@ class AsyncSchedulerClient:
             )
         return True
 
-    async def get_available_instances(self, role: PDRole | None = None) -> dict[int, Instance]:
+    async def get_available_instances(
+        self, role: PDRole | None = None, *, require_snapshot: bool = False
+    ) -> dict[int, Instance]:
         request_id = self._next_request_id()
         request = SchedulerRequest(
             request_type=SchedulerRequestType.GET_AVAILABLE_INSTANCES,
@@ -2934,12 +2991,18 @@ class AsyncSchedulerClient:
 
         if response and response.response_type == SchedulerResponseType.SUCCESS:
             data = response.data or {}
+            # Only an explicit empty list represents a drained pool. Reject partial snapshots
+            # before touching SHM, the remote load overlay or any local role cache.
+            if require_snapshot and not isinstance(data.get("instances"), list):
+                raise ValueError("Missing or invalid instance list")
             instances_data = data.get("instances", [])
             instances = {}
             for inst_data in instances_data:
                 instance = _instance_from_dict(inst_data)
                 if instance:
                     instances[instance.id] = instance
+                elif require_snapshot:
+                    raise ValueError("Invalid instance in topology snapshot")
 
             shm_name = data.get("workload_shm_name")
             if shm_name:
@@ -2998,6 +3061,12 @@ class AsyncSchedulerClient:
             if sched_metrics_shm_name:
                 self._sched_metrics_shm_name = sched_metrics_shm_name
 
+            if self._on_remote_workload_change is not None:
+                remote = data.get("remote_workload")
+                if remote is None:
+                    raise ValueError("remote workload view is required in dual mode")
+                await self._on_remote_workload_change(remote)
+
             # Store sorted by instance.id so round-robin order is stable without sorting on each select.
             # Empty successful responses must also clear stale cache entries.
             if role is not None:
@@ -3027,8 +3096,11 @@ class AsyncSchedulerClient:
                 for r, lst in role_to_list.items():
                     await self._cache.replace_all(r, sorted(lst, key=lambda i: i.id))
 
+            self._on_instances_replaced(role)
             return instances
 
+        if require_snapshot:
+            raise RuntimeError(response.error if response else "No response to GET_AVAILABLE_INSTANCES")
         if response:
             logger.error("Failed to get available instances: %s", response.error)
         return {}
@@ -3137,7 +3209,7 @@ class AsyncSchedulerClient:
         if await self._try_apply_instance_delta(version, delta):
             return
         try:
-            await self.get_available_instances(None)
+            await self._fetch_versioned_instances()
             if version is not None:
                 self._last_instance_version = version
             # Remove stale entries for instances that no longer exist in the pool
@@ -3178,6 +3250,7 @@ class AsyncSchedulerClient:
         if event == "add":
             if not await self._cache.apply_add(instances):
                 return False
+            self._on_instances_replaced(None)
         else:
             await self._cache.apply_remove(instances)
             self._cb_blocked_instances -= {inst.id for inst in instances}

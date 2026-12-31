@@ -47,6 +47,7 @@ def _get_serving_overlay():
 class Event:
     event_type: EventType
     instance: Instance | None
+    repair: bool = False
 
 
 class EventPusher(Observer):
@@ -86,6 +87,9 @@ class EventPusher(Observer):
 
         # Coalesce consecutive incremental refresh failures into one queued SET.
         self._failed_incremental_set_pending = False
+        # Until our first instance is known, an empty controller cache is not an authoritative SET.
+        self._roster_initialized = False
+        self._next_peer_check = 0.0
 
         # Track whether we've already sent SET for the current ready=False period.
         # Prevents repeated SET pushes when Coordinator stays not-ready (e.g. only
@@ -179,6 +183,7 @@ class EventPusher(Observer):
         if event == ObserverEvent.INSTANCE_READY:
             with self.lock:
                 self.instances[instance.job_name] = instance
+                self._roster_initialized = True
             # Deep copy the instance to ensure data consistency during async HTTP sending
             projected = self._project_instance(instance)
             if projected is None:
@@ -211,6 +216,7 @@ class EventPusher(Observer):
         elif event == ObserverEvent.INSTANCE_RESUMED:
             with self.lock:
                 self.instances[instance.job_name] = instance
+                self._roster_initialized = True
             projected = self._project_instance(instance)
             if projected is None:
                 logger.info("Instance serving view remains withdrawn: %s", instance.job_name)
@@ -259,16 +265,39 @@ class EventPusher(Observer):
                     )
         return False
 
+    def _queue_peer_repair(self) -> None:
+        """Poll the cached peer list during idle periods too. Keep one repair behind queued events."""
+        now = time.monotonic()
+        if not self._roster_initialized or now < self._next_peer_check:
+            return
+        self._next_peer_check = now + 1.0
+        if CoordinatorApiClient.unsynced_targets():
+            self.event_queue.put(Event(EventType.SET, None, repair=True))
+            self._next_peer_check = float("inf")
+
     def _event_consumer(self) -> None:
+        dual = CoordinatorApiClient.is_dual_active()
         # Use get(timeout=1.0) to process events without forced throttling
         # while still checking stop_event every second when the queue is idle.
         while not self.stop_event.is_set():
             try:
+                if dual:
+                    self._queue_peer_repair()
                 event = self.event_queue.get(timeout=1.0)
             except queue.Empty:
                 continue
             if event is not None:
                 event_type = event.event_type
+                if dual and event_type == EventType.RESUME:
+                    # A repair SET may have dropped the paused entry on one peer. RESUME would
+                    # silently skip it there. Publish the current serving roster to both peers.
+                    event_type = EventType.SET
+                targets = None
+                if event.repair:
+                    self._next_peer_check = time.monotonic() + 1.0
+                    targets = CoordinatorApiClient.unsynced_targets()
+                    if not targets:
+                        continue
                 if event_type == EventType.SET:
                     self._failed_incremental_set_pending = False
                 set_fingerprint: tuple | None = None
@@ -305,7 +334,7 @@ class EventPusher(Observer):
                             event_msg = InsEventMsg(event=event_type, instances=[projected])
                     elif event_type == EventType.SET:
                         instances, set_fingerprint = self._serving_snapshot()
-                        if instances:
+                        if instances or (dual and self._roster_initialized):
                             event_msg = InsEventMsg(event=event_type, instances=instances)
                         else:
                             logger.debug(
@@ -318,7 +347,10 @@ class EventPusher(Observer):
 
                     if event_msg is not None:
                         try:
-                            success = CoordinatorApiClient.send_instance_refresh(event_msg)
+                            if targets is None:
+                                success = CoordinatorApiClient.send_instance_refresh(event_msg)
+                            else:
+                                success = CoordinatorApiClient.send_instance_refresh(event_msg, targets=targets)
                         except Exception as e:
                             logger.error("Failed to send instance refresh event, error: %s", e)
                             success = False
@@ -326,6 +358,9 @@ class EventPusher(Observer):
                 if event_msg is None:
                     continue
                 if not success:
+                    if dual:
+                        # Coalesce all failures into the next targeted SET, never replay stale deltas.
+                        continue
                     if event_type == EventType.SET and self._resync_after_hb_loss:
                         _rl.error_window(
                             "event_pusher.ha_set_retry",

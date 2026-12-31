@@ -36,6 +36,7 @@ from motor.coordinator.scheduler.runtime.scheduler_client import AsyncSchedulerC
 from motor.coordinator.scheduler.runtime.session_affinity import SessionAffinityTable
 from motor.coordinator.scheduler.runtime.workload_shm.layout import FLAG_BLOCKED, FLAG_VALID
 from motor.coordinator.scheduler.runtime.workload_shm.native import STATUS_OK
+from tests.coordinator.scheduler.dual_fixtures import _peer_view
 
 
 @pytest.fixture
@@ -237,7 +238,7 @@ def _make_instance(instance_id: int, endpoint_ids: tuple[int, ...] = (0,)) -> In
     )
 
 
-async def _client_with_v3_plugin(spec, mode, *, rebalance=None):
+async def _client_with_v3_plugin(spec, mode, *, rebalance=None, dual: bool = False):
     plugin = PolicyPluginConfig(
         role=["prefill"],
         name=spec.name,
@@ -249,6 +250,8 @@ async def _client_with_v3_plugin(spec, mode, *, rebalance=None):
         SchedulerClientConfig(
             policy_plugin=[plugin],
             session_affinity_rebalance=rebalance,
+            dual_active_enabled=dual,
+            enable_incremental_sync=False,
         )
     )
     instances = [_make_instance(1), _make_instance(2)]
@@ -256,7 +259,7 @@ async def _client_with_v3_plugin(spec, mode, *, rebalance=None):
     client._session_affinity = SessionAffinityTable()
     client._refresh_cache_from_workload_reader = AsyncMock()
     client.get_available_instances = AsyncMock(return_value={item.id: item for item in instances})
-    client._instance_active_tokens = Mock(return_value={1: 10.0, 2: 20.0})
+    client._snapshot_dp_stats = Mock(return_value=[(1, 0, 10.0), (2, 0, 20.0)])
     native = Mock()
     native.cas_add.side_effect = lambda *args, **kwargs: (STATUS_OK, args[3] + args[4])
     client._workload_reader = Mock(native=native)
@@ -424,15 +427,25 @@ async def test_v3_migration_decision_uses_configured_motor_guard(v3_plugin_distr
 
 
 @pytest.mark.asyncio
-async def test_v3_ranked_override_is_used_with_balanced_placement(v3_plugin_distribution, monkeypatch):
+@pytest.mark.parametrize("dual", [False, True])
+async def test_v3_ranked_override_is_used_with_balanced_placement(v3_plugin_distribution, monkeypatch, dual: bool):
     monkeypatch.setenv("MOTOR_SESSION_AFFINITY_PLACEMENT", "balanced")
-    client, native, request = await _client_with_v3_plugin(v3_plugin_distribution, "ranked")
+    client, native, request = await _client_with_v3_plugin(v3_plugin_distribution, "ranked", dual=dual)
     try:
+        if dual:
+            view = _peer_view(7)
+            view["entries"][0].update(instance_id=2, endpoint_identity="127.0.0.1|8080||0")
+            await client._on_remote_workload_change(view)
+        runner = client._policy_runners["prefill"]
+        monkeypatch.setattr(runner, "decide", AsyncMock(wraps=runner.decide))
         result = await client.select_and_allocate(PDRole.ROLE_P, request)
         assert result is not None
         assert (result[0].id, result[1].id) == (2, 0)
         assert client._session_affinity.peek("s-v3", "prefill").instance_id == 2
+        candidate = runner.decide.await_args.args[0].candidates[-1]
+        assert candidate.active_tokens == candidate.instance_active_tokens == (27.0 if dual else 20.0)
         assert native.cas_add.call_args.args[:2] == (2, 0)
+        assert native.cas_add.call_args.args[3] == 20.0  # Only local tokens participate in CAS.
     finally:
         await client.disconnect()
 

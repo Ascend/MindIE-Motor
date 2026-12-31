@@ -566,7 +566,7 @@ class TestAsyncSchedulerClient:
         inst_dict = _build_instance_dict(instance_id=1, role="prefill")
         self._mock_send_request(
             SchedulerResponseType.SUCCESS,
-            {"instances": [inst_dict]},
+            {"instances": [inst_dict], "remote_workload": {}},
         )
 
         result = await self.client.get_available_instances(PDRole.ROLE_P)

@@ -197,6 +197,8 @@ pub struct EndpointInfo {
     pub engine_type: String,
     pub dp_rank: DpRank,
     pub replay_endpoint: Option<String>,
+    #[serde(skip)]
+    is_pool: bool,
     /// Monotonic registration generation guarding queued startup replays against
     /// in-place parameter mutations and unregister+re-register ABA races.
     #[serde(skip)]
@@ -392,13 +394,46 @@ impl WorkerRegistry {
         // `(instance_id, dp_rank)` while keeping distinct DPs parallel.
         let _dp_guard = self.dp_op_lock(&req.instance_id, req.dp_rank).lock().await;
 
-        // ── Handle re-registration ────────────────────────────────────
-        // If the same (instance_id, dp_rank) is already registered, stop the
-        // old ZMQ subscribers.  If the backend type changed, drop the radix
-        // tree data for the old registration.  If the backend is the same,
-        // the tree data is preserved and only endpoint info is updated.
-        // This allows clients to fix misconfigured endpoints by simply
-        // re-registering, without a restart or explicit unregister.
+        // Build normalized medium_endpoints for storage.
+        let mut normalized_mediums: HashMap<String, String> = HashMap::new();
+        for (ep_url, media) in &endpoint_media {
+            for m in media {
+                normalized_mediums.insert(m.as_str().to_lowercase(), ep_url.clone());
+            }
+        }
+
+        let matching_generation = |entry: &WorkerEntry| {
+            let info = entry.endpoints.get(&req.dp_rank)?;
+            (entry.model_name == req.modelname
+                && entry.tenant_id == req.tenant_id
+                && entry.store_backend == req.store_backend
+                && entry.block_size == req.block_size
+                && info.engine_type == req.engine_type
+                && info.is_pool == is_pool
+                && info.medium_endpoints == normalized_mediums
+                && info.replay_endpoint == req.replay_endpoint)
+                .then_some(info.generation)
+        };
+
+        // A peer's retry must not interrupt live ingestion or queued replay.
+        // Release the instance lock before inspecting the subscriber table.
+        let unchanged = self
+            .instances
+            .read()
+            .await
+            .get(&req.instance_id)
+            .and_then(matching_generation)
+            .is_some();
+        if unchanged {
+            let subs = self.zmq_subscribers.read().await;
+            if endpoint_media.keys().all(|url| {
+                subs.get(&(req.instance_id.clone(), req.dp_rank, url.clone()))
+                    .is_some_and(|sub| sub.is_running())
+            }) {
+                return Ok(());
+            }
+        }
+
         let old_info: Option<(bool, HashMap<String, String>, String, String)> = {
             let instances = self.instances.read().await;
             let entry = instances.get(&req.instance_id);
@@ -491,14 +526,6 @@ impl WorkerRegistry {
             subs
         };
 
-        // Build normalized medium_endpoints for storage.
-        let mut normalized_mediums: HashMap<String, String> = HashMap::new();
-        for (ep_url, media) in &endpoint_media {
-            for m in media {
-                normalized_mediums.insert(m.as_str().to_lowercase(), ep_url.clone());
-            }
-        }
-
         self.indexer.get_or_create(&req.modelname, &req.tenant_id);
 
         let mut instances = self.instances.write().await;
@@ -523,23 +550,12 @@ impl WorkerRegistry {
         // Preserve the existing generation for a semantically identical idempotent
         // re-registration so a queued startup replay waiting on `replay_semaphore`
         // is not silently invalidated without spawning a replacement.
-        let preserved_generation = if !should_replay {
-            instances.get(&req.instance_id).and_then(|entry| {
-                (entry.model_name == req.modelname
-                    && entry.tenant_id == req.tenant_id
-                    && entry.store_backend == req.store_backend
-                    && entry.block_size == req.block_size)
-                    .then(|| entry.endpoints.get(&req.dp_rank))
-                    .flatten()
-                    .filter(|info| {
-                        info.engine_type == req.engine_type
-                            && info.medium_endpoints == normalized_mediums
-                            && info.replay_endpoint == req.replay_endpoint
-                    })
-                    .map(|info| info.generation)
-            })
-        } else {
+        let preserved_generation = if should_replay {
             None
+        } else {
+            instances
+                .get(&req.instance_id)
+                .and_then(matching_generation)
         };
         let generation = preserved_generation.unwrap_or_else(|| {
             self.next_generation
@@ -588,6 +604,7 @@ impl WorkerRegistry {
             req.dp_rank,
             EndpointInfo {
                 medium_endpoints: normalized_mediums,
+                is_pool,
                 engine_type: req.engine_type.clone(),
                 dp_rank: req.dp_rank,
                 replay_endpoint: req.replay_endpoint.clone(),
@@ -1303,6 +1320,34 @@ mod tests {
             .filter(|k| k.0 == id && k.1 == dp)
             .map(|k| k.2.clone())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn duplicate_registration_preserves_generation_and_repairs_missing_subscriber() {
+        let (reg, id) = (WorkerRegistry::new(), "duplicate-dp");
+        let url = "tcp://127.0.0.1:40503";
+        let req = reg_req(id, 0, "m", Some(url), None);
+        reg.register(&req).await.unwrap();
+        let generation = reg.instances.read().await[id].endpoints[&0].generation;
+        reg.register(&req).await.unwrap();
+        assert_eq!(
+            reg.instances.read().await[id].endpoints[&0].generation,
+            generation
+        );
+        let key = (id.to_string(), 0, url.to_string());
+        let stale = reg.zmq_subscribers.write().await.remove(&key).unwrap();
+        stale.shutdown().await;
+        assert!(!stale.is_running());
+        reg.zmq_subscribers.write().await.insert(key.clone(), stale);
+        reg.register(&req).await.unwrap();
+        assert!(reg.zmq_subscribers.read().await[&key].is_running());
+
+        for (_, sub) in reg.take_and_cancel_subscribers(id, 0).await {
+            sub.shutdown().await;
+        }
+        reg.register(&req).await.unwrap();
+        assert_eq!(sub_eps(&reg, id, 0).await, vec![url.to_string()]);
+        reg.unregister(&unreg_req(id, 0)).await.unwrap();
     }
 
     #[tokio::test]

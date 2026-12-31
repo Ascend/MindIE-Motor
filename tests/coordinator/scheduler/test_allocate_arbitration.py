@@ -413,3 +413,96 @@ async def test_log_load_balance_all_candidates_skips_excluded_pairs(monkeypatch,
     assert all("point=2-20" not in m for m in messages)
     assert any("point=1-10" in m for m in messages)
     assert any("point=2-21" in m for m in messages)
+
+
+def _select_staggered(ctx, pairs, role=PDRole.ROLE_P, policy=CANDIDATE_POLICY_LOAD_BALANCE, **options):
+    return allocate_arbitration.select_authoritative_allocate_candidate(ctx, pairs[0], pairs, role, policy, **options)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_dynamic_bucket_staggers_near_scores_inside_selected_bucket(reverse):
+    im = await _two_prefill_pool({(1, 10): 10, (1, 11): 0, (2, 20): 15, (2, 21): 1}, role=PDRole.ROLE_D)
+    ctx = _context(im, is_load_balance=False)
+    ctx.stagger_preference = reverse
+    ctx.stagger_score_tolerance = 8.0
+
+    selected = _select_staggered(ctx, [(1, 10), (2, 20)], PDRole.ROLE_D, CANDIDATE_POLICY_DYNAMIC_BUCKET)
+    assert selected is not None
+    assert (selected[0].id, selected[1].id) == ((2, 20) if reverse else (1, 10))
+
+
+@pytest.mark.parametrize("role", [PDRole.ROLE_P, PDRole.ROLE_D])
+@pytest.mark.parametrize("second_tokens,expected", [(13, 2), (32, 1)])
+async def test_load_balance_only_staggers_near_best(role, second_tokens, expected):
+    loads = {(1, 10): 10, (1, 11): 100, (2, 20): second_tokens, (2, 21): 100}
+    manager = await _two_prefill_pool(loads, role=role)
+    ctx = _context(manager, is_load_balance=True)
+    # Only the high-ID preference distinguishes an eligible second endpoint from the best one.
+    ctx.stagger_preference = True
+    ctx.stagger_score_tolerance = 8.0
+    selected = _select_staggered(ctx, [(1, 10), (2, 20)], role)
+    assert selected[0].id == expected
+
+
+@pytest.mark.parametrize(
+    "prefer_higher_ids,expected", [(False, [0, 0, 1, 1]), (True, [2, 2, 3, 3]), (False, [0, 0, 1]), (True, [1, 2, 2])]
+)
+async def test_load_balance_samples_entire_near_best_half(monkeypatch, prefer_higher_ids, expected):
+    endpoints = [(1, 10), (1, 11), (2, 20), (2, 21)]
+    manager = await _two_prefill_pool(dict.fromkeys(endpoints, 2))
+    ctx = _context(manager, is_load_balance=True)
+    ctx.stagger_preference = prefer_higher_ids
+    for i, index in enumerate(expected):
+        monkeypatch.setattr(allocate_arbitration.random, "randrange", lambda start, stop, i=i: range(start, stop)[i])
+        selected = _select_staggered(ctx, [(1, 10)], excluded=set(endpoints[len(expected) :]))
+        assert (selected[0].id, selected[1].id) == endpoints[index]
+
+
+@pytest.mark.parametrize(
+    "policy", [CANDIDATE_POLICY_LOAD_BALANCE, CANDIDATE_POLICY_DYNAMIC_BUCKET, CANDIDATE_POLICY_KV_CACHE_AFFINITY]
+)
+async def test_stagger_rechecks_load_and_exclusions_without_random_for_single_candidate(monkeypatch, policy):
+    manager = await _two_prefill_pool(_STD_LOADS)
+    ctx = _context(manager, is_load_balance=True)
+    ctx.stagger_preference = True
+    monkeypatch.setattr(allocate_arbitration.random, "randrange", lambda *args: pytest.fail("only one candidate"))
+    assert ctx.select_staggered([]) is None
+    pairs = list(_STD_LOADS)
+
+    def select(excluded=()):
+        return _select_staggered(ctx, pairs, policy=policy, excluded=set(excluded))
+
+    assert select()[1].id == 20
+    await manager.update_instance_workload(2, 20, Workload(active_tokens=80))
+    assert select()[1].id == 10
+    assert select(pairs) is None
+
+
+async def test_stagger_affinity_respects_prefill_cost_and_peer_loss():
+    manager = await _two_prefill_pool(_STD_LOADS)
+    ctx = _context(manager, is_load_balance=False)
+    ctx.stagger_score_tolerance = 8
+    # Both endpoints are in tolerance. Endpoint 10 has the lower prefill cost.
+    affinity = [(1, 10, 20), (2, 20, 100), (2, 21, 21)]
+    pairs = [(iid, eid) for iid, eid, _ in affinity]
+    for direction in (False, True, None):
+        ctx.stagger_preference = direction
+        selected = _select_staggered(
+            ctx,
+            pairs,
+            policy=CANDIDATE_POLICY_KV_CACHE_AFFINITY,
+            affinity_candidates=affinity,
+            prefill_load_scale=1.0,
+            load_weight=0.0,
+        )
+        assert selected[1].id == 10
+
+
+async def test_stagger_load_balance_preserves_decode_kv_usage_penalty():
+    loads = {(1, 10): 10, (1, 11): 100, (2, 20): 12, (2, 21): 100}
+    manager = await _two_prefill_pool(loads, role=PDRole.ROLE_D)
+    ctx = _context(manager, is_load_balance=True)
+    ctx.stagger_preference = False
+    ctx.kv_usage_provider = lambda instance, endpoint: 1.0 if instance.id == 1 else 0.0
+    selected = _select_staggered(ctx, [(1, 10)], PDRole.ROLE_D)
+    assert selected[1].id == 20
