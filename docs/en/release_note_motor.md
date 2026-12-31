@@ -1,7 +1,5 @@
 # MindIE Motor 3.3.0 Release Notes
 
-[English](https://gitcode.com/Ascend/MindIE-Motor/blob/v3.3.0/docs/en/release_note_motor_en.md)
-
 ## Product Version Information
 
 **Table 1** Product version information
